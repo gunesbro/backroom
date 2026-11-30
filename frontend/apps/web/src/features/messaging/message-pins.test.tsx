@@ -8,7 +8,7 @@ import { AuthProvider } from '@/features/auth';
 import { ApiError } from '@/shared/http';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient } from '@/testing/fakes';
-import { MessagingApiContext, type Message, type MessagingApi } from './api';
+import { MessagingApiContext, type Message, type MessageCursor, type MessagingApi } from './api';
 import { preloadWorkspaceModules } from './preload-for-tests';
 import { RealtimeContext } from './realtime-context';
 import { forgetSeqs } from './seq-memory';
@@ -744,9 +744,9 @@ describe('Pinned panel', () => {
 
   it('Panel_WhenRepliesAreOff_StillGoesToAMessageThatIsNotLoaded', async () => {
     const far = message(1, { id: 'm-far', text: 'far away', pinned: pinnedBy(OTHER_ID) });
-    const listMessages = vi.fn((_org: string, _conversation: string, cursor: unknown) =>
+    const listMessages = vi.fn((_org: string, _conversation: string, cursor: MessageCursor) =>
       Promise.resolve(
-        cursor !== undefined && typeof cursor === 'object' && 'around' in cursor
+        cursor && 'around' in cursor
           ? { messages: [message(4), far], next: null, epoch: 'e1', newest: true }
           : { messages: withPins().toReversed(), next: null },
       ),
