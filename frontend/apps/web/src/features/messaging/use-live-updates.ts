@@ -22,6 +22,7 @@ import {
   catchUpChannel,
   forgetConversation,
   noteChannelCreated,
+  refreshPins,
 } from './live-cache';
 import { browseChannelsKey, conversationKey, conversationsKey } from './queries';
 import { RealtimeContext } from './realtime-context';
@@ -264,7 +265,10 @@ export function useLiveUpdates({
         void latest.current.signOut();
       }),
       client.onStatus((next, reconnected) => {
-        if (next === 'connected' && reconnected) catchUp(true);
+        if (next === 'connected' && reconnected) {
+          catchUp(true);
+          refreshPins(queryClient, latest.current.orgId);
+        }
       }),
     ];
 

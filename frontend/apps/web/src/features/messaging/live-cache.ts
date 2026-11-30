@@ -285,6 +285,14 @@ function removeFromPins(
   });
 }
 
+/** After a reconnect the pins lists may have missed events: every cached one of the organization is read again. */
+export function refreshPins(queryClient: QueryClient, orgId: string): void {
+  void queryClient.invalidateQueries({
+    queryKey: ['orgs', orgId, 'conversations'],
+    predicate: ({ queryKey }) => queryKey[4] === 'pins',
+  });
+}
+
 /** Takes a message out of the cached pins list at once (an unpin pressed in the panel); a refusal reads the list again. */
 export function dropPinOptimistically(
   queryClient: QueryClient,
@@ -338,7 +346,8 @@ export function applyPinChanged(queryClient: QueryClient, event: PinChanged): vo
     }));
     const firstMessages = without[0]?.messages ?? [];
     const copy = { ...known, pinned, versionSeq };
-    const at = firstMessages.findIndex((item) => (item.pinned?.at ?? '') < pinned.at);
+    const pinnedAt = Date.parse(pinned.at);
+    const at = firstMessages.findIndex((item) => Date.parse(item.pinned?.at ?? '') < pinnedAt);
     // Older than everything on the first page while more pages follow: it belongs on a later page, read when loaded.
     if (at === -1 && first.next !== null) return data;
     const messages = [...firstMessages];

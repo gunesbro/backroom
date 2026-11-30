@@ -11,6 +11,10 @@ import { usePins } from './queries';
 
 /** A row before it is measured: its pinned-by line, the author line and up to three lines of text. */
 const ESTIMATED_ITEM_HEIGHT = 112;
+/** The most characters of a message in a button's accessible name; the rest is a click away. */
+const MAX_LABEL_CHARS = 100;
+const excerpt = (text: string): string =>
+  text.length > MAX_LABEL_CHARS ? `${text.slice(0, MAX_LABEL_CHARS)}…` : text;
 /** The next page is read when the view comes within this many items of the end. */
 const LOAD_AHEAD = 4;
 
@@ -146,6 +150,7 @@ export function PinsPanel({
                       <button
                         type="button"
                         className="bm-pins__unpin"
+                        aria-label={t('unpinMessageBy', { name: nameOf(message.authorAccountId) })}
                         onClick={() => {
                           onUnpin(message);
                         }}
@@ -159,14 +164,14 @@ export function PinsPanel({
                     className="bm-pins__open"
                     aria-label={t('pinOpenLabel', {
                       name: nameOf(message.authorAccountId),
-                      text: message.text,
+                      text: excerpt(message.text),
                     })}
                     title={t('goToMessage')}
                     onClick={() => {
                       onGoTo(message.id);
                     }}
                   >
-                    <span className="bm-pins__head">
+                    <span className="bm-pins__author">
                       <b>{nameOf(message.authorAccountId)}</b>{' '}
                       <time className="ph-muted" dateTime={message.createdAt}>
                         {formatMessageTime(new Date(message.createdAt), locale, now)}

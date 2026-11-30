@@ -602,7 +602,7 @@ describe('Pinned panel', () => {
     const log = await openLog();
     const panel = await openPanel();
 
-    fireEvent.click(await within(panel).findByRole('button', { name: 'Unpin' }));
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Unpin the message from/ }));
 
     await waitFor(() => {
       expect(within(panel).queryAllByRole('listitem')).toHaveLength(0);
@@ -624,7 +624,7 @@ describe('Pinned panel', () => {
     const log = await openLog();
     const panel = await openPanel();
 
-    fireEvent.click(await within(panel).findByRole('button', { name: 'Unpin' }));
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Unpin the message from/ }));
 
     expect(await screen.findByText('You are not allowed to do this.')).toBeInTheDocument();
     await waitFor(() => {
@@ -640,7 +640,7 @@ describe('Pinned panel', () => {
     await within(panel).findByText('message 3');
     await settle();
 
-    expect(within(panel).queryByRole('button', { name: 'Unpin' })).toBeNull();
+    expect(within(panel).queryByRole('button', { name: /^Unpin the message from/ })).toBeNull();
   });
 
   it('Panel_HasNoAccessibilityViolations', async () => {

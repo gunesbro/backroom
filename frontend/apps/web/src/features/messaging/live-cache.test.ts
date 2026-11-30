@@ -9,9 +9,10 @@ import {
   applyMessageEdited,
   catchUpChannel,
   deleteMessageOptimistically,
+  refreshPins,
   restoreMessage,
 } from './live-cache';
-import { messagesKey, type MessagePages } from './queries';
+import { messagesKey, pinsKey, type MessagePages } from './queries';
 
 const ORG = 'o';
 const CHANNEL = 'c';
@@ -163,5 +164,20 @@ describe('catchUpChannel', () => {
       { around: 'm1' },
     ]);
     unsubscribe();
+  });
+});
+
+describe('refreshPins', () => {
+  it('RefreshPins_AfterAReconnect_MarksEveryPinsListOfTheOrganizationStaleAndNothingElse', () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(pinsKey(ORG, 'c1'), { pages: [], pageParams: [] });
+    queryClient.setQueryData(pinsKey('other', 'c1'), { pages: [], pageParams: [] });
+    queryClient.setQueryData(messagesKey(ORG, 'c1'), { pages: [], pageParams: [] });
+
+    refreshPins(queryClient, ORG);
+
+    expect(queryClient.getQueryState(pinsKey(ORG, 'c1'))?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(pinsKey('other', 'c1'))?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(messagesKey(ORG, 'c1'))?.isInvalidated).toBe(false);
   });
 });

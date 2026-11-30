@@ -116,6 +116,7 @@ export function MessageList({
   detached = false,
   onJumpToLatest,
   onJumpUnloaded,
+  quotesJumpUnloaded = true,
   ref,
 }: {
   channelName: string;
@@ -158,6 +159,8 @@ export function MessageList({
    * scrolls to it, marks it and moves the focus as for a loaded one once it is in the rows. Absent: such a quote is text.
    */
   onJumpUnloaded?: ((messageId: string) => Promise<boolean>) | undefined;
+  /** A quote whose original is not loaded can be used (with replying); else only `jumpTo` brings such a message in. */
+  quotesJumpUnloaded?: boolean | undefined;
   ref?: Ref<MessageListHandle>;
 }) {
   const t = useTranslate(messages);
@@ -367,7 +370,7 @@ export function MessageList({
   const jumpRef = useRef<(messageId: string, keyboard: boolean) => void>(() => undefined);
   // The messages that are in the list: a quote can go to its original when it is one of them, or when the owner can
   // bring it in.
-  const canJumpUnloaded = onJumpUnloaded !== undefined;
+  const canJumpUnloaded = onJumpUnloaded !== undefined && quotesJumpUnloaded;
   const loadedIds = useMemo(
     () => new Set(rows.flatMap((row) => (row.message ? [row.message.id] : []))),
     [rows],
@@ -420,7 +423,9 @@ export function MessageList({
     },
     [virtualizer],
   );
-  jumpRef.current = jump;
+  useLayoutEffect(() => {
+    jumpRef.current = jump;
+  }, [jump]);
   // The window around an original asked for has arrived: go to it as to a loaded one, with the focus.
   useLayoutEffect(() => {
     const request = pendingJump.current;

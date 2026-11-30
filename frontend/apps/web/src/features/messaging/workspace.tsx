@@ -1000,6 +1000,7 @@ function ChannelView({
             onJumpUnloaded={
               config.messageReplyEnabled || config.messagePinsEnabled ? jumpUnloaded : undefined
             }
+            quotesJumpUnloaded={config.messageReplyEnabled}
             ref={listRef}
           />
           {/* Always in the page, so a screen reader hears the text when it appears. */}

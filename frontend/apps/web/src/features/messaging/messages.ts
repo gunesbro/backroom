@@ -74,6 +74,7 @@ type Key =
   | 'pinnedByAt'
   | 'pinMessage'
   | 'unpinMessage'
+  | 'unpinMessageBy'
   | 'pins'
   | 'pinsPanel'
   | 'pinsEmpty'
@@ -278,6 +279,7 @@ export const messages: Messages<Key> = {
     pinnedByAt: '{name} pinned this · {date}',
     pinMessage: 'Pin',
     unpinMessage: 'Unpin',
+    unpinMessageBy: 'Unpin the message from {name}',
     pins: 'Pinned',
     pinsPanel: 'Pinned messages',
     pinsEmpty: 'Nothing is pinned in this channel yet.',
@@ -485,6 +487,7 @@ export const messages: Messages<Key> = {
     pinnedByAt: '{name} sabitledi · {date}',
     pinMessage: 'Sabitle',
     unpinMessage: 'Sabitlemeyi kaldır',
+    unpinMessageBy: 'Sabitlemeyi kaldır, {name}',
     pins: 'Sabitlenenler',
     pinsPanel: 'Sabitlenen mesajlar',
     pinsEmpty: 'Bu kanalda henüz sabitlenmiş mesaj yok.',
