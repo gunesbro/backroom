@@ -563,3 +563,99 @@ describe('backoffWithJitter', () => {
     expect(seen).toEqual([payload]);
   });
 });
+
+describe('RealtimeClient typing', () => {
+  async function joined() {
+    const made = setup();
+    made.client.subscribeConversation('o1', 'c1');
+    made.client.start();
+    await flush();
+    return made;
+  }
+  const typingCalls = (hub: FakeHub | undefined) => hub?.invoked.filter((call) => call.startsWith('Typing'));
+
+  it('Typing_WhileTheTextChanges_SendsOneCallPerThreeSecondsPerConversation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { client, hubs } = await joined();
+      client.subscribeConversation('o1', 'c2');
+      await flush();
+
+      client.typing('o1', 'c1');
+      client.typing('o1', 'c1');
+      vi.setSystemTime(Date.now() + 2999);
+      client.typing('o1', 'c1');
+      client.typing('o1', 'c2');
+      vi.setSystemTime(Date.now() + 1);
+      client.typing('o1', 'c1');
+      await flush();
+
+      expect(typingCalls(hubs[0])).toEqual(['Typing o1 c1 ', 'Typing o1 c2 ', 'Typing o1 c1 ']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Typing_ForAConversationNotJoinedOrWhileDisconnected_SendsNothing', async () => {
+    const { client, hubs } = setup();
+    client.typing('o1', 'c1');
+    client.subscribeConversation('o1', 'c1');
+    client.start();
+    await flush();
+    client.typing('o1', 'c9');
+    hubs[0]?.drop();
+    client.typing('o1', 'c1');
+    await flush();
+
+    expect(typingCalls(hubs[0])).toEqual([]);
+  });
+
+  it('Typing_WhenTheHubRefuses_IsSilentAndNotAskedAgainThisSession', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { client, hubs, retries } = await joined();
+      hubs[0]?.invoke.mockImplementation((method: string, ...args: unknown[]) => {
+        hubs[0]?.invoked.push([method, ...args].join(' '));
+        return method === 'Typing'
+          ? Promise.reject(new Error('realtime.not_found'))
+          : Promise.resolve(undefined);
+      });
+
+      client.typing('o1', 'c1');
+      await flush();
+      vi.setSystemTime(Date.now() + 10_000);
+      client.typing('o1', 'c1');
+      await flush();
+
+      expect(typingCalls(hubs[0])).toHaveLength(1);
+
+      // Also after a reconnect.
+      hubs[0]?.drop();
+      retries.at(-1)?.();
+      await flush();
+      vi.setSystemTime(Date.now() + 10_000);
+      client.typing('o1', 'c1');
+      await flush();
+      expect(typingCalls(hubs[1])).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('UserTyping_ForAConversationTheClientNoLongerWants_IsNotDelivered', async () => {
+    const { client, hubs } = await joined();
+    const seen: string[] = [];
+    client.on('UserTyping', (event) => seen.push(event.accountId));
+    const payload = (conversationId: string) => ({
+      orgId: 'o1',
+      conversationId,
+      threadId: null,
+      accountId: 'a1',
+    });
+
+    hubs[0]?.emit('UserTyping', payload('c1'));
+    hubs[0]?.emit('UserTyping', payload('c2'));
+
+    expect(seen).toEqual(['a1']);
+  });
+});

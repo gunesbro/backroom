@@ -51,6 +51,7 @@ export function fakeRealtimeFactory(): RealtimeFactory {
       unsubscribeConversation: () => undefined,
       watchPresence: () => undefined,
       reportActivity: () => undefined,
+      typing: () => undefined,
       on: () => () => undefined,
       onStatus: () => () => undefined,
       status: () => 'connected',

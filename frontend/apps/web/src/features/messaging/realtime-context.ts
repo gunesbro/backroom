@@ -23,6 +23,7 @@ const REFUSED_CLIENT: RealtimeClient = {
   unsubscribeConversation: nothing,
   watchPresence: nothing,
   reportActivity: nothing,
+  typing: nothing,
   on: () => nothing,
   onStatus: () => nothing,
   status: () => 'stopped',

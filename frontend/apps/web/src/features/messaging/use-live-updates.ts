@@ -293,5 +293,5 @@ export function useLiveUpdates({
     });
   }, []);
 
-  return { status, activity, clearActivity, live: client !== null };
+  return { status, activity, clearActivity, live: client !== null, client };
 }

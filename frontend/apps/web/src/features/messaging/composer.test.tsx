@@ -18,4 +18,24 @@ describe('Composer with the rich text flag off', () => {
 
     expect(onSend).toHaveBeenCalledExactlyOnceWith('hello');
   });
+
+  it('Typing_WhenTheTextChanges_CallsOnTypingOnlyForRealContent', () => {
+    const onTyping = vi.fn();
+    render(
+      <LocaleProvider>
+        <Composer channelName="general" onSend={vi.fn()} onTyping={onTyping} />
+      </LocaleProvider>,
+    );
+    const input = screen.getByRole('textbox', { name: 'Message #general' });
+
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'ArrowLeft' });
+    expect(onTyping).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'h' } });
+    expect(onTyping).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(onTyping).toHaveBeenCalledTimes(1);
+  });
 });
