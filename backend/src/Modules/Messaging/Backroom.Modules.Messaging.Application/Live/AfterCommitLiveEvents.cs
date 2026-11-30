@@ -20,6 +20,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     private readonly List<MessageEditedPayload> _edited = [];
     private readonly List<MessageDeletedPayload> _deleted = [];
     private readonly List<ReactionsChangedPayload> _reactions = [];
+    private readonly List<PinChangedPayload> _pins = [];
 
     public void Add(MessagePostedPayload payload) => _messages.Add(payload);
 
@@ -41,6 +42,8 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 
     public void Add(ReactionsChangedPayload payload) => _reactions.Add(payload);
 
+    public void Add(PinChangedPayload payload) => _pins.Add(payload);
+
     public void AddRemoval(Guid orgId, Guid conversationId, Guid accountId) => _removals.Add((orgId, conversationId, accountId));
 
     public async Task FlushAsync(CancellationToken cancellationToken)
@@ -54,6 +57,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         var edited = _edited.ToArray();
         var deleted = _deleted.ToArray();
         var reactions = _reactions.ToArray();
+        var pins = _pins.ToArray();
         _messages.Clear();
         _messagesV2.Clear();
         _channels.Clear();
@@ -63,6 +67,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         _edited.Clear();
         _deleted.Clear();
         _reactions.Clear();
+        _pins.Clear();
 
         // Removals first: a removed account must not get what follows.
         foreach (var (orgId, conversationId, accountId) in removals)
@@ -174,6 +179,20 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 #pragma warning restore CA1031
             {
                 LogConversationEventFailed(logger, LiveEventNames.ReactionsChanged, exception.GetType().Name, reaction.OrgId, reaction.ConversationId);
+            }
+        }
+
+        foreach (var pin in pins)
+        {
+            try
+            {
+                await publisher.PublishAsync(pin, cancellationToken);
+            }
+#pragma warning disable CA1031 // See above.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                LogConversationEventFailed(logger, LiveEventNames.PinChanged, exception.GetType().Name, pin.OrgId, pin.ConversationId);
             }
         }
 

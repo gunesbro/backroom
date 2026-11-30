@@ -81,4 +81,22 @@ internal interface IMessageStore
 
     /// <summary>The (message, emoji) pairs among <paramref name="messageIds"/> the account reacted with: one statement for a page (primary key range per message).</summary>
     Task<IReadOnlyList<(Guid MessageId, string Emoji)>> ListReactedByAsync(IReadOnlyCollection<Guid> messageIds, Guid accountId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Pins the message in one statement that also checks the limit of 100 per conversation against the stored rows, so the caller must hold the
+    /// conversation row lock (the limit is exact only while changes to the conversation's pins run one at a time).
+    /// </summary>
+    Task<PinAdd> AddPinAsync(Guid organizationId, Guid conversationId, Guid messageId, Guid accountId, DateTimeOffset pinnedAt, CancellationToken cancellationToken);
+
+    /// <summary>Removes the message's pin; <see langword="false"/> if it was not pinned.</summary>
+    Task<bool> RemovePinAsync(Guid messageId, CancellationToken cancellationToken);
+
+    /// <summary>Sets the version number of a live message after a change that is not an edit (a pin change). The caller holds the conversation row lock.</summary>
+    Task SetVersionAsync(Guid messageId, long versionSeq, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The conversation's pinned messages, newest pin first by <c>(pinned_at, message_id)</c> strictly after the keyset position
+    /// (<paramref name="beforeAt"/>, <paramref name="beforeId"/>), at most <paramref name="count"/>: one statement on <c>pins_conversation_idx</c> with the messages joined by primary key.
+    /// </summary>
+    Task<IReadOnlyList<PinnedMessage>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, CancellationToken cancellationToken);
 }

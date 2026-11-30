@@ -63,6 +63,16 @@ public static class MessagingEndpoints
             .PublishLiveEventsAfterCommit()
             .InOrganization()
             .RequireRateLimiting(ReactionRateLimitPolicy.Name);
+        // Pins (behind Features:MessagePins): one limit for pinning and unpinning, 30 a minute per account and organization.
+        endpoints.MapPut("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}/pin", PinMessageAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(MessagePinRateLimitPolicy.Name);
+        endpoints.MapDelete("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}/pin", UnpinMessageAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(MessagePinRateLimitPolicy.Name);
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/pins", ListPinsAsync).InOrganization();
         endpoints.MapPost("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/join", JoinAsync)
             .PublishLiveEventsAfterCommit()
             .InOrganization();
@@ -109,6 +119,7 @@ public static class MessagingEndpoints
             options.AddPolicy<string, MessageEditRateLimitPolicy>(MessageEditRateLimitPolicy.Name);
             options.AddPolicy<string, MessageDeleteRateLimitPolicy>(MessageDeleteRateLimitPolicy.Name);
             options.AddPolicy<string, ReactionRateLimitPolicy>(ReactionRateLimitPolicy.Name);
+            options.AddPolicy<string, MessagePinRateLimitPolicy>(MessagePinRateLimitPolicy.Name);
         });
 
     private static async Task<IResult> EditMessageAsync(
@@ -134,6 +145,23 @@ public static class MessagingEndpoints
     private static async Task<IResult> RemoveReactionAsync(
         Guid messageId, string emoji, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken) =>
         ToHttpResult(await messages.RemoveReactionAsync(account.AccountId, messageId, emoji, cancellationToken), httpContext);
+
+    private static async Task<IResult> PinMessageAsync(
+        Guid messageId, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken) =>
+        ToHttpResult(await messages.PinAsync(account.AccountId, messageId, cancellationToken), httpContext);
+
+    private static async Task<IResult> UnpinMessageAsync(
+        Guid messageId, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken) =>
+        ToHttpResult(await messages.UnpinAsync(account.AccountId, messageId, cancellationToken), httpContext);
+
+    private static async Task<IResult> ListPinsAsync(
+        Guid conversationId, string? after, int? limit, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await messages.ListPinsAsync(account.AccountId, conversationId, after, limit, cancellationToken);
+        return IsEpochUnconfirmed(result)
+            ? EpochUnconfirmed(httpContext)
+            : result.ToHttpResult(page => TypedResults.Ok(new PinsResponse([.. page.Messages.Select(ToResponse)], page.Next, page.Epoch)));
+    }
 
     private static async Task<IResult> ListChannelsAsync(Guid? after, int? limit, ChannelService channels, CancellationToken cancellationToken)
     {

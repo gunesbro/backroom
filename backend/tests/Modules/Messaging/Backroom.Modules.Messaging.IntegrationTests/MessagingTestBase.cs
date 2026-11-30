@@ -69,6 +69,9 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// <summary><c>Features:MessageReactions</c> for the cell of this test class.</summary>
     protected virtual bool MessageReactionsEnabled => false;
 
+    /// <summary><c>Features:MessagePins</c> for the cell of this test class.</summary>
+    protected virtual bool MessagePinsEnabled => false;
+
     protected PostgresDatabase Database => database;
 
     protected IServiceProvider Services => _cell.Services;
@@ -97,6 +100,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Configuration["Features:MessageEdit"] = MessageEditEnabled ? "true" : "false";
         builder.Configuration["Features:MessageReply"] = MessageReplyEnabled ? "true" : "false";
         builder.Configuration["Features:MessageReactions"] = MessageReactionsEnabled ? "true" : "false";
+        builder.Configuration["Features:MessagePins"] = MessagePinsEnabled ? "true" : "false";
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Identifiers.IIdGenerator>(IdScript);
         builder.Services.AddMessaging();
         builder.Services.AddMessagingEndpoints();

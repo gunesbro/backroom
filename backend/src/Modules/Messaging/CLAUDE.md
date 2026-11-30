@@ -11,7 +11,7 @@ Contracts: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (f
 
 ## Owns
 
-- Schema `messaging`: `reactions` (step 10), `conversations` (Phase 1 `channels`), `conversation_members`, `messages` (with `reply_to_message_id`), `message_mentions`, `message_links`, `outbox`. No table is added by private channels (step 7).
+- Schema `messaging`: `reactions` and `pins` (step 10), `conversations` (Phase 1 `channels`), `conversation_members`, `messages` (with `reply_to_message_id`), `message_mentions`, `message_links`, `outbox`. No table is added by private channels (step 7).
 
 ## Publishes / depends on
 
@@ -134,3 +134,12 @@ Contracts: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (f
 - Reads (history `before`/`after`, `changed_after`, `around`, the send answer including an idempotent repeat, the edit answer) carry `reactions: [{ emoji, count, reactedByMe, sample }]` on every live message (`[]` when nobody reacted); a tombstone carries none. The summary comes with the page statement (`m.reaction_summary`, no aggregate on read); `reactedByMe` is one extra statement per page (`ListReactedByAsync`, array of message ids and the account on the primary key), skipped when no message of the page has a reaction.
 - A delete erases the message's reaction rows and summary in its one statement (`DeleteSql`), as step 9 required.
 - Not done: the web UI and the TypeScript types, a hidden message under plan limits (`historyBoundary`, step 20: writes to it must answer 404 like an unknown one), reaction notifications, a distributed rate limiter. Tests: `MessageReactionTests` (incl. the privacy cases, tagged `Privacy`), `MessageReactionFlagTests`, `MessageReactionEmojiTests`, `ReactionSummaryEditorTests`.
+
+## Phase 2 step 10: pins (server)
+
+- Flag `Features:MessagePins` (off by default, read once at start, `MessagePins`): off, `PUT`/`DELETE .../messages/{id}/pin` and `GET .../conversations/{id}/pins` answer `404 messaging.pins_unavailable`; stored rows stay. Not in the contract's flag list; removed when the web shows the Pinned tab. On in the dev AppHost.
+- Migration `20261130100000_AddPins`: `pins (org_id, conversation_id, message_id, pinned_by, pinned_at)` under RLS, primary key `(message_id)`, `pins_conversation_idx (conversation_id, pinned_at DESC, message_id DESC)` (the list's keyset order and the count under the limit), foreign key to `messages (id)` (single column like `reactions`). The permission `messages.pin` (Owner, Admin, Member) comes with the Permissions migration `AddPinPermission`.
+- `PUT`/`DELETE` answer `204`, idempotent. Order of checks: message unknown, unreadable or deleted `404 messaging.message_not_found`; archived `409`; not a member `403 messaging.not_a_member`; no `messages.pin` `403 permissions.forbidden`; epoch `503`; then the conversation row lock (`GetAsync(forUpdate)`), a re-check, and one statement that checks the limit (`409 messaging.pin_limit`, 100) and inserts. Unpin needs the same as pin and any holder may remove any pin (the contract names no pinner rule). A real change takes the next `change_seq` (`TouchAsync`) as the message's `version_seq` (`SetVersionAsync`) and publishes `PinChanged` (`orgId, conversationId, messageId, versionSeq, changeSeq, epoch`; not which way it went) after the commit. No integration event. Rate limit `MessagePinRateLimitPolicy`: 30 per minute per account and organization for both verbs.
+- `GET .../pins?after=&limit=`: read access (`404 messaging.conversation_not_found` otherwise), `limit` 1 to 100 (default 50), opaque keyset cursor (`ConversationCursor` over `(pinned_at, message_id)`, `400 messaging.cursor_invalid`), answer `{ items, next, epoch }`, items in the message read shape with reactions (`ListPinsAsync`: one statement joining the message and its reply quote, plus the usual reaction statement). 503 without a confirmed epoch.
+- A delete erases the message's pin in its one statement (`DeleteSql`). Reads do not carry a pinned flag; the list does not carry `pinned_by`/`pinned_at` (contract silent).
+- Not done: the web UI and TypeScript types, `historyBoundary` (step 20: pin writes to a hidden message must answer 404, and the list must filter hidden messages), saved messages. Tests: `MessagePinTests` (incl. the privacy cases, tagged `Privacy`), `MessagePinFlagTests`; Permissions: `AddPinPermissionMigration_*`.
