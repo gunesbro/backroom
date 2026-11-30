@@ -53,6 +53,12 @@ export const config = {
    * button or bar, but quotes that arrive are still drawn. On in development.
    */
   messageReplyEnabled: import.meta.env.VITE_MESSAGE_REPLY_ENABLED === 'true',
+  /**
+   * Feature flag: reactions (Phase 2 step 10), with the cells' `Features:MessageReactions`. Off: no "add reaction"
+   * button; chips are drawn only where the server sends `reactions` (it omits them with its flag off). On in
+   * development.
+   */
+  messageReactionsEnabled: import.meta.env.VITE_MESSAGE_REACTIONS_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

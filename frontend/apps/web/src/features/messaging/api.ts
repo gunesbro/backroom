@@ -76,6 +76,18 @@ export type Message = {
   deletedAt?: string | null | undefined;
   /** The quote of a reply; missing on a message that is not a reply (and on a tombstone). */
   replyTo?: MessageQuote | null | undefined;
+  /** Reactions in the order of their first one; missing when the server has reactions off, and on a tombstone. */
+  reactions?: ReactionSummary[] | undefined;
+};
+
+/** One emoji's reactions on a message (docs/contracts/phase-2.md, "Reactions"). */
+export type ReactionSummary = {
+  emoji: string;
+  count: number;
+  /** Whether the signed-in person reacted with it. */
+  reactedByMe: boolean;
+  /** The three earliest reactors. */
+  sample: string[];
 };
 
 /** A message as the server sends it: a tombstone has null instead of its content. */
@@ -203,6 +215,10 @@ export interface MessagingApi {
   editMessage: (orgId: string, messageId: string, blocks: Block[]) => Promise<Message>;
   /** Deletes a message for everyone (`DELETE /messages/{id}`): the author's own, or any with moderator permission. */
   deleteMessage: (orgId: string, messageId: string) => Promise<void>;
+  /** Reacts with an emoji (`PUT /messages/{id}/reactions/{emoji}`); repeating it changes nothing. */
+  addReaction: (orgId: string, messageId: string, emoji: string) => Promise<void>;
+  /** Takes the person's own reaction back (`DELETE`); a reaction that is not there changes nothing. */
+  removeReaction: (orgId: string, messageId: string, emoji: string) => Promise<void>;
   /** One page of members, to put names to authors. */
   listMembers: (orgId: string, after: string | undefined, signal?: AbortSignal) => Promise<MemberPage>;
 }
@@ -371,6 +387,14 @@ export function createMessagingApi(
       ),
     deleteMessage: (orgId, messageId) =>
       requestJson(message(orgId, messageId), getAccessToken, { method: 'DELETE' }),
+    addReaction: (orgId, messageId, emoji) =>
+      requestJson(`${message(orgId, messageId)}/reactions/${encodeURIComponent(emoji)}`, getAccessToken, {
+        method: 'PUT',
+      }),
+    removeReaction: (orgId, messageId, emoji) =>
+      requestJson(`${message(orgId, messageId)}/reactions/${encodeURIComponent(emoji)}`, getAccessToken, {
+        method: 'DELETE',
+      }),
     listMembers: (orgId, after, signal) =>
       requestJson(
         `${org(orgId)}/members?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,

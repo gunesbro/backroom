@@ -60,6 +60,11 @@ type Key =
   | 'channelInfo'
   | 'messageActions'
   | 'addReaction'
+  | 'reactions'
+  | 'reactionChip'
+  | 'reactionNames'
+  | 'reactionNamesMore'
+  | 'reactionLimit'
   | 'reply'
   | 'startThread'
   | 'forward'
@@ -242,6 +247,11 @@ export const messages: Messages<Key> = {
     channelInfo: 'Channel info',
     messageActions: 'Message actions',
     addReaction: 'Add reaction',
+    reactions: 'Reactions',
+    reactionChip: 'Reaction {emoji}, {count}',
+    reactionNames: '{names}',
+    reactionNamesMore: '{names} and {count} more',
+    reactionLimit: 'No more reactions can be added to this message.',
     reply: 'Reply',
     startThread: 'Start thread',
     forward: 'Forward',
@@ -427,6 +437,11 @@ export const messages: Messages<Key> = {
     channelInfo: 'Kanal bilgisi',
     messageActions: 'Mesaj işlemleri',
     addReaction: 'Tepki ekle',
+    reactions: 'Tepkiler',
+    reactionChip: 'Tepki {emoji}, {count}',
+    reactionNames: '{names}',
+    reactionNamesMore: '{names} ve {count} kişi daha',
+    reactionLimit: 'Bu mesaja daha fazla tepki eklenemez.',
     reply: 'Yanıtla',
     startThread: 'Thread başlat',
     forward: 'İlet',

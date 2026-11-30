@@ -1207,3 +1207,61 @@ ol.bm-rt-list {
 .bm-jump-notice:empty {
   padding: 0;
 }
+
+/* The reaction chips under a message (docs/design: Main, .rx .pill). */
+.bm-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ph-space-6);
+  margin-top: var(--ph-space-6);
+}
+
+.bm-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  height: 26px;
+  padding: 0 var(--ph-space-10);
+  border: 1px solid var(--ph-line);
+  border-radius: 13px;
+  background: var(--ph-page);
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.bm-reaction[aria-pressed='true'] {
+  border-color: var(--ph-accent);
+  background: var(--ph-accent-soft);
+  color: var(--ph-accent-strong);
+}
+
+.bm-reaction:not([aria-disabled]):hover {
+  background: var(--ph-hover);
+}
+
+.bm-reaction[aria-pressed='true']:not([aria-disabled]):hover {
+  background: var(--ph-accent-soft);
+}
+
+/* The picker of the "add reaction" button: under the action bar, right-aligned with it; above it near the window's bottom. */
+.bm-react-picker {
+  position: absolute;
+  top: 26px;
+  right: var(--ph-space-8);
+  z-index: 2;
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-md);
+  background: var(--ph-panel);
+  box-shadow: var(--ph-shadow-pop);
+}
+
+.bm-react-picker--above {
+  top: auto;
+  bottom: calc(100% + 14px);
+}
+
+.bm-row:has(.bm-react-picker) {
+  z-index: 2;
+}

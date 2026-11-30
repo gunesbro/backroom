@@ -11,7 +11,12 @@ import {
   type MessagePages,
 } from './queries';
 import { lastSeenSeq, rememberSeq } from './seq-memory';
-import type { ConversationUpdated, MessageDeleted, MessageEdited } from '@backroom/realtime';
+import type {
+  ConversationUpdated,
+  MessageDeleted,
+  MessageEdited,
+  ReactionsChanged,
+} from '@backroom/realtime';
 import {
   readQuote,
   type ChannelPage,
@@ -19,6 +24,7 @@ import {
   type Message,
   type MessageQuote,
   type MessagingApi,
+  type ReactionSummary,
 } from './api';
 import { truncateQuote } from './text';
 
@@ -223,6 +229,71 @@ export function applyMessageDeleted(
       ? tombstoneOf(current, event.versionSeq, now().toISOString())
       : undefined,
   );
+}
+
+/**
+ * A live change of a message's reactions: the whole summary replaces the cached one, unless the event is not newer
+ * than the cache's version (or the message is a tombstone or not loaded). `reactedByMe` is not in the event: each
+ * emoji keeps what this client knows of the person's own reaction, and one it has not seen is not theirs.
+ */
+export function applyReactionsChanged(queryClient: QueryClient, event: ReactionsChanged): void {
+  changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, (current) => {
+    if (event.versionSeq <= versionOf(current) || current.deletedAt) return undefined;
+    const mine = new Set(current.reactions?.filter((reaction) => reaction.reactedByMe).map((r) => r.emoji));
+    return {
+      ...current,
+      versionSeq: event.versionSeq,
+      reactions: event.reactions.map(({ emoji, count, sample }) => ({
+        emoji,
+        count,
+        sample,
+        reactedByMe: mine.has(emoji),
+      })),
+    };
+  });
+}
+
+/** The summary after the person reacted (`on`) or took the reaction back; the same array when nothing changes. */
+function toggled(
+  reactions: readonly ReactionSummary[],
+  emoji: string,
+  on: boolean,
+  ownAccountId: string,
+): ReactionSummary[] | undefined {
+  const at = reactions.findIndex((reaction) => reaction.emoji === emoji);
+  const current = reactions[at];
+  if (current?.reactedByMe === on) return undefined;
+  if (on) {
+    if (!current) return [...reactions, { emoji, count: 1, reactedByMe: true, sample: [ownAccountId] }];
+    const sample = current.sample.length < 3 ? [...current.sample, ownAccountId] : current.sample;
+    return reactions.with(at, { ...current, count: current.count + 1, reactedByMe: true, sample });
+  }
+
+  if (!current) return undefined;
+  if (current.count <= 1) return reactions.filter((_, index) => index !== at);
+  const sample = current.sample.filter((id) => id !== ownAccountId);
+  return reactions.with(at, { ...current, count: current.count - 1, reactedByMe: false, sample });
+}
+
+/**
+ * Shows the person's reaction (or its removal) before the server has answered. Keeps the message's version, so the
+ * live event of the change (a higher one) still applies. Returns whether anything changed; to undo, call it again
+ * with the opposite `on` rather than putting back a copy, which could overwrite a live change that came meanwhile.
+ */
+export function reactOptimistically(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+  emoji: string,
+  on: boolean,
+  ownAccountId: string,
+): boolean {
+  return changeMessage(queryClient, orgId, conversationId, messageId, (current) => {
+    if (current.deletedAt || !current.reactions) return undefined;
+    const reactions = toggled(current.reactions, emoji, on, ownAccountId);
+    return reactions ? { ...current, reactions } : undefined;
+  });
 }
 
 /**

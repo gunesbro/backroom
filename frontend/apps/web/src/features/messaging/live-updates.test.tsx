@@ -47,6 +47,7 @@ function fakeRealtime() {
     ConversationUpdated: [],
     MessageEdited: [],
     MessageDeleted: [],
+    ReactionsChanged: [],
   };
   const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];
   let status: ConnectionStatus = 'stopped';
@@ -135,6 +136,8 @@ function fakeApi(count = 3, extra: Partial<MessagingApi> = {}) {
     sendMessage: vi.fn(),
     editMessage: vi.fn(),
     deleteMessage: vi.fn(),
+    addReaction: vi.fn(),
+    removeReaction: vi.fn(),
     listMembers: () =>
       Promise.resolve({
         members: [

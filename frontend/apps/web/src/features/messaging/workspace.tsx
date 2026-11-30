@@ -24,11 +24,13 @@ import { DeleteMessageDialog } from './delete-message-dialog';
 import {
   applyMessageChange,
   deleteMessageOptimistically,
+  reactOptimistically,
   forgetConversation,
   restoreMessage,
 } from './live-cache';
 import { isMessageDeleted, messageChangeErrorText } from './message-errors';
 import { MessageList, type MessageEditing, type MessageListHandle, type Row } from './message-list';
+import type { MessageReacting } from './message-reactions';
 import { editableBlocks, type Block } from './rich-text/blocks';
 import { rowKey } from './row-key';
 import type { ReplyTarget } from './reply-target';
@@ -670,6 +672,41 @@ function ChannelView({
         : undefined,
     [editEnabled, startEdit, cancelEdit, saveEdit, askToDelete, takeFocus],
   );
+  // Reactions (Phase 2 step 10): off without their flag. A reaction is shown at once and taken back if refused; one
+  // press at a time per message and emoji, so a quick second press cannot overtake the first on its way.
+  const reactionsBusy = useRef(new Set<string>());
+  const toggleReaction = useCallback(
+    async (target: Message, emoji: string) => {
+      if (ownAccountId === undefined || target.deletedAt || !target.reactions) return;
+      const key = `${target.id}/${emoji}`;
+      if (reactionsBusy.current.has(key)) return;
+      reactionsBusy.current.add(key);
+      const on = !target.reactions.some((reaction) => reaction.emoji === emoji && reaction.reactedByMe);
+      setChangeError('');
+      reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, on, ownAccountId);
+      try {
+        await (on ? api.addReaction : api.removeReaction)(orgId, target.id, emoji);
+      } catch (error) {
+        // Put back by the opposite change, not by a copy: a live change may have come in meanwhile.
+        reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, !on, ownAccountId);
+        if (isMessageDeleted(error)) {
+          deleteMessageOptimistically(queryClient, orgId, channel.id, target.id);
+        } else {
+          setChangeError(messageChangeErrorText(error, t, locale));
+        }
+      } finally {
+        reactionsBusy.current.delete(key);
+      }
+    },
+    [api, orgId, channel.id, queryClient, ownAccountId, t, locale],
+  );
+  const reacting = useMemo<MessageReacting | undefined>(
+    () =>
+      config.messageReactionsEnabled
+        ? { toggle: (target, emoji) => void toggleReaction(target, emoji) }
+        : undefined,
+    [toggleReaction],
+  );
   /** ArrowUp in the empty composer: the person's newest own message in the loaded list, if it can be edited. */
   const editNewest = useCallback(() => {
     if (detached || ownAccountId === undefined) return;
@@ -811,6 +848,7 @@ function ChannelView({
             editing={editing}
             editingId={activeEditingId}
             onReply={replyEnabled ? startReply : undefined}
+            reacting={reacting}
             detached={detached}
             onJumpToLatest={jumpToLatest}
             onJumpUnloaded={config.messageReplyEnabled ? jumpUnloaded : undefined}

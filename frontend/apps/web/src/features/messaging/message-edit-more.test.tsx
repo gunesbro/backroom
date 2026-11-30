@@ -121,6 +121,8 @@ function fakeApi(extra: Partial<MessagingApi> = {}) {
     sendMessage: vi.fn(),
     editMessage: vi.fn(),
     deleteMessage: vi.fn(() => Promise.resolve()),
+    addReaction: vi.fn(() => Promise.resolve()),
+    removeReaction: vi.fn(() => Promise.resolve()),
     listMembers: () =>
       Promise.resolve({
         members: [
