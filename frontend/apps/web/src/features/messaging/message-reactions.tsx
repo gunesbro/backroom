@@ -15,7 +15,7 @@ const MAX_REACTION_BYTES = 32;
 const encoder = new TextEncoder();
 
 /** Whether the emoji can be a reaction; the picker hides the few sequences that cannot. A module-level function. */
-export const fitsReaction = (emoji: string): boolean => encoder.encode(emoji).length <= MAX_REACTION_BYTES;
+const fitsReaction = (emoji: string): boolean => encoder.encode(emoji).length <= MAX_REACTION_BYTES;
 
 /** The most names a chip lists. */
 const MAX_NAMES = 3;
