@@ -29,6 +29,12 @@ export interface RealtimeClient {
   /** Tells the cell whether the person is active or idle; not replayed (a new connection starts active). Callers throttle. */
   reportActivity: (state: ActivityState) => void;
   on: <K extends RealtimeEventName>(event: K, listener: RealtimeListener<K>) => () => void;
+  /**
+   * Tells the conversation's group that the person is typing (`Typing`, flow 2). Callers may call it on every change:
+   * at most one call per 3.3 s goes out per conversation, and nothing goes out while disconnected, for a conversation not
+   * joined, or after the hub refused it once (flag off, no right to post): it is silent and not asked again this session.
+   */
+  typing: (orgId: string, conversationId: string) => void;
   /** Called on every status change; `reconnected` is true for a connect that follows a loss. */
   onStatus: (listener: (status: ConnectionStatus, reconnected: boolean) => void) => () => void;
   status: () => ConnectionStatus;
@@ -44,6 +50,14 @@ export type RealtimeOptions = {
   /** Replaces `setTimeout`, for tests. Returns a function that cancels the call. */
   schedule?: (callback: () => void, ms: number) => () => void;
 };
+
+/**
+ * The hub drops a `Typing` that arrives under 3 s after the last one it delivered (measured at arrival), so sending
+ * every 3.3 s keeps network jitter from losing calls.
+ */
+export const TYPING_INTERVAL_MS = 3300;
+/** Conversations remembered for the throttle, so a long session cannot grow the table without limit. */
+const MAX_TYPING_MEMORY = 200;
 
 const BASE_DELAY_MS = 500;
 const MAX_DELAY_MS = 30_000;
@@ -86,6 +100,7 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     MessageEdited: new Set(),
     MessageDeleted: new Set(),
     ReactionsChanged: new Set(),
+    UserTyping: new Set(),
   };
   const statusListeners = new Set<(status: ConnectionStatus, reconnected: boolean) => void>();
   // The groups to be in, as hub method plus arguments; replayed after every connect.
@@ -102,6 +117,9 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
   let everConnected = false;
   // The hub is started and the replay of the groups has begun: new joins go straight to it.
   let ready = false;
+  // When `Typing` last went out, and the conversations the hub refused it for (not asked again), by conversation key.
+  const typingSentAt = new Map<string, number>();
+  const typingRefused = new Set<string>();
   // The hub handles one invocation at a time per client, so they go one after the other.
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -122,6 +140,10 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     return run.then(
       () => undefined,
       (error: unknown) => {
+        if (method === 'Typing' && isHubError(error, 'realtime.not_found')) {
+          typingRefused.add(conversationKey(String(args[0]), String(args[1])));
+          return;
+        }
         // Refused for every reason the same way (not a member, unknown conversation, or one it may not read): do not ask again.
         // A refused organization takes its conversations with it, or every reconnect would run into the refusal limit.
         if (isJoin(method) && isHubError(error, 'realtime.not_found')) {
@@ -148,6 +170,10 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     }
     if (name === 'MessageEdited' || name === 'MessageDeleted' || name === 'ReactionsChanged') {
       const { orgId, conversationId } = payload as RealtimeEvents['MessageEdited'];
+      return wanted.has(conversationKey(orgId, conversationId));
+    }
+    if (name === 'UserTyping') {
+      const { orgId, conversationId } = payload as RealtimeEvents['UserTyping'];
       return wanted.has(conversationKey(orgId, conversationId));
     }
     if (name === 'ConversationUpdated') {
@@ -286,6 +312,20 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     },
     reportActivity: (state) => {
       if (ready && hub) void invoke(hub, '', { method: 'ReportActivity', args: [state] });
+    },
+    typing: (orgId, conversationId) => {
+      if (!ready || !hub) return;
+      const key = conversationKey(orgId, conversationId);
+      if (typingRefused.has(key) || !wanted.has(key)) return;
+      const now = Date.now();
+      const last = typingSentAt.get(key);
+      if (last !== undefined && now >= last && now - last < TYPING_INTERVAL_MS) return;
+      if (typingSentAt.size >= MAX_TYPING_MEMORY && !typingSentAt.has(key)) {
+        const oldest = typingSentAt.keys().next();
+        if (!oldest.done) typingSentAt.delete(oldest.value);
+      }
+      typingSentAt.set(key, now);
+      void invoke(hub, '', { method: 'Typing', args: [orgId, conversationId, null] });
     },
     on: (event, listener) => {
       const set = listeners[event] as Set<typeof listener>;

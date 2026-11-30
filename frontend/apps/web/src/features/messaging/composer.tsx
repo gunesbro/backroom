@@ -102,6 +102,7 @@ export function Composer({
   onEditLast,
   reply,
   onCancelReply,
+  onTyping,
   ref,
 }: {
   channelName: string;
@@ -115,6 +116,11 @@ export function Composer({
   reply?: ReplyBar | undefined;
   /** The close button and Escape in the field end the reply. */
   onCancelReply?: (() => void) | undefined;
+  /**
+   * The text changed to something non-empty (not by an input method's composition steps, not by a key that changes
+   * nothing). The owner throttles; this fires on every such change.
+   */
+  onTyping?: (() => void) | undefined;
   ref?: Ref<ComposerHandle>;
 }) {
   const t = useTranslate(messages);
@@ -132,6 +138,8 @@ export function Composer({
   const rich = config.richTextEnabled;
   const [value, setValue] = useState('');
   const [blocks, setBlocks] = useState<Block[]>([]);
+  // The rich field reports selection changes too: only a change of the text counts as typing.
+  const lastText = useRef('');
 
   // The count is of the text the server derives from the blocks, so the composer's count is the server's.
   const text = rich ? blocksToText(blocks) : normalizeMessageText(value);
@@ -154,6 +162,7 @@ export function Composer({
       onSend(text, blocks);
       richRef.current?.clear();
       setBlocks([]);
+      lastText.current = '';
       richRef.current?.focus();
       return;
     }
@@ -226,6 +235,10 @@ export function Composer({
             invalid={over}
             onChange={(next: RichValue) => {
               setBlocks(next.blocks);
+              const nextText = blocksToText(next.blocks);
+              if (nextText !== lastText.current && nextText.trim() !== '' && next.composing !== true)
+                onTyping?.();
+              lastText.current = nextText;
             }}
             onSubmit={submit}
             {...(onEditLast ? { onArrowUpWhenEmpty: onEditLast } : {})}
@@ -264,6 +277,13 @@ export function Composer({
             value={value}
             onChange={(event) => {
               setValue(event.target.value);
+              const input = event.nativeEvent as InputEvent;
+              if (
+                event.target.value.trim() !== '' &&
+                !input.isComposing &&
+                input.inputType !== 'insertCompositionText'
+              )
+                onTyping?.();
             }}
             onKeyDown={keyDown}
           />

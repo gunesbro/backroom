@@ -113,6 +113,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Features__MessageReply", "true")
         // Reactions (docs/contracts/phase-2.md, flow 2; step 10): behind a flag; on in development.
         .WithEnvironment("Features__MessageReactions", "true")
+        // Pins (docs/contracts/phase-2.md, flow 2; step 10): behind a flag; on in development.
+        .WithEnvironment("Features__MessagePins", "true")
         // Typing indicator (docs/contracts/phase-2.md, flow 2; step 10): the hub method is behind a flag; on in development.
         .WithEnvironment("Features__Typing", "true")
         .WithWebOrigins()

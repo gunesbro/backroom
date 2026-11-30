@@ -64,3 +64,11 @@ internal sealed class MessageDeleteRateLimitPolicy : MessageChangeRateLimitPolic
 
     protected override string Kind => "delete";
 }
+
+/// <summary>The limit of <c>PUT</c> and <c>DELETE .../messages/{id}/pin</c> together (each takes the conversation row lock and a change number).</summary>
+internal sealed class MessagePinRateLimitPolicy : MessageChangeRateLimitPolicy
+{
+    public const string Name = "messaging-message-pin";
+
+    protected override string Kind => "pin";
+}

@@ -48,6 +48,7 @@ function fakeRealtime() {
     MessageEdited: [],
     MessageDeleted: [],
     ReactionsChanged: [],
+    UserTyping: [],
   };
   const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];
   let status: ConnectionStatus = 'stopped';
@@ -62,6 +63,7 @@ function fakeRealtime() {
     unsubscribeConversation: vi.fn(),
     watchPresence: vi.fn(),
     reportActivity: vi.fn(),
+    typing: vi.fn(),
     on: (event: RealtimeEventName, listener: (payload: never) => void) => {
       (listeners[event] as ((payload: never) => void)[]).push(listener);
       return () => undefined;

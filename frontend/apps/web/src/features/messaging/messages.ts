@@ -42,6 +42,9 @@ type Key =
   | 'charactersOver'
   | 'composerHint'
   | 'announceMessage'
+  | 'typingOne'
+  | 'typingTwo'
+  | 'typingSeveral'
   | 'member'
   | 'newActivity'
   | 'connecting'
@@ -230,6 +233,9 @@ export const messages: Messages<Key> = {
     charactersOver: '{count} characters over the limit. Shorten the message to send it.',
     composerHint: 'Enter to send · Shift+Enter for a new line',
     announceMessage: '{name}: {text}.',
+    typingOne: '{name} is typing…',
+    typingTwo: '{first} and {second} are typing…',
+    typingSeveral: 'Several people are typing…',
     member: 'Member',
     newActivity: 'new messages',
     connecting: 'Connecting…',
@@ -421,6 +427,9 @@ export const messages: Messages<Key> = {
     charactersOver: 'Sınırı {count} karakter aşıyorsun. Göndermek için mesajı kısalt.',
     composerHint: 'Enter gönderir · Shift+Enter yeni satır',
     announceMessage: '{name}: {text}.',
+    typingOne: '{name} yazıyor…',
+    typingTwo: '{first} ve {second} yazıyor…',
+    typingSeveral: 'Birkaç kişi yazıyor…',
     member: 'Üye',
     newActivity: 'yeni mesajlar',
     connecting: 'Bağlanılıyor…',

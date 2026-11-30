@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import type { RealtimeClient } from '@backroom/realtime';
 import { Alert, Button, Icon, SoonButton, Spinner, Status } from '@backroom/ui';
 import { CellSignInPendingError, CellSignInPrompt, CellUnavailableError, useAuth } from '@/features/auth';
 import { config } from '@/config';
@@ -53,7 +54,9 @@ import {
   useConversation,
   useOrganizationMembers,
 } from './queries';
+import { TypingIndicator } from './typing-indicator';
 import { useLiveUpdates } from './use-live-updates';
+import { useNotifyTyping } from './use-typing';
 import './messaging.css';
 import './channels.css';
 
@@ -254,6 +257,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               channel={selected}
               joined={channelIds.includes(selected.id)}
               pending={pending}
+              client={live.client}
               onOriginalDeleted={originalDeleted}
               replyTarget={replyTargets[selected.id]}
               onReplyTargetChange={setReplyTarget}
@@ -344,6 +348,7 @@ function ChannelView({
   channel,
   joined,
   pending,
+  client,
   onOriginalDeleted,
   replyTarget,
   onReplyTargetChange,
@@ -359,6 +364,8 @@ function ChannelView({
   /** The channel is in the person's own list (the sidebar). */
   joined: boolean;
   pending: ReturnType<typeof usePendingMessages>;
+  /** The cell's live connection (null while live updates are off): typing goes through it. */
+  client: RealtimeClient | null;
   /** A message was deleted: replies being written to it, and reply targets naming it, forget it. */
   onOriginalDeleted: (messageId: string) => void;
   /** The message the next one replies to, if the person chose one. */
@@ -415,6 +422,7 @@ function ChannelView({
   );
   const mentionName = useCallback((accountId: string) => names.get(accountId), [names]);
   const authorName = useCallback((accountId: string) => names.get(accountId) ?? t('member'), [names, t]);
+  const notifyTyping = useNotifyTyping(client, orgId, channel.id, config.typingEnabled);
 
   const pendingHere = pending.forChannel(channel.id);
 
@@ -945,36 +953,48 @@ function ChannelView({
           }}
         />
       ) : stateKnown ? (
-        <Composer
-          focusOnMount={joinedFromBar}
-          channelName={name}
-          onEditLast={editEnabled ? editNewest : undefined}
-          reply={replyBar}
-          onCancelReply={cancelReply}
-          ref={composerRef}
-          onSend={(text, blocks) => {
-            pending.send(
-              channel.id,
-              text,
-              blocks,
-              activeReply && {
-                messageId: activeReply.id,
-                deleted: false,
-                authorAccountId: activeReply.authorAccountId,
-                text: truncateQuote(activeReply.text),
-              },
-            );
-            if (activeReply) onReplyTargetChange(channel.id, undefined);
-            // The new message goes after the newest ones: a window in the history makes way for them.
-            // A jump still on its way is abandoned: its window must not replace the newest messages after the send.
-            if (detached) {
-              listRef.current?.followLatest();
-              jumpToLatest();
-            } else {
-              cancelJump();
-            }
-          }}
-        />
+        <>
+          {config.typingEnabled && (
+            <TypingIndicator
+              client={client}
+              orgId={orgId}
+              conversationId={channel.id}
+              ownAccountId={ownAccountId}
+              nameOf={authorName}
+            />
+          )}
+          <Composer
+            onTyping={notifyTyping}
+            focusOnMount={joinedFromBar}
+            channelName={name}
+            onEditLast={editEnabled ? editNewest : undefined}
+            reply={replyBar}
+            onCancelReply={cancelReply}
+            ref={composerRef}
+            onSend={(text, blocks) => {
+              pending.send(
+                channel.id,
+                text,
+                blocks,
+                activeReply && {
+                  messageId: activeReply.id,
+                  deleted: false,
+                  authorAccountId: activeReply.authorAccountId,
+                  text: truncateQuote(activeReply.text),
+                },
+              );
+              if (activeReply) onReplyTargetChange(channel.id, undefined);
+              // The new message goes after the newest ones: a window in the history makes way for them.
+              // A jump still on its way is abandoned: its window must not replace the newest messages after the send.
+              if (detached) {
+                listRef.current?.followLatest();
+                jumpToLatest();
+              } else {
+                cancelJump();
+              }
+            }}
+          />
+        </>
       ) : null}
       {infoOpen && (
         <Suspense fallback={null}>

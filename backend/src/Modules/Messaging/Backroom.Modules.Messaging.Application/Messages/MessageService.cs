@@ -43,6 +43,7 @@ internal sealed partial class MessageService(
     MessageEdit messageEdit,
     MessageReply messageReply,
     MessageReactions messageReactions,
+    MessagePins messagePins,
     IOrganizationPermissionCheck permissions,
     IMemberNames memberNames,
     TimeProvider timeProvider,

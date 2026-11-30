@@ -105,6 +105,17 @@ export type PresenceChanged = {
   customStatus: CustomStatus | null;
 };
 
+/**
+ * To the conversation's group (the sender's own other devices too): the person is typing. Never stored; one per person
+ * and conversation per 3 s at most. `threadId` is null for the conversation itself.
+ */
+export type UserTyping = {
+  orgId: string;
+  conversationId: string;
+  threadId: string | null;
+  accountId: string;
+};
+
 export type RealtimeEvents = {
   MessagePosted: MessagePosted;
   ChannelCreated: ChannelCreated;
@@ -115,6 +126,7 @@ export type RealtimeEvents = {
   MessageEdited: MessageEdited;
   MessageDeleted: MessageDeleted;
   ReactionsChanged: ReactionsChanged;
+  UserTyping: UserTyping;
 };
 
 export type RealtimeEventName = keyof RealtimeEvents;
@@ -129,6 +141,7 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'MessageEdited',
   'MessageDeleted',
   'ReactionsChanged',
+  'UserTyping',
 ];
 
 /** What a client reports about its person's input; the server takes one report per 10 s per connection. */

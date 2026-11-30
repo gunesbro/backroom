@@ -28,15 +28,18 @@ public static class SystemRoles
     // Messages (Phase 2 step 9); existing organizations get it in the migration AddMessagePermissions.
     public const string MessagesRemoveOthersPublic = "messages.remove-others-public";
 
+    // Pins (Phase 2 step 10); existing organizations get it in the migration AddPinPermission.
+    public const string MessagesPin = "messages.pin";
+
     /// <summary>Every permission key there is.</summary>
     public static IReadOnlyList<string> AllPermissions { get; } =
-        [ChannelsCreatePublic, MembersInviteByEmail, MembersChooseRoleOnInvite, MembersManageInvitations, FilesUpload, FilesRemoveOthersPublic, ChannelsCreatePrivate, ChannelsManagePublic, MessagesRemoveOthersPublic];
+        [ChannelsCreatePublic, MembersInviteByEmail, MembersChooseRoleOnInvite, MembersManageInvitations, FilesUpload, FilesRemoveOthersPublic, ChannelsCreatePrivate, ChannelsManagePublic, MessagesRemoveOthersPublic, MessagesPin];
 
     /// <summary>Each system role and its permissions.</summary>
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> Permissions { get; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
         [Owner] = AllPermissions,
-        [Admin] = [ChannelsCreatePublic, MembersInviteByEmail, MembersChooseRoleOnInvite, MembersManageInvitations, FilesUpload, FilesRemoveOthersPublic, ChannelsCreatePrivate, ChannelsManagePublic, MessagesRemoveOthersPublic],
-        [Member] = [ChannelsCreatePublic, MembersInviteByEmail, FilesUpload, ChannelsCreatePrivate],
+        [Admin] = [ChannelsCreatePublic, MembersInviteByEmail, MembersChooseRoleOnInvite, MembersManageInvitations, FilesUpload, FilesRemoveOthersPublic, ChannelsCreatePrivate, ChannelsManagePublic, MessagesRemoveOthersPublic, MessagesPin],
+        [Member] = [ChannelsCreatePublic, MembersInviteByEmail, FilesUpload, ChannelsCreatePrivate, MessagesPin],
     };
 }

@@ -1,6 +1,7 @@
 // Multi-cell SignalR client (MessagePack, WebSockets only). The SignalR library itself is loaded lazily on connect.
 export {
   backoffWithJitter,
+  TYPING_INTERVAL_MS,
   createRealtimeClient,
   type RealtimeClient,
   type RealtimeListener,
@@ -25,5 +26,6 @@ export type {
   RealtimeEventName,
   RealtimeEvents,
   SessionRevoked,
+  UserTyping,
 } from './events';
 export type { Hub, HubFactory } from './hub';

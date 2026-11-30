@@ -73,6 +73,7 @@ function fakeRealtime() {
     unsubscribeConversation: vi.fn(),
     watchPresence: vi.fn(),
     reportActivity: vi.fn(),
+    typing: vi.fn(),
     on: (event: RealtimeEventName, listener: (payload: never) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
       return () => undefined;

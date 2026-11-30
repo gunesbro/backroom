@@ -95,6 +95,7 @@ function fakeRealtime() {
     unsubscribeConversation: vi.fn(),
     watchPresence: vi.fn(),
     reportActivity: vi.fn(),
+    typing: vi.fn(),
     on: (event: RealtimeEventName, listener: (payload: never) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
       return () => undefined;
@@ -256,10 +257,11 @@ const withReactions = (...entries: ReturnType<typeof reaction>[]) => [
   message(4, { reactions: [] }),
 ];
 const chips = (log: HTMLElement, text: string) => within(rowOf(log, text));
-/** The chip's name is the emoji and the count, and the first reactors' names after a colon. */
-const chipName = (emoji: string, count: number) =>
-  new RegExp(`^Reaction ${emoji}, ${String(count)}(:|$)`, 'u');
-
+/** A matcher for the chip's name: the emoji and the count, then the first reactors' names after a colon, if any. */
+const chipName = (emoji: string, count: number) => (name: string) => {
+  const start = `Reaction ${emoji}, ${String(count)}`;
+  return name === start || name.startsWith(`${start}:`);
+};
 const changed = (
   versionSeq: number,
   reactions: { emoji: string; count: number; sample: string[] }[],
