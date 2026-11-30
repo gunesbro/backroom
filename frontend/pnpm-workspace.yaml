@@ -14,3 +14,9 @@ trustPolicy: no-downgrade
 # Exact versions published before their maintainers adopted trusted publishing; reviewed, not taken over.
 trustPolicyExclude:
   - semver@6.3.1
+
+# Test-only: the MSW interceptor passed a mocked request to the real network when its first write came late on a
+# busy machine, which made web tests time out at random (mswjs/interceptors#897, guarded by
+# apps/web/msw-transport.test.ts). Remove the patch, and keep the test, once the upstream fix is released.
+patchedDependencies:
+  '@mswjs/interceptors@0.45.11': patches/@mswjs__interceptors@0.45.11.patch

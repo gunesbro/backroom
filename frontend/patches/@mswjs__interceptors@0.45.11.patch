@@ -1,0 +1,26 @@
+diff --git a/lib/node/source-Dv1m-7Cv.js b/lib/node/source-Dv1m-7Cv.js
+index 6578d6dee00638af6f2d90e63f541b344924057d..14603979f63f44ddbd0d8e804fff7d974894ce3f 100644
+--- a/lib/node/source-Dv1m-7Cv.js
++++ b/lib/node/source-Dv1m-7Cv.js
+@@ -2060,15 +2060,12 @@ var NodeHttpRequestSource = class extends Interceptor {
+ 			* those writes, including ones from nested ticks of the "connect"
+ 			* listeners, land first.
+ 			*/
+-			const onClientRead = (event) => {
+-				if (event !== "data" && event !== "readable") return;
+-				rawSocket.removeListener("newListener", onClientRead);
+-				setImmediate(() => {
+-					if (isHttpConnection === void 0 && shouldPassthrough()) socketController.passthrough();
+-				});
+-			};
+-			rawSocket.on("newListener", onClientRead);
+-			if (rawSocket.listenerCount("data") + rawSocket.listenerCount("readable") > 0) onClientRead("data");
++			/**
++			* @note Backroom patch (mswjs/interceptors#897): the "server speaks first" passthrough described
++			* above is removed. Under CPU load Undici's first write can land after its "setImmediate", and
++			* the connection of a mocked HTTP request then went to the real network ("fetch failed"). The
++			* web tests make only HTTP requests, which are recognized by their first write.
++			*/
+ 		}, { signal: controller.signal });
+ 	}
+ 	async respondWith(args) {
