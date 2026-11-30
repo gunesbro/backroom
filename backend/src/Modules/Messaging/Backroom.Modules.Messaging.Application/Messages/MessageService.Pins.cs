@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.Modules.Messaging.Application.Channels;
@@ -94,9 +95,10 @@ internal sealed partial class MessageService
             return NotMember;
         }
 
+        var now = StoredTime.Now(timeProvider);
         if (pin)
         {
-            switch (await messages.AddPinAsync(organizationId, head.ConversationId, messageId, accountId, StoredTime.Now(timeProvider), cancellationToken))
+            switch (await messages.AddPinAsync(organizationId, head.ConversationId, messageId, accountId, now, cancellationToken))
             {
                 case PinAdd.Exists:
                     return Result.Success;
@@ -112,7 +114,9 @@ internal sealed partial class MessageService
         // A real change: the next change number becomes the message's version.
         var change = await conversations.TouchAsync(organizationId, head.ConversationId, cancellationToken);
         await messages.SetVersionAsync(messageId, change.ChangeSeq, cancellationToken);
-        liveEvents.Add(new PinChangedPayload(organizationId, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq, epoch));
+        liveEvents.Add(new PinChangedPayload(
+            organizationId, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq,
+            pin ? new LivePin(accountId, now.ToString("O", CultureInfo.InvariantCulture)) : null, epoch));
 
         LogPinChanged(logger, messageId, head.ConversationId, organizationId, accountId);
         return Result.Success;
@@ -157,8 +161,9 @@ internal sealed partial class MessageService
         // One more than asked for tells whether another page follows.
         var found = await messages.ListPinsAsync(conversationId, cursorAt, cursorId, pageSize + 1, cancellationToken);
         var page = found.Count > pageSize ? found.Take(pageSize).ToArray() : found;
-        var next = found.Count > pageSize ? ConversationCursor.Encode(page[^1].PinnedAt, page[^1].Message.Id) : null;
-        return new PinPage(await WithReactionsAsync(accountId, [.. page.Select(pinned => pinned.Message)], cancellationToken), next, epoch);
+        var last = page.Count > 0 ? page[^1] : null;
+        var next = found.Count > pageSize ? ConversationCursor.Encode(last!.Pinned!.Pin!.At, last.Id) : null;
+        return new PinPage(await WithReactionsAsync(accountId, page, cancellationToken), next, epoch);
     }
 
     // Ids only.

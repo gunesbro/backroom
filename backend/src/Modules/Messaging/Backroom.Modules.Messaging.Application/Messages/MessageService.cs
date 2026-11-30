@@ -275,7 +275,7 @@ internal sealed partial class MessageService(
         }
 
         LogPosted(logger, message.Id, conversationId, organizationId, authorAccountId);
-        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null), Created: true, epoch);
+        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null), Created: true, epoch);
     }
 
     /// <summary>

@@ -13,9 +13,12 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // The quote of a reply comes with the page: one LEFT JOIN by primary key on the original (at most one row per message of the page, no
     // second statement, no N+1). q.id is null when the original row is gone, which reads as a deleted original. left() bounds what is read
     // (code points; the quote is then cut to its length in characters).
-    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, m.text, m.created_at, m.deleted_at, m.blocks, m.edited_at, m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(q.text, 400), m.reaction_summary";
+    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, m.text, m.created_at, m.deleted_at, m.blocks, m.edited_at, m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(q.text, 400), m.reaction_summary, pn.pinned_by, pn.pinned_at";
 
     private const string QuoteJoin = "LEFT JOIN messaging.messages q ON q.id = m.reply_to_message_id";
+
+    // The pin (who and when) comes with the page too: a left join on the primary key of pins, at most one row per message, so no second statement.
+    private const string PinJoin = "LEFT JOIN messaging.pins pn ON pn.message_id = m.id";
 
     // A new message's latest change is its creation: version_seq starts as seq. The blocks come back as the database holds them
     // (jsonb keeps no key order or spacing), so the answer to a send is the same as every later read.
@@ -30,6 +33,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         SELECT {Columns}
         FROM messaging.messages m
         {QuoteJoin}
+        {PinJoin}
         WHERE m.conversation_id = $1 AND m.author_account_id = $2 AND m.client_message_id = $3
         """;
 
@@ -38,6 +42,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         SELECT {Columns}
         FROM messaging.messages m
         {QuoteJoin}
+        {PinJoin}
         WHERE m.conversation_id = $1 AND m.id = $2
         """;
 
@@ -47,6 +52,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         SELECT {Columns}
         FROM messaging.messages m
         {QuoteJoin}
+        {PinJoin}
         WHERE m.conversation_id = $1 AND m.seq < $2
         ORDER BY m.seq DESC
         LIMIT $3
@@ -57,6 +63,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         SELECT {Columns}
         FROM messaging.messages m
         {QuoteJoin}
+        {PinJoin}
         WHERE m.conversation_id = $1 AND m.seq > $2
         ORDER BY m.seq
         LIMIT $3
@@ -68,6 +75,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         SELECT {Columns}
         FROM messaging.messages m
         {QuoteJoin}
+        {PinJoin}
         WHERE m.conversation_id = $1 AND m.version_seq > $2
         ORDER BY m.version_seq
         LIMIT $3
@@ -101,6 +109,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         SELECT {Columns}
         FROM m
         {QuoteJoin}
+        {PinJoin}
         """;
 
     private const string DeleteMentionsSql = "DELETE FROM messaging.message_mentions WHERE message_id = $1 RETURNING account_id";
@@ -201,12 +210,12 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // The Pinned tab: newest pin first, keyset on (pinned_at, message_id) served by pins_conversation_idx, the message and its reply quote
     // joined by primary key, so one statement and no N+1; at most $4 rows.
     private const string ListPinsSql = $"""
-        SELECT {Columns}, p.pinned_at
-        FROM messaging.pins p
-        JOIN messaging.messages m ON m.id = p.message_id
+        SELECT {Columns}
+        FROM messaging.pins pn
+        JOIN messaging.messages m ON m.id = pn.message_id
         {QuoteJoin}
-        WHERE p.conversation_id = $1 AND (p.pinned_at, p.message_id) < ($2, $3)
-        ORDER BY p.pinned_at DESC, p.message_id DESC
+        WHERE pn.conversation_id = $1 AND (pn.pinned_at, pn.message_id) < ($2, $3)
+        ORDER BY pn.pinned_at DESC, pn.message_id DESC
         LIMIT $4
         """;
 
@@ -472,7 +481,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<PinnedMessage>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<MessageEntry>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(ListPinsSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
@@ -480,10 +489,10 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = beforeId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var pins = new List<PinnedMessage>(Math.Min(count, 101));
+        var pins = new List<MessageEntry>(Math.Min(count, 101));
         while (await reader.ReadAsync(cancellationToken))
         {
-            pins.Add(new PinnedMessage(Read(reader), reader.GetFieldValue<DateTimeOffset>(16)));
+            pins.Add(Read(reader));
         }
 
         return pins;
@@ -602,6 +611,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
             deletedAt,
             deletedAt is null && !reader.IsDBNull(9) ? reader.GetFieldValue<DateTimeOffset>(9) : null,
             deletedAt is null ? ReadQuote(reader) : null,
-            deletedAt is null ? (reader.IsDBNull(15) ? [] : ParseSummary(reader.GetString(15))) : null);
+            deletedAt is null ? (reader.IsDBNull(15) ? [] : ParseSummary(reader.GetString(15))) : null,
+            reader.IsDBNull(16) ? PinState.NotPinned : new PinState(new MessagePin(reader.GetGuid(16), reader.GetFieldValue<DateTimeOffset>(17))));
     }
 }

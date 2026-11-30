@@ -95,8 +95,8 @@ internal interface IMessageStore
     Task SetVersionAsync(Guid messageId, long versionSeq, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The conversation's pinned messages, newest pin first by <c>(pinned_at, message_id)</c> strictly after the keyset position
+    /// The conversation's pinned messages (each carrying its pin), newest pin first by <c>(pinned_at, message_id)</c> strictly after the keyset position
     /// (<paramref name="beforeAt"/>, <paramref name="beforeId"/>), at most <paramref name="count"/>: one statement on <c>pins_conversation_idx</c> with the messages joined by primary key.
     /// </summary>
-    Task<IReadOnlyList<PinnedMessage>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MessageEntry>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, CancellationToken cancellationToken);
 }

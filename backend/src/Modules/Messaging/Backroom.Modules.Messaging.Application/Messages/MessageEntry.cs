@@ -8,6 +8,7 @@ namespace Backroom.Modules.Messaging.Application.Messages;
 /// <paramref name="EditedAt"/> is the time of the latest edit, <see langword="null"/> for a message never edited.
 /// <paramref name="ReplyTo"/> is the quote of a reply (<see langword="null"/> for other messages and for tombstones).
 /// <paramref name="Reactions"/> is the reaction summary (<see langword="null"/> when the reactions flag is off and for tombstones, empty when nobody reacted).
+/// <paramref name="Pinned"/> is who pinned the message and when (<see langword="null"/> when the pins flag is off; otherwise a state whose pin is null for an unpinned message and a tombstone).
 /// </summary>
 internal sealed record MessageEntry(
     Guid Id,
@@ -21,4 +22,5 @@ internal sealed record MessageEntry(
     DateTimeOffset? DeletedAt,
     DateTimeOffset? EditedAt = null,
     MessageQuote? ReplyTo = null,
-    IReadOnlyList<ReactionSummary>? Reactions = null);
+    IReadOnlyList<ReactionSummary>? Reactions = null,
+    PinState? Pinned = null);

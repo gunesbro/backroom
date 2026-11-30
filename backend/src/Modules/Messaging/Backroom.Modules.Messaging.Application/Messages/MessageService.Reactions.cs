@@ -149,6 +149,16 @@ internal sealed partial class MessageService
     /// </summary>
     private async Task<IReadOnlyList<MessageEntry>> WithReactionsAsync(Guid accountId, IReadOnlyList<MessageEntry> entries, CancellationToken cancellationToken)
     {
+        var withReactions = await WithReactionsCoreAsync(accountId, entries, cancellationToken);
+
+        // The pin comes with the page statement; with the pins flag off the field is absent (the same rule as reactions).
+        return messagePins.Enabled || !withReactions.Any(entry => entry.Pinned is not null)
+            ? withReactions
+            : [.. withReactions.Select(entry => entry with { Pinned = null })];
+    }
+
+    private async Task<IReadOnlyList<MessageEntry>> WithReactionsCoreAsync(Guid accountId, IReadOnlyList<MessageEntry> entries, CancellationToken cancellationToken)
+    {
         if (!messageReactions.Enabled)
         {
             return entries.Any(entry => entry.Reactions is not null) ? [.. entries.Select(entry => entry with { Reactions = null })] : entries;
