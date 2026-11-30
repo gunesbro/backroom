@@ -25,11 +25,11 @@ function paragraph(text: string): Block[] {
   return [{ type: 'paragraph', children: [{ type: 'text', text }] }];
 }
 
-async function setup() {
+async function setup(onTyping?: () => void) {
   const onSend = vi.fn<(text: string, blocks?: Block[]) => void>();
   const view = render(
     <LocaleProvider>
-      <Composer channelName="general" onSend={onSend} />
+      <Composer channelName="general" onSend={onSend} onTyping={onTyping} />
     </LocaleProvider>,
   );
   const input = await screen.findByRole<WithEditor>('textbox', { name: 'Message #general' });
@@ -52,6 +52,40 @@ async function setup() {
 // which a busy machine could stretch past it.
 beforeAll(async () => {
   await import('./rich-text/rich-field');
+});
+
+describe('Rich text composer, typing', () => {
+  it('Typing_WhenTheTextChanges_IsReportedOnlyForNewNonEmptyText', async () => {
+    const onTyping = vi.fn();
+    const { write, editor } = await setup(onTyping);
+
+    write(paragraph(''));
+    expect(onTyping).not.toHaveBeenCalled();
+    write(paragraph('h'));
+    expect(onTyping).toHaveBeenCalledTimes(1);
+    // A selection change does not change the text.
+    act(() => {
+      editor.update(() => {
+        $selectAll();
+      });
+    });
+    expect(onTyping).toHaveBeenCalledTimes(1);
+    write(paragraph('hi'));
+    expect(onTyping).toHaveBeenCalledTimes(2);
+  });
+
+  it('Typing_WhileAnInputMethodComposes_IsNotReportedUntilItEnds', async () => {
+    const onTyping = vi.fn();
+    const { write, editor } = await setup(onTyping);
+    const composing = vi.spyOn(editor, 'isComposing').mockReturnValue(true);
+
+    write(paragraph('k'));
+    expect(onTyping).not.toHaveBeenCalled();
+
+    composing.mockReturnValue(false);
+    write(paragraph('ka'));
+    expect(onTyping).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Rich text composer', () => {

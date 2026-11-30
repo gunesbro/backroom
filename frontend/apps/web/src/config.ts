@@ -53,6 +53,11 @@ export const config = {
    * button or bar, but quotes that arrive are still drawn. On in development.
    */
   messageReplyEnabled: import.meta.env.VITE_MESSAGE_REPLY_ENABLED === 'true',
+  /**
+   * Feature flag: the typing indicator (Phase 2 step 10), with the cells' `Features:Typing`. Off: nothing is sent and
+   * no line is shown. On in development.
+   */
+  typingEnabled: import.meta.env.VITE_TYPING_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

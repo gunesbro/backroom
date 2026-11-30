@@ -697,6 +697,22 @@
   outline-offset: 2px;
 }
 
+/* One reserved line above the composer: the list does not move when somebody starts typing. */
+.bm-typing {
+  flex: none;
+  min-height: 1.25rem;
+  margin: 0 var(--ph-space-20);
+}
+
+.bm-typing__text {
+  margin: 0;
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .bm-sr-only {
   position: absolute;
   width: 1px;

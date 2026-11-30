@@ -59,7 +59,8 @@ import { $emojiFromText, $textFromEmoji, EmojiNode } from './emoji-node';
 import { $readBlocks, $writeBlocks, EDITOR_NODES } from './lexical-blocks';
 
 /** The editor's content in our block schema. */
-export type RichValue = { blocks: Block[] };
+/** `composing`: an input method's composition is in progress (the text is not final yet). */
+export type RichValue = { blocks: Block[]; composing?: boolean };
 
 export type RichFieldHandle = {
   clear: () => void;
@@ -419,7 +420,7 @@ export function RichField({
         const blocks = editorState.read($readBlocks);
         // An empty quote, list or code block is no content yet, but the placeholder would sit beside its marker.
         setEmpty(editorState.read($isPristine));
-        callbacks.current.onChange({ blocks });
+        callbacks.current.onChange({ blocks, composing: editor.isComposing() });
       }),
     ];
     return () => {
