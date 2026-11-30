@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -8,6 +8,7 @@ import type { ConnectionStatus, RealtimeClient, RealtimeEventName, RealtimeEvent
 import { AuthProvider } from '@/features/auth';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient } from '@/testing/fakes';
+import { preloadWorkspaceModules } from './preload-for-tests';
 import { createMessagingApi, MessagingApiContext } from './api';
 import { QuoteLine } from './message-quote';
 import { RealtimeContext } from './realtime-context';
@@ -265,8 +266,9 @@ function fakeRealtime() {
   };
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   server.listen({ onUnhandledFrame: 'error' });
+  await preloadWorkspaceModules();
   // jsdom has no layout: the log is 400 px tall, a row 40 px, and scrollTop can be set.
   const tops = new WeakMap<Element, number>();
   const isLog = (element: Element) => element.getAttribute('role') === 'feed';
@@ -328,6 +330,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Unmount first: a request the open workspace still makes must find its handler.
+  cleanup();
   server.resetHandlers();
   requested = [];
   forgetSeqs();
@@ -383,6 +387,14 @@ async function findInLog(log: HTMLElement, text: string) {
   });
 }
 
+/** A quote button once the log has drawn its row (the list learns of a scroll by an event a moment later). */
+async function findQuote(log: HTMLElement, name: string) {
+  return waitFor(() => {
+    fireEvent.scroll(log);
+    return within(log).getByRole('button', { name });
+  });
+}
+
 /** Rows (not quotes) that say this text. */
 const rowsSaying = (log: HTMLElement, text: string) =>
   within(log)
@@ -408,7 +420,7 @@ const latestButton = () => screen.queryByRole('button', { name: 'Jump to latest'
 /** Opens the channel and jumps to message 100 from the quote in message 160. */
 async function jumpToOriginal(keyboard = false) {
   const log = await openLog();
-  fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }), keyboard ? { detail: 0 } : {});
+  fireEvent.click(await findQuote(log, QUOTE_NAME), keyboard ? { detail: 0 } : {});
   await waitFor(() => {
     expect(rowOf(log, 'message 100')).toHaveFocus();
   });
@@ -574,7 +586,7 @@ describe('Jump to an original that is not loaded', () => {
     renderWorkspace();
     const log = await openLog();
 
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
 
     expect(await screen.findByText('This message can no longer be shown.')).toBeInTheDocument();
     expect(within(log).getByText('message 160')).toBeInTheDocument();
@@ -589,7 +601,7 @@ describe('Jump to an original that is not loaded', () => {
     renderWorkspace();
     const log = await openLog();
     // The quote is a snapshot: the newest page does not know the original was deleted.
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
 
     await waitFor(() => {
       expect(document.activeElement).toHaveClass('bm-message--deleted');
@@ -670,7 +682,7 @@ describe('Jump to an original that is not loaded', () => {
     cell.holdAround = hold.promise;
     renderWorkspace();
     const log = await openLog();
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
     await waitFor(() => {
       expect(reads('around')).toHaveLength(1);
     });
@@ -693,7 +705,7 @@ describe('Jump to an original that is not loaded', () => {
     const hold = deferred();
     cell.holdAround = hold.promise;
     // A second jump from the window (message 105 quotes message 30), still on its way when the person goes back.
-    fireEvent.click(within(log).getByRole('button', { name: 'Replied message: Veli Yılmaz: message 30' }));
+    fireEvent.click(await findQuote(log, 'Replied message: Veli Yılmaz: message 30'));
     await waitFor(() => {
       expect(reads('around')).toHaveLength(2);
     });
@@ -729,7 +741,7 @@ describe('Jump to an original that is not loaded', () => {
     cell.holdAround = hold.promise;
     renderWorkspace();
     const log = await openLog();
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
     await waitFor(() => {
       expect(reads('around')).toHaveLength(1);
     });
@@ -788,7 +800,7 @@ describe('Jump to an original that is not loaded', () => {
     renderWorkspace();
     const log = await openLog();
 
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
 
     expect(await screen.findByText('Something went wrong. Try again.')).toBeInTheDocument();
     expect(latestButton()).toBeNull();
@@ -801,7 +813,7 @@ describe('Jump to an original that is not loaded', () => {
     const region = document.querySelector('.bm-jump-notice[role="status"]');
     expect(region).toBeEmptyDOMElement();
 
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
 
     await waitFor(() => {
       expect(region).toHaveTextContent('This message can no longer be shown.');
@@ -837,7 +849,7 @@ describe('Jump to an original that is not loaded', () => {
     fireEvent.click(within(reply).getByRole('button', { name: 'Reply' }));
     expect(document.querySelector('.bm-replybar')).toHaveTextContent('Veli Yılmaz');
 
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
     await waitFor(() => {
       expect(rowOf(log, 'message 100')).toHaveFocus();
     });
@@ -929,7 +941,7 @@ describe('Jump to an original that is not loaded', () => {
     const reply = rowOf(log, 'message 159');
     fireEvent.pointerEnter(reply, { pointerType: 'mouse' });
     fireEvent.click(within(reply).getByRole('button', { name: 'Reply' }));
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
     await waitFor(() => {
       expect(rowOf(log, 'message 100')).toHaveFocus();
     });
@@ -964,13 +976,13 @@ describe('Jump to an original that is not loaded', () => {
     cell.holdAround = hold.promise;
     renderWorkspace();
     const log = await openLog();
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
     await waitFor(() => {
       expect(reads('around')).toHaveLength(1);
     });
 
     // Message 155 quotes message 50: the second jump is answered first.
-    fireEvent.click(within(log).getByRole('button', { name: 'Replied message: Veli Yılmaz: message 50' }));
+    fireEvent.click(await findQuote(log, 'Replied message: Veli Yılmaz: message 50'));
     await waitFor(() => {
       expect(rowOf(log, 'message 50')).toHaveFocus();
     });
@@ -988,7 +1000,7 @@ describe('Jump to an original that is not loaded', () => {
     const log = await jumpToOriginal();
     const hold = deferred();
     cell.holdAround = hold.promise;
-    fireEvent.click(within(log).getByRole('button', { name: 'Replied message: Veli Yılmaz: message 150' }));
+    fireEvent.click(await findQuote(log, 'Replied message: Veli Yılmaz: message 150'));
     await waitFor(() => {
       expect(reads('around')).toHaveLength(2);
     });
@@ -1069,7 +1081,7 @@ describe('Jump to an original that is not loaded', () => {
       expect(requested.filter((url) => url.search === '?limit=50')).toHaveLength(2);
     });
 
-    fireEvent.click(within(log).getByRole('button', { name: QUOTE_NAME }));
+    fireEvent.click(await findQuote(log, QUOTE_NAME));
     await waitFor(() => {
       expect(rowOf(log, 'message 100')).toHaveFocus();
     });
@@ -1147,7 +1159,7 @@ describe('Jump to an original in Turkish', () => {
     fireEvent.scroll(log);
     await within(log).findByText('message 160');
 
-    fireEvent.click(within(log).getByRole('button', { name: 'Yanıtlanan mesaj: Veli Yılmaz: message 100' }));
+    fireEvent.click(await findQuote(log, 'Yanıtlanan mesaj: Veli Yılmaz: message 100'));
 
     expect(await screen.findByRole('button', { name: 'Son mesajlara dön' })).toBeVisible();
   });

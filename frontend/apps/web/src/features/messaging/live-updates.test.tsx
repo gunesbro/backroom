@@ -13,6 +13,7 @@ import {
 import { AuthProvider } from '@/features/auth';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient } from '@/testing/fakes';
+import { preloadWorkspaceModules } from './preload-for-tests';
 import { MessagingApiContext, type Message, type MessageCursor, type MessagingApi } from './api';
 import { applyLiveMessage, catchUpChannel, MAX_CATCH_UP_PAGES } from './live-cache';
 import { messagesKey, type MessagePages } from './queries';
@@ -156,7 +157,8 @@ function fakeApi(count = 3, extra: Partial<MessagingApi> = {}) {
   };
 }
 
-beforeAll(() => {
+beforeAll(async () => {
+  await preloadWorkspaceModules();
   // jsdom has no layout: the log is 400 px tall, a row 40 px, and scrollTop can be set.
   const tops = new WeakMap<Element, number>();
   const isLog = (element: Element) => element.getAttribute('role') === 'feed';

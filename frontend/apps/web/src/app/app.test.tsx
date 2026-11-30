@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -31,6 +31,8 @@ afterAll(() => {
 });
 
 afterEach(() => {
+  // Unmount first: a request the open workspace still makes must find its handler.
+  cleanup();
   server.resetHandlers();
   window.history.replaceState(null, '', '/');
   localStorage.clear();

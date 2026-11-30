@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { delay, http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -8,6 +8,7 @@ import { formatMessageDay, type Locale } from '@backroom/i18n';
 import { AuthProvider } from '@/features/auth';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient } from '@/testing/fakes';
+import { preloadWorkspaceModules } from './preload-for-tests';
 import { createMessagingApi, MessagingApiContext } from './api';
 import { messagesKey } from './queries';
 import { forgetSeqs, lastSeenSeq } from './seq-memory';
@@ -29,11 +30,7 @@ const server = setupServer();
 beforeAll(async () => {
   server.listen({ onUnhandledFrame: 'error' });
   // The workspace loads these on first use; load them once here so no test's wait includes a cold module load.
-  await Promise.all([
-    import('./rich-text/rich-field'),
-    import('./message-editor'),
-    import('./channel-info-dialog'),
-  ]);
+  await preloadWorkspaceModules();
   // jsdom has no layout: the log is 400 px tall, a row 40 px, and scrollTop can be set.
   const tops = new WeakMap<Element, number>();
   const isLog = (element: Element) => element.getAttribute('role') === 'feed';
@@ -76,6 +73,8 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  // Unmount first: a request the open workspace still makes must find its handler.
+  cleanup();
   server.resetHandlers();
   posted = [];
   requested = [];

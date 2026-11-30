@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
@@ -9,6 +9,7 @@ import type { ConnectionStatus, RealtimeClient, RealtimeEventName, RealtimeEvent
 import { AuthProvider } from '@/features/auth';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient } from '@/testing/fakes';
+import { preloadWorkspaceModules } from './preload-for-tests';
 import { createMessagingApi, MessagingApiContext, type ConversationKind } from './api';
 import { archivedConversationsKey, conversationScopeKey } from './queries';
 import { RealtimeContext } from './realtime-context';
@@ -206,8 +207,9 @@ const server = setupServer(
   }),
 );
 
-beforeAll(() => {
+beforeAll(async () => {
   server.listen({ onUnhandledFrame: 'error' });
+  await preloadWorkspaceModules();
   // jsdom has no layout: the message log is 400 px tall, the member list 240 px, and a row of either 40 px.
   const height = (element: HTMLElement) =>
     element.getAttribute('role') === 'feed' ? 400 : element.classList.contains('bm-members') ? 240 : 40;
@@ -263,6 +265,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Unmount first: a request the open workspace still makes must find its handler.
+  cleanup();
   server.resetHandlers();
   forgetSeqs();
 });
