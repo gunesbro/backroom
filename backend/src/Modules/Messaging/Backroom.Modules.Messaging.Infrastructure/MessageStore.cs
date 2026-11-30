@@ -112,7 +112,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     private const string DeleteSql = """
         WITH erased_mentions AS (DELETE FROM messaging.message_mentions WHERE message_id = $1),
              erased_links AS (DELETE FROM messaging.message_links WHERE message_id = $1),
-             erased_reactions AS (DELETE FROM messaging.reactions WHERE message_id = $1)
+             erased_reactions AS (DELETE FROM messaging.reactions WHERE message_id = $1),
+             erased_pins AS (DELETE FROM messaging.pins WHERE message_id = $1)
         UPDATE messaging.messages
         SET text = NULL, blocks = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
         WHERE id = $1 AND deleted_at IS NULL
@@ -178,6 +179,36 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
 
     // reactedByMe for a page: the primary key (message_id, account_id, emoji) serves the array of message ids and the account.
     private const string ListReactedBySql = "SELECT message_id, emoji FROM messaging.reactions WHERE message_id = ANY($1) AND account_id = $2";
+
+    // The limit and the insert in one statement, under the conversation row lock the caller holds: "total" counts the conversation's pins
+    // (at most 100 rows of pins_conversation_idx), "existing" finds this message's pin by the primary key. 0 added, 1 already pinned, 2 limit reached.
+    private const string AddPinSql = """
+        WITH existing AS (SELECT 1 FROM messaging.pins WHERE message_id = $3),
+        total AS (SELECT count(*)::int AS n FROM messaging.pins WHERE conversation_id = $2),
+        ins AS (
+            INSERT INTO messaging.pins (org_id, conversation_id, message_id, pinned_by, pinned_at)
+            SELECT $1, $2, $3, $4, $5
+            FROM total
+            WHERE total.n < 100 AND NOT EXISTS (SELECT 1 FROM existing)
+            RETURNING 1)
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 0 WHEN EXISTS (SELECT 1 FROM existing) THEN 1 ELSE 2 END
+        """;
+
+    private const string RemovePinSql = "DELETE FROM messaging.pins WHERE message_id = $1";
+
+    private const string SetVersionSql = "UPDATE messaging.messages SET version_seq = $2 WHERE id = $1 AND deleted_at IS NULL";
+
+    // The Pinned tab: newest pin first, keyset on (pinned_at, message_id) served by pins_conversation_idx, the message and its reply quote
+    // joined by primary key, so one statement and no N+1; at most $4 rows.
+    private const string ListPinsSql = $"""
+        SELECT {Columns}, p.pinned_at
+        FROM messaging.pins p
+        JOIN messaging.messages m ON m.id = p.message_id
+        {QuoteJoin}
+        WHERE p.conversation_id = $1 AND (p.pinned_at, p.message_id) < ($2, $3)
+        ORDER BY p.pinned_at DESC, p.message_id DESC
+        LIMIT $4
+        """;
 
     private const string PreviewSql = """
         SELECT id, conversation_id, text
@@ -413,6 +444,49 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         }
 
         return found;
+    }
+
+    public async Task<PinAdd> AddPinAsync(Guid organizationId, Guid conversationId, Guid messageId, Guid accountId, DateTimeOffset pinnedAt, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(AddPinSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = pinnedAt });
+        return (PinAdd)(int)(await command.ExecuteScalarAsync(cancellationToken) ?? throw new InvalidOperationException("The pin statement returned no row."));
+    }
+
+    public async Task<bool> RemovePinAsync(Guid messageId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(RemovePinSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    public async Task SetVersionAsync(Guid messageId, long versionSeq, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(SetVersionSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = versionSeq });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<PinnedMessage>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ListPinsSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = beforeAt });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = beforeId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var pins = new List<PinnedMessage>(Math.Min(count, 101));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            pins.Add(new PinnedMessage(Read(reader), reader.GetFieldValue<DateTimeOffset>(16)));
+        }
+
+        return pins;
     }
 
     // Times as fixed-width UTC text with six digits (what PostgreSQL keeps), so they sort as text and parse back to the same instant.

@@ -13,6 +13,7 @@ public static class LiveEventNames
     public const string MessageEdited = "MessageEdited";
     public const string MessageDeleted = "MessageDeleted";
     public const string ReactionsChanged = "ReactionsChanged";
+    public const string PinChanged = "PinChanged";
     public const string ChannelCreated = "ChannelCreated";
     public const string SessionRevoked = "SessionRevoked";
     public const string PresenceChanged = "PresenceChanged";
