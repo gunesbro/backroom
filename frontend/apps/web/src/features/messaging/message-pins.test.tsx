@@ -14,14 +14,16 @@ import { RealtimeContext } from './realtime-context';
 import { forgetSeqs } from './seq-memory';
 import { Workspace } from './workspace';
 
-const flags = vi.hoisted(() => ({ pins: true }));
+const flags = vi.hoisted(() => ({ pins: true, reply: false }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
   return {
     config: {
       ...original.config,
-      messageReplyEnabled: false,
+      get messageReplyEnabled() {
+        return flags.reply;
+      },
       messageReactionsEnabled: false,
       get messagePinsEnabled() {
         return flags.pins;
@@ -54,6 +56,7 @@ const message = (seq: number, extra: Partial<Message> = {}): Message => {
 };
 
 function fakeRealtime() {
+  const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];
   const listeners = new Map<RealtimeEventName, ((payload: never) => void)[]>();
   const client = {
     start: vi.fn(),
@@ -69,11 +72,20 @@ function fakeRealtime() {
       listeners.set(event, [...(listeners.get(event) ?? []), listener]);
       return () => undefined;
     },
-    onStatus: () => () => undefined,
+    onStatus: (listener: (status: ConnectionStatus, reconnected: boolean) => void) => {
+      statusListeners.push(listener);
+      return () => undefined;
+    },
     status: (): ConnectionStatus => 'connected',
   };
   return {
     client: client as unknown as RealtimeClient,
+    /** The connection came back after a loss. */
+    reconnect: () => {
+      act(() => {
+        for (const listener of statusListeners) listener('connected', true);
+      });
+    },
     emit: <K extends RealtimeEventName>(event: K, payload: RealtimeEvents[K]) => {
       act(() => {
         for (const listener of listeners.get(event) ?? []) listener(payload as never);
@@ -177,6 +189,7 @@ afterEach(() => {
 
 beforeEach(() => {
   flags.pins = true;
+  flags.reply = false;
 });
 
 function renderWorkspace(api: MessagingApi, realtime: RealtimeClient = fakeRealtime().client) {
@@ -443,6 +456,33 @@ describe('Live pin changes', () => {
   });
 });
 
+describe('Quotes of messages that are not loaded', () => {
+  const replyTo = { messageId: 'm-old', deleted: false, authorAccountId: OTHER_ID, text: 'old original' };
+  const withQuote = () => [
+    message(1, { pinned: null }),
+    message(2, { pinned: null, replyTo }),
+    message(3, { pinned: null }),
+    message(4, { pinned: null }),
+  ];
+
+  it('Quote_WithPinsOnAndRepliesOff_DoesNotGoToAnOriginalThatIsNotLoaded', async () => {
+    flags.reply = false;
+    renderWorkspace(fakeApi({}, withQuote()));
+    const log = await openLog();
+
+    expect(within(rowOf(log, 'message 2')).getByText('old original')).toBeInTheDocument();
+    expect(within(rowOf(log, 'message 2')).queryByRole('button', { name: /old original/ })).toBeNull();
+  });
+
+  it('Quote_WithRepliesOn_StillGoesToAnOriginalThatIsNotLoaded', async () => {
+    flags.reply = true;
+    renderWorkspace(fakeApi({}, withQuote()));
+    const log = await openLog();
+
+    expect(within(rowOf(log, 'message 2')).getByRole('button', { name: /old original/ })).toBeInTheDocument();
+  });
+});
+
 describe('Pinned panel', () => {
   const pinsOf = (...items: Message[]) =>
     vi.fn((_org: string, _conversation: string, after: string | undefined) =>
@@ -641,6 +681,85 @@ describe('Pinned panel', () => {
     await settle();
 
     expect(within(panel).queryByRole('button', { name: /^Unpin the message from/ })).toBeNull();
+  });
+
+  it('Panel_WhenAPinIsLive_PutsItInOrderOfItsParsedTimeNotItsText', async () => {
+    const realtime = fakeRealtime();
+    // As text, "…:00.25Z" sorts before "…:00Z" ('.' < 'Z'), but as a time it is after it.
+    const first = message(1, { pinned: pinnedBy(OTHER_ID, '2026-11-25T12:00:00.5Z') });
+    const last = message(2, { pinned: pinnedBy(OTHER_ID, '2026-11-25T12:00:00Z') });
+    renderWorkspace(
+      fakeApi({ listPins: pinsOf(first, last) }, [first, last, message(3, { pinned: null }), message(4)]),
+      realtime.client,
+    );
+    await openLog();
+    const panel = await openPanel();
+    await within(panel).findByText('message 2');
+
+    realtime.emit('PinChanged', changed(10, pinnedBy(OWN_ID, '2026-11-25T12:00:00.25Z')));
+
+    await waitFor(() => {
+      expect(within(panel).getAllByRole('listitem')).toHaveLength(3);
+    });
+    const texts = within(panel)
+      .getAllByRole('listitem')
+      .map((item) => /message [0-9]/.exec(item.textContent)?.[0]);
+    expect(texts).toEqual(['message 1', 'message 3', 'message 2']);
+  });
+
+  it('Panel_WithALongMessage_CutsTheButtonNameAndNamesTheAuthorOnUnpin', async () => {
+    const long = 'x'.repeat(300);
+    renderWorkspace(
+      fakeApi(
+        { ...CAN_PIN, listPins: pinsOf(message(3, { text: long, pinned: pinnedBy(OTHER_ID) })) },
+        withPins(),
+      ),
+    );
+    await openLog();
+    const panel = await openPanel();
+
+    const open = await within(panel).findByRole('button', { name: /^Go to the message from Veli Yilmaz/ });
+    expect(open.getAttribute('aria-label')).toBe(`Go to the message from Veli Yilmaz: ${'x'.repeat(100)}…`);
+    expect(open).toHaveTextContent(long);
+    expect(
+      within(panel).getByRole('button', { name: 'Unpin the message from Veli Yilmaz' }),
+    ).toBeInTheDocument();
+  });
+
+  it('Panel_AfterAReconnect_ReadsThePinsAgain', async () => {
+    const realtime = fakeRealtime();
+    const listPins = pinsOf(message(3, { pinned: pinnedBy(OTHER_ID) }));
+    renderWorkspace(fakeApi({ listPins }, withPins()), realtime.client);
+    await openLog();
+    const panel = await openPanel();
+    await within(panel).findByText('message 3');
+    expect(listPins).toHaveBeenCalledTimes(1);
+
+    realtime.reconnect();
+
+    await waitFor(() => {
+      expect(listPins).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('Panel_WhenRepliesAreOff_StillGoesToAMessageThatIsNotLoaded', async () => {
+    const far = message(1, { id: 'm-far', text: 'far away', pinned: pinnedBy(OTHER_ID) });
+    const listMessages = vi.fn((_org: string, _conversation: string, cursor: unknown) =>
+      Promise.resolve(
+        cursor !== undefined && typeof cursor === 'object' && 'around' in cursor
+          ? { messages: [message(4), far], next: null, epoch: 'e1', newest: true }
+          : { messages: withPins().toReversed(), next: null },
+      ),
+    );
+    renderWorkspace(fakeApi({ listPins: pinsOf(far), listMessages }, withPins()));
+    await openLog();
+    const panel = await openPanel();
+
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Go to the message from/ }));
+
+    await waitFor(() => {
+      expect(listMessages).toHaveBeenCalledWith(ORG, GENERAL.id, { around: 'm-far' }, expect.anything());
+    });
   });
 
   it('Panel_HasNoAccessibilityViolations', async () => {
