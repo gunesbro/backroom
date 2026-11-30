@@ -352,6 +352,45 @@ describe('createMessagingApi edit and delete', () => {
     ]);
   });
 
+  it('PinAndUnpin_SendPutAndDeleteToThePinRoute', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
+
+    await api.pinMessage('o', 'm1');
+    await api.unpinMessage('o', 'm1');
+
+    expect(fetchSpy.mock.calls.map((call) => [call[0], call[1]?.method])).toEqual([
+      [`${base}/messages/m1/pin`, 'PUT'],
+      [`${base}/messages/m1/pin`, 'DELETE'],
+    ]);
+  });
+
+  it('ListPins_WithACursor_AsksForTheNextPageAndKeepsWhoPinned', async () => {
+    const fetchSpy = answer({
+      items: [
+        {
+          id: 'm2',
+          seq: 2,
+          versionSeq: 5,
+          clientMessageId: 'c2',
+          authorAccountId: 'a1',
+          text: 'hello',
+          createdAt: '2026-11-22T10:00:00Z',
+          pinned: { by: 'a2', at: '2026-11-25T12:00:00Z' },
+        },
+      ],
+      next: 'cursor-2',
+      epoch: 'e1',
+    });
+
+    const page = await api.listPins('o', 'c1', 'cursor-1');
+
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(`${base}/conversations/c1/pins?limit=50&after=cursor-1`);
+    expect(page.next).toBe('cursor-2');
+    expect(page.messages[0]?.pinned).toEqual({ by: 'a2', at: '2026-11-25T12:00:00Z' });
+  });
+
   it('ListMessages_WithATombstone_KeepsOnlyItsPlace', async () => {
     answer({
       items: [

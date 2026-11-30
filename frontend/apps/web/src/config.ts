@@ -60,6 +60,12 @@ export const config = {
    */
   messageReactionsEnabled: import.meta.env.VITE_MESSAGE_REACTIONS_ENABLED === 'true',
   /**
+   * Feature flag: pinned messages (Phase 2 step 10), with the cells' `Features:MessagePins`. Off: no pin button and no
+   * Pinned panel; the pin mark is drawn only where the server sends `pinned` (it omits it with its flag off). On in
+   * development.
+   */
+  messagePinsEnabled: import.meta.env.VITE_MESSAGE_PINS_ENABLED === 'true',
+  /**
    * Feature flag: the typing indicator (Phase 2 step 10), with the cells' `Features:Typing`. Off: nothing is sent and
    * no line is shown. On in development.
    */

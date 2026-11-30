@@ -26,6 +26,8 @@ import { DeleteMessageDialog } from './delete-message-dialog';
 import {
   applyMessageChange,
   deleteMessageOptimistically,
+  pinOptimistically,
+  undoPin,
   reactOptimistically,
   reactionStateOf,
   forgetConversation,
@@ -33,6 +35,7 @@ import {
 } from './live-cache';
 import { isMessageDeleted, messageChangeErrorText } from './message-errors';
 import { MessageList, type MessageEditing, type MessageListHandle, type Row } from './message-list';
+import type { MessagePinning } from './message-pins';
 import type { MessageReacting } from './message-reactions';
 import { editableBlocks, type Block } from './rich-text/blocks';
 import { rowKey } from './row-key';
@@ -50,8 +53,10 @@ import {
   MAX_MEMBER_PAGES,
   messagesKey,
   oldestFirst,
+  pinsKey,
   useChannelMessages,
   useConversation,
+  useMyPermissions,
   useOrganizationMembers,
 } from './queries';
 import { TypingIndicator } from './typing-indicator';
@@ -59,6 +64,12 @@ import { useLiveUpdates } from './use-live-updates';
 import { useNotifyTyping } from './use-typing';
 import './messaging.css';
 import './channels.css';
+
+/** The pinned messages panel: loaded when it is first opened. */
+const PinsPanel = lazy(() => import('./pins-panel').then(({ PinsPanel: panel }) => ({ default: panel })));
+
+/** The permission to pin and unpin messages (docs/contracts/phase-2.md, "Pins"); the server checks it again. */
+const PIN_PERMISSION = 'messages.pin';
 
 /** The channel's details and what can be done with it: loaded when it is first opened. */
 const ChannelInfoDialog = lazy(() =>
@@ -422,6 +433,11 @@ function ChannelView({
   );
   const mentionName = useCallback((accountId: string) => names.get(accountId), [names]);
   const authorName = useCallback((accountId: string) => names.get(accountId) ?? t('member'), [names, t]);
+  /** Own messages carry the account's name, as everyone else sees them. */
+  const nameOf = useCallback(
+    (accountId: string) => (accountId === ownAccountId ? user.name : authorName(accountId)),
+    [ownAccountId, user.name, authorName],
+  );
   const notifyTyping = useNotifyTyping(client, orgId, channel.id, config.typingEnabled);
 
   const pendingHere = pending.forChannel(channel.id);
@@ -502,7 +518,8 @@ function ChannelView({
     (message) =>
       !message.deletedAt &&
       (!names.has(message.authorAccountId) ||
-        (message.replyTo?.authorAccountId != null && !names.has(message.replyTo.authorAccountId))),
+        (message.replyTo?.authorAccountId != null && !names.has(message.replyTo.authorAccountId)) ||
+        (message.pinned != null && !names.has(message.pinned.by))),
   );
   useEffect(() => {
     if (
@@ -747,6 +764,63 @@ function ChannelView({
         : undefined,
     [toggleReaction],
   );
+  // Pins (Phase 2 step 10): off without their flag, and the button is offered only to people with `messages.pin` (the
+  // server checks it again: a refusal puts the pin back and says so). The pin is shown at once and taken back if
+  // refused. One request at a time per message: a press meanwhile does nothing.
+  const permissions = useMyPermissions(api, orgId, config.messagePinsEnabled);
+  const canPin = permissions.data?.includes(PIN_PERMISSION) === true;
+  const pinsBusy = useRef(new Set<string>());
+  const togglePin = useCallback(
+    async (target: Message) => {
+      if (ownAccountId === undefined || target.deletedAt || target.pinned === undefined) return;
+      if (pinsBusy.current.has(target.id)) return;
+      const on = target.pinned === null;
+      setChangeError('');
+      const undo = pinOptimistically(
+        queryClient,
+        orgId,
+        channel.id,
+        target.id,
+        on ? { by: ownAccountId, at: new Date().toISOString() } : null,
+      );
+      pinsBusy.current.add(target.id);
+      try {
+        await (on ? api.pinMessage : api.unpinMessage)(orgId, target.id);
+        // The list shows the change from the live event; this covers an event that does not come.
+        void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, channel.id) });
+      } catch (error) {
+        if (error instanceof ApiError) {
+          if (undo) undoPin(queryClient, orgId, channel.id, target.id, undo);
+          setChangeError(messageChangeErrorText(error, t, locale));
+        } else {
+          // No answer (network, timeout): the request may or may not have been done, so read the truth again.
+          void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, channel.id) });
+          void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, channel.id) });
+          setChangeError(messageChangeErrorText(error, t, locale));
+        }
+      } finally {
+        pinsBusy.current.delete(target.id);
+      }
+    },
+    [api, orgId, channel.id, queryClient, ownAccountId, t, locale],
+  );
+  const pinning = useMemo<MessagePinning | undefined>(
+    () => (config.messagePinsEnabled && canPin ? { toggle: (target) => void togglePin(target) } : undefined),
+    [canPin, togglePin],
+  );
+  // The Pinned panel: offered once a message of the channel carries `pinned` (the server has pins on).
+  const pinsAvailable =
+    config.messagePinsEnabled && confirmed.some((message) => message.pinned !== undefined);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const pinsButton = useRef<HTMLButtonElement>(null);
+  const closePins = useCallback((returnFocus: boolean) => {
+    setPinsOpen(false);
+    if (returnFocus) pinsButton.current?.focus();
+  }, []);
+  const goToPinned = useCallback((messageId: string) => {
+    setPinsOpen(false);
+    listRef.current?.jumpTo(messageId);
+  }, []);
   /** ArrowUp in the empty composer: the person's newest own message in the loaded list, if it can be edited. */
   const editNewest = useCallback(() => {
     if (detached || ownAccountId === undefined) return;
@@ -837,6 +911,19 @@ function ChannelView({
             {info.memberCount === 1 ? t('memberCountOne') : t('memberCount', { count: info.memberCount })}
           </span>
         )}
+        {pinsAvailable && (
+          <button
+            ref={pinsButton}
+            type="button"
+            className="bm-header__button"
+            aria-expanded={pinsOpen}
+            onClick={() => {
+              setPinsOpen((open) => !open);
+            }}
+          >
+            <Icon name="pin" size={12} /> {t('pins')}
+          </button>
+        )}
         <button
           type="button"
           className="bm-header__button"
@@ -847,6 +934,19 @@ function ChannelView({
           {t('channelInfo')}
         </button>
       </header>
+      {pinsAvailable && pinsOpen && (
+        <Suspense fallback={null}>
+          <PinsPanel
+            api={api}
+            orgId={orgId}
+            conversationId={channel.id}
+            nameOf={nameOf}
+            locale={locale}
+            onGoTo={goToPinned}
+            onClose={closePins}
+          />
+        </Suspense>
+      )}
       {query.isPending && (
         <Status>
           <Spinner />
@@ -889,9 +989,12 @@ function ChannelView({
             editingId={activeEditingId}
             onReply={replyEnabled ? startReply : undefined}
             reacting={reacting}
+            pinning={pinning}
             detached={detached}
             onJumpToLatest={jumpToLatest}
-            onJumpUnloaded={config.messageReplyEnabled ? jumpUnloaded : undefined}
+            onJumpUnloaded={
+              config.messageReplyEnabled || config.messagePinsEnabled ? jumpUnloaded : undefined
+            }
             ref={listRef}
           />
           {/* Always in the page, so a screen reader hears the text when it appears. */}

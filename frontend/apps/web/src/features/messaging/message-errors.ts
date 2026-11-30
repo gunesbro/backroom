@@ -22,6 +22,9 @@ export function messageChangeErrorText(error: unknown, t: Translate, locale: Loc
         return t('notAMember');
       case 'messaging.reaction_limit':
         return t('reactionLimit');
+      case 'messaging.pin_limit':
+        return t('pinLimit');
+      case 'messaging.pins_unavailable':
       case 'messaging.reactions_unavailable':
       case 'messaging.message_edit_unavailable':
         return t('notAvailableYet');

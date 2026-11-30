@@ -7,14 +7,17 @@ import {
   conversationScopeKey,
   conversationsKey,
   messagesKey,
+  pinsKey,
   type ConversationPages,
   type MessagePages,
+  type PinPages,
 } from './queries';
 import { lastSeenSeq, rememberSeq } from './seq-memory';
 import type {
   ConversationUpdated,
   MessageDeleted,
   MessageEdited,
+  PinChanged,
   ReactionsChanged,
 } from '@backroom/realtime';
 import {
@@ -22,6 +25,7 @@ import {
   type ChannelPage,
   type ConversationDetail,
   type Message,
+  type MessagePin,
   type MessageQuote,
   type MessagingApi,
   type ReactionSummary,
@@ -203,7 +207,7 @@ export function applyMessageEdited(queryClient: QueryClient, event: MessageEdite
   if (!original || (event.versionSeq > versionOf(original) && !original.deletedAt)) {
     changeQuotes(queryClient, event.orgId, event.conversationId, event.messageId, editedQuote(event.text));
   }
-  changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, (current) =>
+  const edit = (current: Message): Message | undefined =>
     event.versionSeq > versionOf(current) && !current.deletedAt
       ? {
           ...current,
@@ -212,8 +216,9 @@ export function applyMessageEdited(queryClient: QueryClient, event: MessageEdite
           editedAt: event.editedAt,
           versionSeq: event.versionSeq,
         }
-      : undefined,
-  );
+      : undefined;
+  changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, edit);
+  changePinned(queryClient, event.orgId, event.conversationId, event.messageId, edit);
 }
 
 /** A live delete: the message becomes its tombstone, unless the event is not newer than the cache's version. */
@@ -224,10 +229,134 @@ export function applyMessageDeleted(
 ): void {
   // A delete is final: the quotes of its replies lose author and text whatever order the events came in.
   changeQuotes(queryClient, event.orgId, event.conversationId, event.messageId, deletedQuote);
+  // A delete erases the message's pin (the server does it in the same statement).
+  removeFromPins(queryClient, event.orgId, event.conversationId, event.messageId, event.versionSeq);
   changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, (current) =>
     event.versionSeq > versionOf(current)
       ? tombstoneOf(current, event.versionSeq, now().toISOString())
       : undefined,
+  );
+}
+
+/** Applies a change to the copy of a message in the cached pins list, if it is there. */
+function changePinned(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+  change: (current: Message) => Message | undefined,
+): void {
+  queryClient.setQueryData<PinPages>(pinsKey(orgId, conversationId), (data) => {
+    if (!data) return data;
+    for (const [pageIndex, page] of data.pages.entries()) {
+      const at = page.messages.findIndex(({ id }) => id === messageId);
+      const current = page.messages[at];
+      if (!current) continue;
+      const next = change(current);
+      if (!next) return data;
+      return {
+        ...data,
+        pages: data.pages.with(pageIndex, { ...page, messages: page.messages.with(at, next) }),
+      };
+    }
+
+    return data;
+  });
+}
+
+/** Takes a message out of the cached pins list, unless the list's copy is newer than the change that removes it. */
+function removeFromPins(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+  versionSeq: number,
+): void {
+  queryClient.setQueryData<PinPages>(pinsKey(orgId, conversationId), (data) => {
+    const held = data?.pages.flatMap((page) => page.messages).find(({ id }) => id === messageId);
+    if (!data || !held || versionOf(held) >= versionSeq) return data;
+    return {
+      ...data,
+      pages: data.pages.map((page) => ({
+        ...page,
+        messages: page.messages.filter(({ id }) => id !== messageId),
+      })),
+    };
+  });
+}
+
+/**
+ * A live pin or unpin: the message's `pinned` is replaced, unless the event is not newer than the cache's version
+ * (or the message is a tombstone or not loaded). The pins list follows: an unpin takes the message out of it; a pin
+ * puts the message into it (from the loaded messages) or, when the message is not loaded, reads the list again.
+ */
+export function applyPinChanged(queryClient: QueryClient, event: PinChanged): void {
+  const { orgId, conversationId, messageId, versionSeq, pinned } = event;
+  const replaced = changeMessage(queryClient, orgId, conversationId, messageId, (current) =>
+    versionSeq > versionOf(current) && !current.deletedAt ? { ...current, pinned, versionSeq } : undefined,
+  );
+  if (pinned === null) {
+    removeFromPins(queryClient, orgId, conversationId, messageId, versionSeq);
+    return;
+  }
+
+  if (!queryClient.getQueryData(pinsKey(orgId, conversationId))) return;
+  const known = findMessage(queryClient, orgId, conversationId, messageId);
+  if (!known) {
+    void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, conversationId) });
+    return;
+  }
+
+  // A stale event changed nothing in the messages: the pins list is as new as they are.
+  if (!replaced) return;
+  queryClient.setQueryData<PinPages>(pinsKey(orgId, conversationId), (data) => {
+    const first = data?.pages[0];
+    if (!data || !first) return data;
+    const without = data.pages.map((page) => ({
+      ...page,
+      messages: page.messages.filter(({ id }) => id !== messageId),
+    }));
+    const firstMessages = without[0]?.messages ?? [];
+    const copy = { ...known, pinned, versionSeq };
+    const at = firstMessages.findIndex((item) => (item.pinned?.at ?? '') < pinned.at);
+    // Older than everything on the first page while more pages follow: it belongs on a later page, read when loaded.
+    if (at === -1 && first.next !== null) return data;
+    const messages = [...firstMessages];
+    messages.splice(at === -1 ? messages.length : at, 0, copy);
+    return { ...data, pages: [{ ...first, messages }, ...without.slice(1)] };
+  });
+}
+
+/**
+ * Shows the person's pin (or its removal) before the server has answered. Keeps the message's version, so the live
+ * event of the change (a higher one) still applies. Returns what undoes it, or undefined when nothing changed.
+ */
+export function pinOptimistically(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+  pinned: MessagePin | null,
+): { previous: MessagePin | null; versionSeq: number } | undefined {
+  const result: { undo?: { previous: MessagePin | null; versionSeq: number } } = {};
+  changeMessage(queryClient, orgId, conversationId, messageId, (current) => {
+    if (current.deletedAt || current.pinned === undefined) return undefined;
+    result.undo = { previous: current.pinned, versionSeq: versionOf(current) };
+    return { ...current, pinned };
+  });
+  return result.undo;
+}
+
+/** Takes the optimistic pin back, unless a live change came meanwhile (its version is higher: it is the truth). */
+export function undoPin(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+  undo: { previous: MessagePin | null; versionSeq: number },
+): void {
+  changeMessage(queryClient, orgId, conversationId, messageId, (current) =>
+    versionOf(current) === undo.versionSeq ? { ...current, pinned: undo.previous } : undefined,
   );
 }
 

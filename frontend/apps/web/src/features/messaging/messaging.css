@@ -320,6 +320,7 @@
 
 /* Main area: channel header, messages, composer. */
 .bm-main {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -1280,4 +1281,130 @@ ol.bm-rt-list {
 
 .bm-row:has(.bm-react-picker) {
   z-index: 2;
+}
+
+/* The pin mark under a pinned message's author line. */
+.bm-pinmark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  margin: 0;
+  color: var(--ph-accent-strong);
+  font-size: 12px;
+}
+
+.bm-header__button svg {
+  vertical-align: -1px;
+}
+
+/* The Pinned panel: over the channel's right edge, under nothing else (the channel's own header stays reachable). */
+.bm-pins {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  width: min(380px, 100%);
+  border-inline-start: 1px solid var(--ph-line);
+  background: var(--ph-panel);
+  box-shadow: var(--ph-shadow-bar);
+}
+
+.bm-pins__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-8);
+  padding: var(--ph-space-12) var(--ph-space-16);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-pins__title {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.bm-pins__close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-muted);
+}
+
+.bm-pins__close:hover,
+.bm-pins__open:hover {
+  background: var(--ph-hover);
+}
+
+.bm-pins__close:focus-visible,
+.bm-pins__open:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: -2px;
+}
+
+.bm-pins__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bm-pins__list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-pins__item {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  padding: var(--ph-space-8) var(--ph-space-12);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-pins__by {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  margin: 0 0 var(--ph-space-4);
+  font-size: 12px;
+}
+
+.bm-pins__open {
+  display: block;
+  width: 100%;
+  padding: var(--ph-space-6);
+  border: 0;
+  border-radius: var(--ph-radius-md);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  text-align: start;
+}
+
+.bm-pins__head b {
+  font-size: 14px;
+}
+
+.bm-pins__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }

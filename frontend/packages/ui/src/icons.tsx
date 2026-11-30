@@ -47,6 +47,12 @@ const PATHS = {
       <path d="M8 10h8M8 14h5" />
     </>
   ),
+  pin: (
+    <>
+      <path d="M12 17v5" />
+      <path d="M9 3h6l-1 7 3 3v2H7v-2l3-3z" />
+    </>
+  ),
   bookmark: <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />,
   plus: <path d="M12 5v14M5 12h14" />,
   more: dots,

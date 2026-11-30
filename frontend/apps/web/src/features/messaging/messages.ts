@@ -69,6 +69,19 @@ type Key =
   | 'reactionNames'
   | 'reactionNamesMore'
   | 'reactionLimit'
+  | 'pinned'
+  | 'pinnedBy'
+  | 'pinnedByAt'
+  | 'pinMessage'
+  | 'unpinMessage'
+  | 'pins'
+  | 'pinsPanel'
+  | 'pinsEmpty'
+  | 'pinsLoading'
+  | 'pinsLoadFailed'
+  | 'goToMessage'
+  | 'pinOpenLabel'
+  | 'pinLimit'
   | 'reply'
   | 'startThread'
   | 'forward'
@@ -260,6 +273,19 @@ export const messages: Messages<Key> = {
     reactionNames: '{names}',
     reactionNamesMore: '{names} and {count} more',
     reactionLimit: 'No more reactions can be added to this message.',
+    pinned: 'Pinned',
+    pinnedBy: '{name} pinned this',
+    pinnedByAt: '{name} pinned this · {date}',
+    pinMessage: 'Pin',
+    unpinMessage: 'Unpin',
+    pins: 'Pinned',
+    pinsPanel: 'Pinned messages',
+    pinsEmpty: 'Nothing is pinned in this channel yet.',
+    pinsLoading: 'Loading pinned messages…',
+    pinsLoadFailed: "Couldn't load the pinned messages.",
+    goToMessage: 'Go to message',
+    pinOpenLabel: 'Go to the message from {name}: {text}',
+    pinLimit: 'This channel already has 100 pinned messages. Unpin one to pin another.',
     reply: 'Reply',
     startThread: 'Start thread',
     forward: 'Forward',
@@ -454,6 +480,19 @@ export const messages: Messages<Key> = {
     reactionNames: '{names}',
     reactionNamesMore: '{names} ve {count} kişi daha',
     reactionLimit: 'Bu mesaja daha fazla tepki eklenemez.',
+    pinned: 'Sabitlendi',
+    pinnedBy: '{name} sabitledi',
+    pinnedByAt: '{name} sabitledi · {date}',
+    pinMessage: 'Sabitle',
+    unpinMessage: 'Sabitlemeyi kaldır',
+    pins: 'Sabitlenenler',
+    pinsPanel: 'Sabitlenen mesajlar',
+    pinsEmpty: 'Bu kanalda henüz sabitlenmiş mesaj yok.',
+    pinsLoading: 'Sabitlenen mesajlar yükleniyor…',
+    pinsLoadFailed: 'Sabitlenen mesajlar yüklenemedi.',
+    goToMessage: 'Mesaja git',
+    pinOpenLabel: 'Mesaja git, {name}: {text}',
+    pinLimit: 'Bu kanalda zaten 100 mesaj sabitli. Yenisini sabitlemek için birinin sabitlemesini kaldır.',
     reply: 'Yanıtla',
     startThread: 'Thread başlat',
     forward: 'İlet',
