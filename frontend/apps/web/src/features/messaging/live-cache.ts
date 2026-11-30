@@ -285,6 +285,26 @@ function removeFromPins(
   });
 }
 
+/** Takes a message out of the cached pins list at once (an unpin pressed in the panel); a refusal reads the list again. */
+export function dropPinOptimistically(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+): void {
+  queryClient.setQueryData<PinPages>(pinsKey(orgId, conversationId), (data) =>
+    data
+      ? {
+          ...data,
+          pages: data.pages.map((page) => ({
+            ...page,
+            messages: page.messages.filter(({ id }) => id !== messageId),
+          })),
+        }
+      : data,
+  );
+}
+
 /**
  * A live pin or unpin: the message's `pinned` is replaced, unless the event is not newer than the cache's version
  * (or the message is a tombstone or not loaded). The pins list follows: an unpin takes the message out of it; a pin

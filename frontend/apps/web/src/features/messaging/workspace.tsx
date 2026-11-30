@@ -26,6 +26,7 @@ import { DeleteMessageDialog } from './delete-message-dialog';
 import {
   applyMessageChange,
   deleteMessageOptimistically,
+  dropPinOptimistically,
   pinOptimistically,
   undoPin,
   reactOptimistically,
@@ -783,6 +784,8 @@ function ChannelView({
         target.id,
         on ? { by: ownAccountId, at: new Date().toISOString() } : null,
       );
+      // Unpinned from the panel: the item leaves the list at once.
+      if (!on) dropPinOptimistically(queryClient, orgId, channel.id, target.id);
       pinsBusy.current.add(target.id);
       try {
         await (on ? api.pinMessage : api.unpinMessage)(orgId, target.id);
@@ -791,6 +794,7 @@ function ChannelView({
       } catch (error) {
         if (error instanceof ApiError) {
           if (undo) undoPin(queryClient, orgId, channel.id, target.id, undo);
+          void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, channel.id) });
           setChangeError(messageChangeErrorText(error, t, locale));
         } else {
           // No answer (network, timeout): the request may or may not have been done, so read the truth again.
@@ -943,6 +947,7 @@ function ChannelView({
             nameOf={nameOf}
             locale={locale}
             onGoTo={goToPinned}
+            onUnpin={pinning ? pinning.toggle : undefined}
             onClose={closePins}
           />
         </Suspense>

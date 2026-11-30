@@ -1408,3 +1408,35 @@ ol.bm-rt-list {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+.bm-pins__byline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ph-space-8);
+  margin-bottom: var(--ph-space-4);
+}
+
+.bm-pins__byline .bm-pins__by {
+  margin: 0;
+}
+
+.bm-pins__unpin {
+  flex: none;
+  padding: var(--ph-space-2) var(--ph-space-6);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.bm-pins__unpin:hover {
+  background: var(--ph-hover);
+}
+
+.bm-pins__unpin:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}

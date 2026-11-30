@@ -579,6 +579,70 @@ describe('Pinned panel', () => {
     });
   });
 
+  it('PanelUnpin_WhenPressed_RemovesTheItemAtOnceAndAsksTheServer', async () => {
+    // The server's list no longer holds the message once it is unpinned.
+    let unpinned = false;
+    const api = fakeApi(
+      {
+        ...CAN_PIN,
+        listPins: vi.fn(() =>
+          Promise.resolve({
+            messages: unpinned ? [] : [message(3, { pinned: pinnedBy(OTHER_ID) })],
+            next: null,
+          }),
+        ),
+        unpinMessage: vi.fn(() => {
+          unpinned = true;
+          return Promise.resolve();
+        }),
+      },
+      withPins(),
+    );
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openPanel();
+
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Unpin' }));
+
+    await waitFor(() => {
+      expect(within(panel).queryAllByRole('listitem')).toHaveLength(0);
+    });
+    expect(api.unpinMessage).toHaveBeenCalledExactlyOnceWith(ORG, 'm-3');
+    expect(markOf(log, 'message 3')).toBeNull();
+  });
+
+  it('PanelUnpin_WhenTheServerRefuses_PutsTheItemAndTheMarkBackAndSaysWhy', async () => {
+    const api = fakeApi(
+      {
+        ...CAN_PIN,
+        listPins: pinsOf(message(3, { pinned: pinnedBy(OTHER_ID) })),
+        unpinMessage: vi.fn(() => Promise.reject(new ApiError(403, 'permissions.forbidden'))),
+      },
+      withPins(),
+    );
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openPanel();
+
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Unpin' }));
+
+    expect(await screen.findByText('You are not allowed to do this.')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(panel).getAllByRole('listitem')).toHaveLength(1);
+    });
+    expect(markOf(log, 'message 3')).toBeInTheDocument();
+  });
+
+  it('PanelUnpin_WithoutThePermission_HasNoButton', async () => {
+    renderWorkspace(fakeApi({ listPins: pinsOf(message(3, { pinned: pinnedBy(OTHER_ID) })) }, withPins()));
+    await openLog();
+    const panel = await openPanel();
+    await within(panel).findByText('message 3');
+    await settle();
+
+    expect(within(panel).queryByRole('button', { name: 'Unpin' })).toBeNull();
+  });
+
   it('Panel_HasNoAccessibilityViolations', async () => {
     renderWorkspace(fakeApi({ listPins: pinsOf(message(3, { pinned: pinnedBy(OTHER_ID) })) }, withPins()));
     const log = await openLog();

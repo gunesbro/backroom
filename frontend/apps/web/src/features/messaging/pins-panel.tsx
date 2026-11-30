@@ -5,7 +5,7 @@ import { Alert, Button, Icon, Spinner, Status } from '@backroom/ui';
 import { EmojiText } from '@/features/emoji';
 import { ApiError } from '@/shared/http';
 import { useTranslate } from '@/shared/locale';
-import type { MessagingApi } from './api';
+import type { Message, MessagingApi } from './api';
 import { messages } from './messages';
 import { usePins } from './queries';
 
@@ -27,6 +27,7 @@ export function PinsPanel({
   nameOf,
   locale,
   onGoTo,
+  onUnpin,
   onClose,
 }: {
   api: MessagingApi;
@@ -37,6 +38,8 @@ export function PinsPanel({
   locale: Locale;
   /** Goes to the message in the channel; the panel closes without taking the focus back. */
   onGoTo: (messageId: string) => void;
+  /** Takes the pin away; absent for a person without the right to pin: no button. */
+  onUnpin?: ((message: Message) => void) | undefined;
   /** `returnFocus`: closed from the keyboard, so the button that opened the panel takes the focus back. */
   onClose: (returnFocus: boolean) => void;
 }) {
@@ -135,9 +138,22 @@ export function PinsPanel({
                   className="bm-pins__item"
                   style={{ transform: `translateY(${String(virtual.start)}px)` }}
                 >
-                  <p className="bm-pins__by ph-muted">
-                    <Icon name="pin" size={12} /> {pinnedBy}
-                  </p>
+                  <div className="bm-pins__byline">
+                    <p className="bm-pins__by ph-muted">
+                      <Icon name="pin" size={12} /> {pinnedBy}
+                    </p>
+                    {onUnpin && (
+                      <button
+                        type="button"
+                        className="bm-pins__unpin"
+                        onClick={() => {
+                          onUnpin(message);
+                        }}
+                      >
+                        {t('unpinMessage')}
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className="bm-pins__open"
