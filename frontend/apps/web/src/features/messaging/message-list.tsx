@@ -858,6 +858,11 @@ const MessageRow = memo(function MessageRow({
   const [tapped, setTapped] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const headId = useId();
+  // Stable, so the chips (memoized) are not drawn again with every row.
+  const nameOf = useCallback(
+    (accountId: string) => (accountId === ownAccountId ? ownName : authorName(accountId)),
+    [ownAccountId, ownName, authorName],
+  );
   // A press that focuses the row (mouse, finger) is not keyboard focus: it must not pin the action bar open.
   const pressed = useRef(false);
   const t = useTranslate(messages);
@@ -1059,13 +1064,7 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <p className={pending?.status === 'sending' ? 'bm-text bm-text--sending' : 'bm-text'}>{text}</p>
         )}
-        {message && !pending && (
-          <ReactionChips
-            message={message}
-            nameOf={(accountId) => (accountId === ownAccountId ? ownName : authorName(accountId))}
-            reacting={reacting}
-          />
-        )}
+        {message && !pending && <ReactionChips message={message} nameOf={nameOf} reacting={reacting} />}
         {pending?.status === 'sending' && <p className="bm-message__state ph-muted">{t('sending')}</p>}
         {pending?.status === 'failed' && (
           <p className="bm-message__state bm-message__error">

@@ -62,6 +62,7 @@ type Key =
   | 'addReaction'
   | 'reactions'
   | 'reactionChip'
+  | 'reactionChipNames'
   | 'reactionNames'
   | 'reactionNamesMore'
   | 'reactionLimit'
@@ -249,6 +250,7 @@ export const messages: Messages<Key> = {
     addReaction: 'Add reaction',
     reactions: 'Reactions',
     reactionChip: 'Reaction {emoji}, {count}',
+    reactionChipNames: 'Reaction {emoji}, {count}: {names}',
     reactionNames: '{names}',
     reactionNamesMore: '{names} and {count} more',
     reactionLimit: 'No more reactions can be added to this message.',
@@ -439,6 +441,7 @@ export const messages: Messages<Key> = {
     addReaction: 'Tepki ekle',
     reactions: 'Tepkiler',
     reactionChip: 'Tepki {emoji}, {count}',
+    reactionChipNames: 'Tepki {emoji}, {count}: {names}',
     reactionNames: '{names}',
     reactionNamesMore: '{names} ve {count} kişi daha',
     reactionLimit: 'Bu mesaja daha fazla tepki eklenemez.',

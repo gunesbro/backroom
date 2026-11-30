@@ -236,7 +236,11 @@ export function applyMessageDeleted(
  * than the cache's version (or the message is a tombstone or not loaded). `reactedByMe` is not in the event: each
  * emoji keeps what this client knows of the person's own reaction, and one it has not seen is not theirs.
  */
-export function applyReactionsChanged(queryClient: QueryClient, event: ReactionsChanged): void {
+export function applyReactionsChanged(
+  queryClient: QueryClient,
+  event: ReactionsChanged,
+  ownAccountId?: string,
+): void {
   changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, (current) => {
     if (event.versionSeq <= versionOf(current) || current.deletedAt) return undefined;
     const mine = new Set(current.reactions?.filter((reaction) => reaction.reactedByMe).map((r) => r.emoji));
@@ -247,7 +251,8 @@ export function applyReactionsChanged(queryClient: QueryClient, event: Reactions
         emoji,
         count,
         sample,
-        reactedByMe: mine.has(emoji),
+        // The sample (the three earliest) can show my reaction made on another device; it cannot show its absence.
+        reactedByMe: (ownAccountId !== undefined && sample.includes(ownAccountId)) || mine.has(emoji),
       })),
     };
   });
@@ -273,6 +278,18 @@ function toggled(
   if (current.count <= 1) return reactions.filter((_, index) => index !== at);
   const sample = current.sample.filter((id) => id !== ownAccountId);
   return reactions.with(at, { ...current, count: current.count - 1, reactedByMe: false, sample });
+}
+
+/** Whether the person has reacted with this emoji according to the cache; undefined when the message is not loaded. */
+export function reactionStateOf(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+  emoji: string,
+): boolean | undefined {
+  const reactions = findMessage(queryClient, orgId, conversationId, messageId)?.reactions;
+  return reactions?.some((reaction) => reaction.emoji === emoji && reaction.reactedByMe);
 }
 
 /**

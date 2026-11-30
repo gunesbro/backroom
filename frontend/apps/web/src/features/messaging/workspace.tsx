@@ -13,6 +13,7 @@ import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, Icon, SoonButton, Spinner, Status } from '@backroom/ui';
 import { CellSignInPendingError, CellSignInPrompt, CellUnavailableError, useAuth } from '@/features/auth';
 import { config } from '@/config';
+import { ApiError } from '@/shared/http';
 import { useLocale, useTranslate } from '@/shared/locale';
 import { useMessagingApiFactory, type Cell, type Channel, type Message, type MessagingApi } from './api';
 import { ChannelMark } from './channel-mark';
@@ -25,6 +26,7 @@ import {
   applyMessageChange,
   deleteMessageOptimistically,
   reactOptimistically,
+  reactionStateOf,
   forgetConversation,
   restoreMessage,
 } from './live-cache';
@@ -167,13 +169,21 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     },
     [markOriginalDeleted],
   );
+  // The members are read once for both this and the channel view (one query).
+  const organizationMembers = useOrganizationMembers(api, orgId);
+  const liveOwnAccountId =
+    user.accountId ??
+    organizationMembers.data?.pages
+      .flatMap((page) => page.members)
+      .find((member) => member.email !== null && member.email.toLowerCase() === user.email.toLowerCase())
+      ?.accountId;
   const live = useLiveUpdates({
     cell: organization.cell,
     api,
     orgId,
     channelIds,
     selectedId,
-    ownAccountId: user.accountId,
+    ownAccountId: liveOwnAccountId,
     detailedId: infoFor,
     onRemoved: drop,
     onMessageDeleted: originalDeleted,
@@ -672,26 +682,48 @@ function ChannelView({
         : undefined,
     [editEnabled, startEdit, cancelEdit, saveEdit, askToDelete, takeFocus],
   );
-  // Reactions (Phase 2 step 10): off without their flag. A reaction is shown at once and taken back if refused; one
-  // press at a time per message and emoji, so a quick second press cannot overtake the first on its way.
-  const reactionsBusy = useRef(new Set<string>());
+  // Reactions (Phase 2 step 10): off without their flag. A reaction is shown at once and taken back if refused. One
+  // request at a time per message and emoji: a press meanwhile only records what the person wants now, and that is
+  // sent when the first request is done, so add and undo in a quick row end undone.
+  const reactionsBusy = useRef(new Map<string, { want: boolean }>());
   const toggleReaction = useCallback(
     async (target: Message, emoji: string) => {
       if (ownAccountId === undefined || target.deletedAt || !target.reactions) return;
       const key = `${target.id}/${emoji}`;
-      if (reactionsBusy.current.has(key)) return;
-      reactionsBusy.current.add(key);
-      const on = !target.reactions.some((reaction) => reaction.emoji === emoji && reaction.reactedByMe);
+      const busy = reactionsBusy.current.get(key);
+      // What the cache shows is what the person last asked for.
+      const current =
+        reactionStateOf(queryClient, orgId, channel.id, target.id, emoji) ??
+        target.reactions.some((reaction) => reaction.emoji === emoji && reaction.reactedByMe);
+      const on = !current;
       setChangeError('');
       reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, on, ownAccountId);
+      if (busy) {
+        busy.want = on;
+        return;
+      }
+
+      const entry = { want: on };
+      reactionsBusy.current.set(key, entry);
+      let sent = on;
       try {
-        await (on ? api.addReaction : api.removeReaction)(orgId, target.id, emoji);
+        for (;;) {
+          await (sent ? api.addReaction : api.removeReaction)(orgId, target.id, emoji);
+          if (entry.want === sent) break;
+          sent = entry.want;
+        }
       } catch (error) {
-        // Put back by the opposite change, not by a copy: a live change may have come in meanwhile.
-        reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, !on, ownAccountId);
-        if (isMessageDeleted(error)) {
-          deleteMessageOptimistically(queryClient, orgId, channel.id, target.id);
+        if (error instanceof ApiError) {
+          // Put back by the opposite change, not by a copy: a live change may have come in meanwhile.
+          reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, !sent, ownAccountId);
+          if (isMessageDeleted(error)) {
+            deleteMessageOptimistically(queryClient, orgId, channel.id, target.id);
+          } else {
+            setChangeError(messageChangeErrorText(error, t, locale));
+          }
         } else {
+          // No answer (network, timeout): the request may or may not have been done, so read the truth again.
+          void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, channel.id) });
           setChangeError(messageChangeErrorText(error, t, locale));
         }
       } finally {

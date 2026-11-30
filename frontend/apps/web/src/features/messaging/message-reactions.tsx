@@ -47,7 +47,11 @@ function Chip({
       // Pressed: the person's own reaction; a press adds it or takes it back.
       aria-pressed={reaction.reactedByMe}
       aria-disabled={reacting ? undefined : true}
-      aria-label={t('reactionChip', { emoji: reaction.emoji, count: reaction.count })}
+      aria-label={
+        title === undefined
+          ? t('reactionChip', { emoji: reaction.emoji, count: reaction.count })
+          : t('reactionChipNames', { emoji: reaction.emoji, count: reaction.count, names: title })
+      }
       title={title}
       onClick={
         reacting
@@ -127,10 +131,19 @@ export function ReactionPicker({
     };
   }, [button, onClose]);
 
-  // Measured once when it opens: below the bar, or above it when it does not fit below the window.
+  // Measured once when it opens against the list it sits in (not the window: the composer is below the list, and a
+  // panel past the list's end would grow its scroll area): below the bar, or above it where there is more room.
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (panel) setAbove(panel.getBoundingClientRect().bottom > window.innerHeight);
+    const list = panel?.closest('[role="feed"]');
+    if (!panel || !list) return;
+    const box = panel.getBoundingClientRect();
+    const bounds = list.getBoundingClientRect();
+    if (box.bottom <= bounds.bottom) return;
+    const bar = panel.parentElement?.querySelector('.bm-actions')?.getBoundingClientRect();
+    const roomAbove = (bar?.top ?? box.top) - bounds.top;
+    const roomBelow = bounds.bottom - (bar?.bottom ?? box.top);
+    setAbove(roomAbove > roomBelow);
   }, []);
 
   return (

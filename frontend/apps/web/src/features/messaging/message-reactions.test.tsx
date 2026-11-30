@@ -256,7 +256,9 @@ const withReactions = (...entries: ReturnType<typeof reaction>[]) => [
   message(4, { reactions: [] }),
 ];
 const chips = (log: HTMLElement, text: string) => within(rowOf(log, text));
-const chipName = (emoji: string, count: number) => `Reaction ${emoji}, ${String(count)}`;
+/** The chip's name is the emoji and the count, and the first reactors' names after a colon. */
+const chipName = (emoji: string, count: number) =>
+  new RegExp(`^Reaction ${emoji}, ${String(count)}(:|$)`, 'u');
 
 const changed = (
   versionSeq: number,
@@ -289,6 +291,7 @@ describe('Chips', () => {
     expect(up).toHaveAttribute('aria-pressed', 'false');
     expect(party).toHaveAttribute('aria-pressed', 'true');
     expect(up).toHaveAttribute('title', 'Veli Yilmaz, Alice Example and 1 more');
+    expect(up).toHaveAccessibleName(`Reaction ${UP}, 3: Veli Yilmaz, Alice Example and 1 more`);
     expect(party).toHaveAttribute('title', 'Alice Example');
   });
 
@@ -394,7 +397,39 @@ describe('Toggling', () => {
     expect(chips(log, 'message 4').queryByRole('button', { name: /Reaction/ })).toBeNull();
   });
 
-  it('Chip_WhenPressedTwiceQuickly_AsksOnce', async () => {
+  it('Chip_WhenPressedAndUndoneWhileTheFirstRequestIsOnItsWay_EndsUndone', async () => {
+    const finishes: (() => void)[] = [];
+    const api = fakeApi(
+      {
+        addReaction: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              finishes.push(resolve);
+            }),
+        ),
+      },
+      withReactions(reaction(UP, 3)),
+    );
+    renderWorkspace(api);
+    const log = await openLog();
+
+    fireEvent.click(chips(log, 'message 3').getByRole('button', { name: chipName(UP, 3) }));
+    fireEvent.click(await chips(log, 'message 3').findByRole('button', { name: chipName(UP, 4) }));
+
+    expect(api.addReaction).toHaveBeenCalledTimes(1);
+    expect(api.removeReaction).not.toHaveBeenCalled();
+    finishes[0]?.();
+    await waitFor(() => {
+      expect(api.removeReaction).toHaveBeenCalledExactlyOnceWith(ORG, 'm-3', UP);
+    });
+    expect(chips(log, 'message 3').getByRole('button', { name: chipName(UP, 3) })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
+  it('ReactionsChanged_WhileMyRequestIsOnItsWay_KeepsMyReactionAndTheNewCount', async () => {
+    const realtime = fakeRealtime();
     let finish = () => {};
     const api = fakeApi(
       {
@@ -405,18 +440,56 @@ describe('Toggling', () => {
             }),
         ),
       },
+      withReactions(reaction(UP, 1)),
+    );
+    renderWorkspace(api, realtime.client);
+    const log = await openLog();
+
+    fireEvent.click(chips(log, 'message 3').getByRole('button', { name: chipName(UP, 1) }));
+    await chips(log, 'message 3').findByRole('button', { name: chipName(UP, 2) });
+    realtime.emit(
+      'ReactionsChanged',
+      changed(9, [{ emoji: UP, count: 3, sample: [OTHER_ID, '3rd', OWN_ID] }]),
+    );
+    finish();
+    await settle();
+
+    const chip = chips(log, 'message 3').getByRole('button', { name: chipName(UP, 3) });
+    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(api.removeReaction).not.toHaveBeenCalled();
+  });
+
+  it('Chip_WhenTheRequestGetsNoAnswer_ReadsTheMessagesAgainInsteadOfRollingBack', async () => {
+    const api = fakeApi(
+      { addReaction: vi.fn(() => Promise.reject(new TypeError('network'))) },
       withReactions(reaction(UP, 3)),
     );
     renderWorkspace(api);
     const log = await openLog();
+    const reads = vi.mocked(api.listMessages).mock.calls.length;
 
     fireEvent.click(chips(log, 'message 3').getByRole('button', { name: chipName(UP, 3) }));
-    fireEvent.click(chips(log, 'message 3').getByRole('button', { name: /Reaction/ }));
 
-    expect(api.addReaction).toHaveBeenCalledTimes(1);
-    expect(api.removeReaction).not.toHaveBeenCalled();
-    finish();
-    await settle();
+    await waitFor(() => {
+      expect(vi.mocked(api.listMessages).mock.calls.length).toBeGreaterThan(reads);
+    });
+  });
+
+  it('Chip_AfterTheReactionWasMadeOnAnotherDevice_TakesItBack', async () => {
+    const realtime = fakeRealtime();
+    const api = fakeApi({}, withReactions(reaction(UP, 1)));
+    renderWorkspace(api, realtime.client);
+    const log = await openLog();
+
+    realtime.emit('ReactionsChanged', changed(9, [{ emoji: UP, count: 2, sample: [OTHER_ID, OWN_ID] }]));
+    const chip = await chips(log, 'message 3').findByRole('button', { name: chipName(UP, 2) });
+    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(chip);
+
+    await waitFor(() => {
+      expect(api.removeReaction).toHaveBeenCalledExactlyOnceWith(ORG, 'm-3', UP);
+    });
+    expect(api.addReaction).not.toHaveBeenCalled();
   });
 });
 
@@ -452,6 +525,27 @@ describe('Adding', () => {
 
     expect(await chips(log, 'message 3').findByRole('button', { name: chipName(UP, 1) })).toBeInTheDocument();
     expect(api.removeReaction).toHaveBeenCalledExactlyOnceWith(ORG, 'm-3', UP);
+  });
+});
+
+describe('Picker placement', () => {
+  it('Picker_NearTheEndOfTheList_OpensAboveTheBarWhereThereIsMoreRoom', async () => {
+    const box = (top: number, bottom: number) =>
+      ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') === 'feed') return box(0, 400);
+      if (this.classList.contains('bm-react-picker')) return box(330, 650);
+      if (this.classList.contains('bm-actions')) return box(300, 330);
+      return box(0, 0);
+    });
+    renderWorkspace(fakeApi({}, withReactions()));
+    const log = await openLog();
+
+    fireEvent.click(await hover(rowOf(log, 'message 4')).findByRole('button', { name: 'Add reaction' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Add reaction' });
+    expect(dialog).toHaveClass('bm-react-picker--above');
+    vi.restoreAllMocks();
   });
 });
 
