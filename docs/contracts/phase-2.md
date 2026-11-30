@@ -526,13 +526,13 @@ The owner answered the open questions of the first draft; the numbers are those 
 16. **Presence:** in Valkey outside RLS; the organization context comes from authentication; only members of the same organization see it.
 17. **Hidden files:** a file attached to a hidden message is hidden too (file lists, search, links, downloads) but still counts toward the quota.
 
-## Owner's decision (2026-11-30)
-
-1. **Pins show who and when:** members see who pinned a message and when (`pinned: { by, at }` on every message read and on `PinChanged`); no system message is posted in the channel when a message is pinned.
-
 ## Owner's decision (2026-11-25)
 
 18. **Away chosen by hand:** people can set "Boşta" themselves, as is usual in team chat. It is account-level like do not disturb (the same in every organization), has no end, stays until the person picks "Çevrimiçi" or do not disturb, and does not mute notifications. Shown state by precedence: offline > do not disturb > away chosen by hand > automatic idle > online. Others see the existing `idle` state and cannot tell the two apart (flow 9).
+
+## Owner's decision (2026-11-30)
+
+19. **Pins show who and when:** members see who pinned a message and when (`pinned: { by, at }` on every message read and on `PinChanged`); no system message is posted in the channel when a message is pinned.
 
 ## Open questions for the owner
 

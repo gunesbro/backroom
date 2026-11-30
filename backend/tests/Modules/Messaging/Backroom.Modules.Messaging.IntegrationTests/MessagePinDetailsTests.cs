@@ -108,6 +108,23 @@ public sealed class MessagePinDetailsTests(PostgresDatabase database, KeycloakRe
     }
 
     [Fact]
+    public async Task Read_OfATombstoneThatStillHasAPinRow_CarriesNullAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        var messageId = await SendAsync(organizationId, channelId, "pinned then deleted");
+        await ExecuteAsync(
+            "INSERT INTO messaging.pins (org_id, conversation_id, message_id, pinned_by, pinned_at) VALUES ($1, $2, $3, $4, now())",
+            organizationId, channelId, messageId, await AccountAsync(Alice));
+        await DeleteAsync(channelId, messageId);
+
+        var page = await GetJsonAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages", Alice);
+
+        var tombstone = page["items"]![0]!.AsObject();
+        tombstone["deletedAt"].Should().NotBeNull();
+        tombstone["pinned"].Should().BeNull("a tombstone never shows a pin, even if a stray row exists");
+    }
+
+    [Fact]
     public async Task PinList_ItemsCarryThePinnerAndTheTimeNewestFirstAsync()
     {
         var (organizationId, channelId) = await ChannelAsync();

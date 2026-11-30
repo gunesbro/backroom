@@ -612,6 +612,6 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
             deletedAt is null && !reader.IsDBNull(9) ? reader.GetFieldValue<DateTimeOffset>(9) : null,
             deletedAt is null ? ReadQuote(reader) : null,
             deletedAt is null ? (reader.IsDBNull(15) ? [] : ParseSummary(reader.GetString(15))) : null,
-            reader.IsDBNull(16) ? PinState.NotPinned : new PinState(new MessagePin(reader.GetGuid(16), reader.GetFieldValue<DateTimeOffset>(17))));
+            deletedAt is not null || reader.IsDBNull(16) ? PinState.NotPinned : new PinState(new MessagePin(reader.GetGuid(16), reader.GetFieldValue<DateTimeOffset>(17))));
     }
 }
