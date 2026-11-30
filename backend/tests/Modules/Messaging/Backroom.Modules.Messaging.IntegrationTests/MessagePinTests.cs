@@ -124,6 +124,33 @@ public sealed class MessagePinTests(PostgresDatabase database, KeycloakRealm key
     }
 
     [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task PutDeleteAndList_OnAnotherOrganization_AreNotFoundAsync()
+    {
+        var (organizationId, _) = await ChannelAsync();
+        var otherOrganization = await ProvisionForAsync(Bob);
+        var otherChannel = await CreateChannelAsync(otherOrganization, Bob, "Elsewhere");
+        var foreignMessage = await SendAsync(otherOrganization, otherChannel, "not yours", Bob);
+        using (await PinAsync(otherOrganization, foreignMessage, Bob))
+        {
+        }
+
+        using var put = await PinAsync(organizationId, foreignMessage, Alice);
+        using var delete = await UnpinAsync(organizationId, foreignMessage, Alice);
+        using var list = await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{otherChannel}/pins", Alice);
+
+        foreach (var response in new[] { put, delete })
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            (await ErrorCodeAsync(response)).Should().Be("messaging.message_not_found");
+        }
+
+        list.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await list.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain("not yours");
+        (await QuerySingleAsync("SELECT count(*) FROM messaging.pins WHERE message_id = $1", foreignMessage)).Should().Equal(1L);
+    }
+
+    [Fact]
     public async Task Put_ForADeletedMessage_IsNotFoundAndStoresNothingAsync()
     {
         var (organizationId, channelId) = await ChannelAsync();
