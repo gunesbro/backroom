@@ -14,6 +14,7 @@ import type { RealtimeClient } from '@backroom/realtime';
 import { Alert, Button, Icon, SoonButton, Spinner, Status } from '@backroom/ui';
 import { CellSignInPendingError, CellSignInPrompt, CellUnavailableError, useAuth } from '@/features/auth';
 import { config } from '@/config';
+import { ApiError } from '@/shared/http';
 import { useLocale, useTranslate } from '@/shared/locale';
 import { useMessagingApiFactory, type Cell, type Channel, type Message, type MessagingApi } from './api';
 import { ChannelMark } from './channel-mark';
@@ -25,11 +26,14 @@ import { DeleteMessageDialog } from './delete-message-dialog';
 import {
   applyMessageChange,
   deleteMessageOptimistically,
+  reactOptimistically,
+  reactionStateOf,
   forgetConversation,
   restoreMessage,
 } from './live-cache';
 import { isMessageDeleted, messageChangeErrorText } from './message-errors';
 import { MessageList, type MessageEditing, type MessageListHandle, type Row } from './message-list';
+import type { MessageReacting } from './message-reactions';
 import { editableBlocks, type Block } from './rich-text/blocks';
 import { rowKey } from './row-key';
 import type { ReplyTarget } from './reply-target';
@@ -168,13 +172,21 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     },
     [markOriginalDeleted],
   );
+  // The members are read once for both this and the channel view (one query).
+  const organizationMembers = useOrganizationMembers(api, orgId);
+  const liveOwnAccountId =
+    user.accountId ??
+    organizationMembers.data?.pages
+      .flatMap((page) => page.members)
+      .find((member) => member.email !== null && member.email.toLowerCase() === user.email.toLowerCase())
+      ?.accountId;
   const live = useLiveUpdates({
     cell: organization.cell,
     api,
     orgId,
     channelIds,
     selectedId,
-    ownAccountId: user.accountId,
+    ownAccountId: liveOwnAccountId,
     detailedId: infoFor,
     onRemoved: drop,
     onMessageDeleted: originalDeleted,
@@ -678,6 +690,63 @@ function ChannelView({
         : undefined,
     [editEnabled, startEdit, cancelEdit, saveEdit, askToDelete, takeFocus],
   );
+  // Reactions (Phase 2 step 10): off without their flag. A reaction is shown at once and taken back if refused. One
+  // request at a time per message and emoji: a press meanwhile only records what the person wants now, and that is
+  // sent when the first request is done, so add and undo in a quick row end undone.
+  const reactionsBusy = useRef(new Map<string, { want: boolean }>());
+  const toggleReaction = useCallback(
+    async (target: Message, emoji: string) => {
+      if (ownAccountId === undefined || target.deletedAt || !target.reactions) return;
+      const key = `${target.id}/${emoji}`;
+      const busy = reactionsBusy.current.get(key);
+      // What the cache shows is what the person last asked for.
+      const current =
+        reactionStateOf(queryClient, orgId, channel.id, target.id, emoji) ??
+        target.reactions.some((reaction) => reaction.emoji === emoji && reaction.reactedByMe);
+      const on = !current;
+      setChangeError('');
+      reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, on, ownAccountId);
+      if (busy) {
+        busy.want = on;
+        return;
+      }
+
+      const entry = { want: on };
+      reactionsBusy.current.set(key, entry);
+      let sent = on;
+      try {
+        for (;;) {
+          await (sent ? api.addReaction : api.removeReaction)(orgId, target.id, emoji);
+          if (entry.want === sent) break;
+          sent = entry.want;
+        }
+      } catch (error) {
+        if (error instanceof ApiError) {
+          // Put back by the opposite change, not by a copy: a live change may have come in meanwhile.
+          reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, !sent, ownAccountId);
+          if (isMessageDeleted(error)) {
+            deleteMessageOptimistically(queryClient, orgId, channel.id, target.id);
+          } else {
+            setChangeError(messageChangeErrorText(error, t, locale));
+          }
+        } else {
+          // No answer (network, timeout): the request may or may not have been done, so read the truth again.
+          void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, channel.id) });
+          setChangeError(messageChangeErrorText(error, t, locale));
+        }
+      } finally {
+        reactionsBusy.current.delete(key);
+      }
+    },
+    [api, orgId, channel.id, queryClient, ownAccountId, t, locale],
+  );
+  const reacting = useMemo<MessageReacting | undefined>(
+    () =>
+      config.messageReactionsEnabled
+        ? { toggle: (target, emoji) => void toggleReaction(target, emoji) }
+        : undefined,
+    [toggleReaction],
+  );
   /** ArrowUp in the empty composer: the person's newest own message in the loaded list, if it can be edited. */
   const editNewest = useCallback(() => {
     if (detached || ownAccountId === undefined) return;
@@ -819,6 +888,7 @@ function ChannelView({
             editing={editing}
             editingId={activeEditingId}
             onReply={replyEnabled ? startReply : undefined}
+            reacting={reacting}
             detached={detached}
             onJumpToLatest={jumpToLatest}
             onJumpUnloaded={config.messageReplyEnabled ? jumpUnloaded : undefined}

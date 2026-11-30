@@ -17,6 +17,7 @@ import {
   applyLiveMessage,
   applyMessageDeleted,
   applyMessageEdited,
+  applyReactionsChanged,
   catchUpChannel,
   forgetConversation,
   noteChannelCreated,
@@ -225,6 +226,10 @@ export function useLiveUpdates({
         if (event.orgId !== latest.current.orgId) return;
         applyMessageDeleted(queryClient, event);
         latest.current.onMessageDeleted?.(event.messageId);
+      }),
+      client.on('ReactionsChanged', (event) => {
+        if (event.orgId === latest.current.orgId)
+          applyReactionsChanged(queryClient, event, latest.current.ownAccountId);
       }),
       client.on('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);

@@ -24,6 +24,7 @@ import { messages } from './messages';
 import type { PendingMessage } from './pending-messages';
 import { isRefusedContent, refusalKey } from './send-errors';
 import { QuoteLine } from './message-quote';
+import { ReactionChips, ReactionPicker, type MessageReacting } from './message-reactions';
 import { MessageBody } from './rich-text/message-blocks';
 import { editableBlocks, type Block } from './rich-text/blocks';
 
@@ -107,6 +108,7 @@ export function MessageList({
   editing,
   editingId,
   onReply,
+  reacting,
   detached = false,
   onJumpToLatest,
   onJumpUnloaded,
@@ -137,6 +139,8 @@ export function MessageList({
   editingId?: string | undefined;
   /** Replies to a message (the action bar's button); absent without replying: no button. */
   onReply?: ((message: Message) => void) | undefined;
+  /** Reactions (Phase 2 step 10); absent without them: the bar's button stays passive, chips are read only. */
+  reacting?: MessageReacting | undefined;
   /**
    * The rows are a window in the history, not the newest messages (after a jump, or after reading far back): the list
    * does not follow new messages, and offers to go back to the newest ones (`onJumpToLatest`).
@@ -594,6 +598,7 @@ export function MessageList({
                   editing={editing}
                   isEditing={editingId !== undefined && row.message?.id === editingId}
                   onReply={onReply}
+                  reacting={reacting}
                   onJump={jump}
                   quoteReachable={
                     row.message?.replyTo !== undefined &&
@@ -703,13 +708,22 @@ function MessageActions({
   message,
   editing,
   onReply,
+  onReact,
 }: {
   message: Message | undefined;
   editing: MessageEditing | undefined;
   /** Replies to this message: the reply button works. */
   onReply: (() => void) | undefined;
+  /** Reacts to this message with the emoji picked: the add reaction button works. */
+  onReact: ((emoji: string) => void) | undefined;
 }) {
   const t = useTranslate(messages);
+  const [picking, setPicking] = useState(false);
+  const reactRef = useRef<HTMLButtonElement>(null);
+  const closePicker = useCallback((returnFocus: boolean) => {
+    setPicking(false);
+    if (returnFocus) reactRef.current?.focus();
+  }, []);
   const entries: MenuEntry[] = [];
   if (editing && message) {
     if (editableBlocks(message.blocks, message.text) !== null) {
@@ -735,28 +749,61 @@ function MessageActions({
   }
 
   return (
-    <div className="bm-actions">
-      {MESSAGE_ACTIONS.map((action) =>
-        action.key === 'more' && entries.length > 0 ? (
-          <MenuButton
-            key={action.key}
-            label={t(action.key)}
-            button={<Icon name={action.icon} size={16} />}
-            menuClassName="bm-actions__menu"
-            placement="auto"
-            entries={entries}
-          />
-        ) : action.key === 'reply' && onReply ? (
-          <button key={action.key} type="button" aria-label={t('reply')} title={t('reply')} onClick={onReply}>
-            <Icon name={action.icon} size={16} />
-          </button>
-        ) : (
-          <SoonButton key={action.key} label={t(action.key)} soon={t('soon')}>
-            <Icon name={action.icon} size={16} />
-          </SoonButton>
-        ),
+    <>
+      <div className="bm-actions">
+        {MESSAGE_ACTIONS.map((action) =>
+          action.key === 'addReaction' && onReact ? (
+            <button
+              key={action.key}
+              ref={reactRef}
+              type="button"
+              aria-label={t('addReaction')}
+              title={t('addReaction')}
+              aria-haspopup="dialog"
+              aria-expanded={picking}
+              onClick={() => {
+                setPicking((value) => !value);
+              }}
+            >
+              <Icon name={action.icon} size={16} />
+            </button>
+          ) : action.key === 'more' && entries.length > 0 ? (
+            <MenuButton
+              key={action.key}
+              label={t(action.key)}
+              button={<Icon name={action.icon} size={16} />}
+              menuClassName="bm-actions__menu"
+              placement="auto"
+              entries={entries}
+            />
+          ) : action.key === 'reply' && onReply ? (
+            <button
+              key={action.key}
+              type="button"
+              aria-label={t('reply')}
+              title={t('reply')}
+              onClick={onReply}
+            >
+              <Icon name={action.icon} size={16} />
+            </button>
+          ) : (
+            <SoonButton key={action.key} label={t(action.key)} soon={t('soon')}>
+              <Icon name={action.icon} size={16} />
+            </SoonButton>
+          ),
+        )}
+      </div>
+      {picking && onReact && (
+        <ReactionPicker
+          button={reactRef}
+          onPick={(emoji) => {
+            closePicker(true);
+            onReact(emoji);
+          }}
+          onClose={closePicker}
+        />
       )}
-    </div>
+    </>
   );
 }
 
@@ -775,6 +822,7 @@ const MessageRow = memo(function MessageRow({
   editing,
   isEditing,
   onReply,
+  reacting,
   onJump,
   quoteReachable,
   flash,
@@ -797,6 +845,7 @@ const MessageRow = memo(function MessageRow({
   /** This row's message is the one being edited. */
   isEditing: boolean;
   onReply: ((message: Message) => void) | undefined;
+  reacting: MessageReacting | undefined;
   onJump: (messageId: string, keyboard: boolean) => void;
   /** The original of this row's quote is in the list, or can be brought into it. */
   quoteReachable: boolean;
@@ -809,6 +858,11 @@ const MessageRow = memo(function MessageRow({
   const [tapped, setTapped] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const headId = useId();
+  // Stable, so the chips (memoized) are not drawn again with every row.
+  const nameOf = useCallback(
+    (accountId: string) => (accountId === ownAccountId ? ownName : authorName(accountId)),
+    [ownAccountId, ownName, authorName],
+  );
   // A press that focuses the row (mouse, finger) is not keyboard focus: it must not pin the action bar open.
   const pressed = useRef(false);
   const t = useTranslate(messages);
@@ -827,6 +881,8 @@ const MessageRow = memo(function MessageRow({
   const quoteAuthor = quote?.authorAccountId ?? '';
   // Confirmed and not deleted: any message can be replied to (an unsent one has no id yet).
   const replyTarget = onReply && message && !deleted ? message : undefined;
+  // Confirmed, not deleted and carrying reactions (the server has them on): any message can be reacted to.
+  const reactTarget = message && !deleted && !row.overlay && message.reactions ? message : undefined;
   // Own, confirmed and not deleted: the only messages that can be edited or deleted here.
   const manageable =
     editing !== undefined &&
@@ -928,7 +984,10 @@ const MessageRow = memo(function MessageRow({
       onPointerUp={(event) => {
         pressed.current = false;
         // A tap on touch or pen has no hover: it shows the bar, and a second tap on the message hides it.
-        if (event.pointerType === 'mouse' || (event.target as HTMLElement).closest('.bm-actions, button, a'))
+        if (
+          event.pointerType === 'mouse' ||
+          (event.target as HTMLElement).closest('.bm-actions, .bm-react-picker, button, a')
+        )
           return;
         setTapped((value) => !value);
       }}
@@ -951,6 +1010,13 @@ const MessageRow = memo(function MessageRow({
         <MessageActions
           message={manageable ? message : undefined}
           editing={manageable ? editing : undefined}
+          onReact={
+            reactTarget && reacting
+              ? (emoji) => {
+                  reacting.toggle(reactTarget, emoji);
+                }
+              : undefined
+          }
           onReply={
             replyTarget && onReply
               ? () => {
@@ -998,6 +1064,7 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <p className={pending?.status === 'sending' ? 'bm-text bm-text--sending' : 'bm-text'}>{text}</p>
         )}
+        {message && !pending && <ReactionChips message={message} nameOf={nameOf} reacting={reacting} />}
         {pending?.status === 'sending' && <p className="bm-message__state ph-muted">{t('sending')}</p>}
         {pending?.status === 'failed' && (
           <p className="bm-message__state bm-message__error">

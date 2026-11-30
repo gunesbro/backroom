@@ -113,3 +113,40 @@ export function loadEmojiData(locale: Locale): Promise<EmojiData> {
   }
   return data;
 }
+
+/**
+ * The data without the emoji (and skin tone variants) that `accept` refuses, for a picker that offers only some:
+ * reactions leave out the sequences longer than the server allows. An emoji left without variants keeps its own.
+ */
+export function filterEmojiData(data: EmojiData, accept: (emoji: string) => boolean): EmojiData {
+  let byAccept = filtered.get(data);
+  if (!byAccept) {
+    byAccept = new WeakMap();
+    filtered.set(data, byAccept);
+  }
+
+  const known = byAccept.get(accept);
+  if (known) return known;
+  const result = filterUncached(data, accept);
+  byAccept.set(accept, result);
+  return result;
+}
+
+/** Filtered data per data and per function: the picker asks again whenever it is drawn anew. */
+const filtered = new WeakMap<EmojiData, WeakMap<(emoji: string) => boolean, EmojiData>>();
+
+function filterUncached(data: EmojiData, accept: (emoji: string) => boolean): EmojiData {
+  const groups = data.groups
+    .map((group) => ({
+      key: group.key,
+      emojis: group.emojis.flatMap((item): Emoji[] => {
+        if (!accept(item.emoji)) return [];
+        if (!item.skins) return [item];
+        const skins = item.skins.filter(accept);
+        return [skins.length === item.skins.length ? item : { ...item, skins }];
+      }),
+    }))
+    .filter((group) => group.emojis.length > 0);
+  const byEmoji = new Map([...data.byEmoji].filter(([emoji]) => accept(emoji)));
+  return { groups, byEmoji };
+}

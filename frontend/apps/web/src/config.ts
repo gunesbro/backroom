@@ -54,6 +54,12 @@ export const config = {
    */
   messageReplyEnabled: import.meta.env.VITE_MESSAGE_REPLY_ENABLED === 'true',
   /**
+   * Feature flag: reactions (Phase 2 step 10), with the cells' `Features:MessageReactions`. Off: no "add reaction"
+   * button; chips are drawn only where the server sends `reactions` (it omits them with its flag off). On in
+   * development.
+   */
+  messageReactionsEnabled: import.meta.env.VITE_MESSAGE_REACTIONS_ENABLED === 'true',
+  /**
    * Feature flag: the typing indicator (Phase 2 step 10), with the cells' `Features:Typing`. Off: nothing is sent and
    * no line is shown. On in development.
    */

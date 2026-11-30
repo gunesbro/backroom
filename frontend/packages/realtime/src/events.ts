@@ -72,6 +72,23 @@ export type MessageDeleted = {
   epoch: string;
 };
 
+/** One emoji's reactions on a message, as the live event carries them (`reactedByMe` is the client's own to fill). */
+export type LiveReaction = { emoji: string; count: number; sample: string[] };
+
+/**
+ * To the conversation's group: the reactions of a message changed. It carries the message's whole summary, without
+ * `reactedByMe` (it differs per person: a client keeps its own). `versionSeq` is the message's new change number.
+ */
+export type ReactionsChanged = {
+  orgId: string;
+  conversationId: string;
+  messageId: string;
+  versionSeq: number;
+  changeSeq: number;
+  reactions: LiveReaction[];
+  epoch: string;
+};
+
 /** Automatic presence (docs/contracts/phase-2.md, flow 9); never platform or device. */
 export type PresenceState = 'online' | 'idle' | 'offline';
 
@@ -108,6 +125,7 @@ export type RealtimeEvents = {
   ConversationUpdated: ConversationUpdated;
   MessageEdited: MessageEdited;
   MessageDeleted: MessageDeleted;
+  ReactionsChanged: ReactionsChanged;
   UserTyping: UserTyping;
 };
 
@@ -122,6 +140,7 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'ConversationUpdated',
   'MessageEdited',
   'MessageDeleted',
+  'ReactionsChanged',
   'UserTyping',
 ];
 

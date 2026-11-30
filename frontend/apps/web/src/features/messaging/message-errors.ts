@@ -20,6 +20,9 @@ export function messageChangeErrorText(error: unknown, t: Translate, locale: Loc
         return t('messageGone');
       case 'messaging.not_a_member':
         return t('notAMember');
+      case 'messaging.reaction_limit':
+        return t('reactionLimit');
+      case 'messaging.reactions_unavailable':
       case 'messaging.message_edit_unavailable':
         return t('notAvailableYet');
       case 'messaging.not_author':

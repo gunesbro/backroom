@@ -338,6 +338,20 @@ describe('createMessagingApi edit and delete', () => {
     expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe('DELETE');
   });
 
+  it('AddAndRemoveReaction_SendPutAndDeleteWithTheEncodedEmoji', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
+
+    await api.addReaction('o', 'm1', '👍');
+    await api.removeReaction('o', 'm1', '👍');
+
+    expect(fetchSpy.mock.calls.map((call) => [call[0], call[1]?.method])).toEqual([
+      [`${base}/messages/m1/reactions/%F0%9F%91%8D`, 'PUT'],
+      [`${base}/messages/m1/reactions/%F0%9F%91%8D`, 'DELETE'],
+    ]);
+  });
+
   it('ListMessages_WithATombstone_KeepsOnlyItsPlace', async () => {
     answer({
       items: [

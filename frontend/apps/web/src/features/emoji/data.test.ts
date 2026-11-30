@@ -1,6 +1,52 @@
 import { describe, expect, it } from 'vitest';
 import fixture from '../../../../../../docs/contracts/test-data/picker-emoji.json';
-import { fold, GROUP_KEYS, loadEmojiData, searchEmojis } from './data';
+import {
+  filterEmojiData,
+  fold,
+  type Emoji,
+  type EmojiData,
+  GROUP_KEYS,
+  loadEmojiData,
+  searchEmojis,
+} from './data';
+
+describe('filterEmojiData', () => {
+  const within32Bytes = (emoji: string) => new TextEncoder().encode(emoji).length <= 32;
+  // A family with skin tones is longer than 32 bytes; the thumbs up fits with every tone.
+  const family = '👨🏻‍👩🏻‍👧🏻‍👦🏻';
+  const entry = (emoji: string, skins?: string[]): Emoji => ({
+    emoji,
+    label: emoji,
+    search: emoji,
+    ...(skins ? { skins } : {}),
+  });
+  const data: EmojiData = {
+    groups: [
+      { key: 'people-body', emojis: [entry('👍', ['👍🏻']), entry(family, [family])] },
+      { key: 'flags', emojis: [entry(family)] },
+    ],
+    byEmoji: new Map([
+      ['👍', entry('👍')],
+      [family, entry(family)],
+    ]),
+  };
+
+  it('FilterEmojiData_WithAByteLimit_DropsWhatDoesNotFitAndEmptyGroups', () => {
+    const filtered = filterEmojiData(data, within32Bytes);
+
+    expect(filtered.groups.map((group) => group.key)).toEqual(['people-body']);
+    expect(filtered.groups[0]?.emojis.map((emoji) => emoji.emoji)).toEqual(['👍']);
+    expect([...filtered.byEmoji.keys()]).toEqual(['👍']);
+  });
+
+  it('FilterEmojiData_WithASkinToneThatDoesNotFit_KeepsTheEmojiWithoutIt', () => {
+    const only = { ...data, groups: [{ key: 'people-body' as const, emojis: [entry('a', ['b', family])] }] };
+
+    const filtered = filterEmojiData(only, within32Bytes);
+
+    expect(filtered.groups[0]?.emojis[0]?.skins).toEqual(['b']);
+  });
+});
 
 describe('Emoji data', () => {
   it('Groups_AreTheNineOfThePickerInOrder_WithoutSkinToneOrHairComponents', async () => {
