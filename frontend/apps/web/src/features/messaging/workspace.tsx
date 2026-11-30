@@ -52,7 +52,7 @@ import {
 } from './queries';
 import { TypingIndicator } from './typing-indicator';
 import { useLiveUpdates } from './use-live-updates';
-import { useTyping } from './use-typing';
+import { useNotifyTyping } from './use-typing';
 import './messaging.css';
 import './channels.css';
 
@@ -410,13 +410,7 @@ function ChannelView({
   );
   const mentionName = useCallback((accountId: string) => names.get(accountId), [names]);
   const authorName = useCallback((accountId: string) => names.get(accountId) ?? t('member'), [names, t]);
-  const { typing, notifyTyping } = useTyping({
-    client,
-    orgId,
-    conversationId: channel.id,
-    ownAccountId,
-    enabled: config.typingEnabled,
-  });
+  const notifyTyping = useNotifyTyping(client, orgId, channel.id, config.typingEnabled);
 
   const pendingHere = pending.forChannel(channel.id);
 
@@ -890,7 +884,15 @@ function ChannelView({
         />
       ) : stateKnown ? (
         <>
-          {config.typingEnabled && <TypingIndicator typing={typing} nameOf={authorName} />}
+          {config.typingEnabled && (
+            <TypingIndicator
+              client={client}
+              orgId={orgId}
+              conversationId={channel.id}
+              ownAccountId={ownAccountId}
+              nameOf={authorName}
+            />
+          )}
           <Composer
             onTyping={notifyTyping}
             focusOnMount={joinedFromBar}

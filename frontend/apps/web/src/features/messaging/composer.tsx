@@ -236,7 +236,8 @@ export function Composer({
             onChange={(next: RichValue) => {
               setBlocks(next.blocks);
               const nextText = blocksToText(next.blocks);
-              if (nextText !== lastText.current && nextText.trim() !== '') onTyping?.();
+              if (nextText !== lastText.current && nextText.trim() !== '' && next.composing !== true)
+                onTyping?.();
               lastText.current = nextText;
             }}
             onSubmit={submit}

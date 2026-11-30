@@ -39,3 +39,23 @@ describe('Composer with the rich text flag off', () => {
     expect(onTyping).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Composer typing, input methods', () => {
+  it('Typing_DuringAnInputMethodComposition_IsNotReported', () => {
+    const onTyping = vi.fn();
+    render(
+      <LocaleProvider>
+        <Composer channelName="general" onSend={vi.fn()} onTyping={onTyping} />
+      </LocaleProvider>,
+    );
+    const input = screen.getByRole('textbox', { name: 'Message #general' });
+
+    fireEvent.compositionStart(input);
+    fireEvent.input(input, { target: { value: 'k' }, inputType: 'insertCompositionText', isComposing: true });
+    expect(onTyping).not.toHaveBeenCalled();
+
+    fireEvent.compositionEnd(input);
+    fireEvent.input(input, { target: { value: 'ka' }, inputType: 'insertText' });
+    expect(onTyping).toHaveBeenCalledTimes(1);
+  });
+});

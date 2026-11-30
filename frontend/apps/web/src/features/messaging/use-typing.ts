@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { RealtimeClient } from '@backroom/realtime';
 
-/** A person counts as typing this long after their last event (the sender repeats every 3 s while they type). */
-export const TYPING_EXPIRES_MS = 5000;
+/**
+ * A person counts as typing this long after their last event. The sender repeats every 3.3 s while typing and the
+ * server drops a call that arrives under 3 s after the last delivered one, so one lost call (a 6.6 s gap) must not
+ * make the line flicker: 7 s is two intervals plus a margin.
+ */
+export const TYPING_EXPIRES_MS = 7000;
 /** People tracked at once in one conversation; more are not shown anyway ("several people"). */
 const MAX_TRACKED = 50;
 
@@ -28,7 +32,7 @@ export function useTyping({
   conversationId: string;
   ownAccountId: string | undefined;
   enabled: boolean;
-}): { typing: readonly string[]; notifyTyping: () => void } {
+}): readonly string[] {
   const key = `${orgId}/${conversationId}`;
   const [state, setState] = useState<State>({ key, ids: NOBODY });
 
@@ -85,9 +89,17 @@ export function useTyping({
     };
   }, [client, enabled, orgId, conversationId, ownAccountId, key]);
 
-  const notifyTyping = useCallback(() => {
+  return state.key === key ? state.ids : NOBODY;
+}
+
+/** The call that tells the others the person is typing (the client throttles it); a no-op while the flag is off. */
+export function useNotifyTyping(
+  client: RealtimeClient | null,
+  orgId: string,
+  conversationId: string,
+  enabled: boolean,
+): () => void {
+  return useCallback(() => {
     if (enabled) client?.typing(orgId, conversationId);
   }, [client, enabled, orgId, conversationId]);
-
-  return { typing: state.key === key ? state.ids : NOBODY, notifyTyping };
 }

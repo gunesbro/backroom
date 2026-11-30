@@ -31,7 +31,7 @@ export interface RealtimeClient {
   on: <K extends RealtimeEventName>(event: K, listener: RealtimeListener<K>) => () => void;
   /**
    * Tells the conversation's group that the person is typing (`Typing`, flow 2). Callers may call it on every change:
-   * at most one call per 3 s goes out per conversation, and nothing goes out while disconnected, for a conversation not
+   * at most one call per 3.3 s goes out per conversation, and nothing goes out while disconnected, for a conversation not
    * joined, or after the hub refused it once (flag off, no right to post): it is silent and not asked again this session.
    */
   typing: (orgId: string, conversationId: string) => void;
@@ -51,8 +51,11 @@ export type RealtimeOptions = {
   schedule?: (callback: () => void, ms: number) => () => void;
 };
 
-/** The hub takes one `Typing` per person and conversation per 3 s; more are dropped there, so none are sent. */
-export const TYPING_INTERVAL_MS = 3000;
+/**
+ * The hub drops a `Typing` that arrives under 3 s after the last one it delivered (measured at arrival), so sending
+ * every 3.3 s keeps network jitter from losing calls.
+ */
+export const TYPING_INTERVAL_MS = 3300;
 /** Conversations remembered for the throttle, so a long session cannot grow the table without limit. */
 const MAX_TYPING_MEMORY = 200;
 

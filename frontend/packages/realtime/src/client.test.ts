@@ -574,7 +574,7 @@ describe('RealtimeClient typing', () => {
   }
   const typingCalls = (hub: FakeHub | undefined) => hub?.invoked.filter((call) => call.startsWith('Typing'));
 
-  it('Typing_WhileTheTextChanges_SendsOneCallPerThreeSecondsPerConversation', async () => {
+  it('Typing_WhileTheTextChanges_SendsOneCallPerThreePointThreeSecondsPerConversation', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { client, hubs } = await joined();
@@ -583,7 +583,7 @@ describe('RealtimeClient typing', () => {
 
       client.typing('o1', 'c1');
       client.typing('o1', 'c1');
-      vi.setSystemTime(Date.now() + 2999);
+      vi.setSystemTime(Date.now() + 3299);
       client.typing('o1', 'c1');
       client.typing('o1', 'c2');
       vi.setSystemTime(Date.now() + 1);

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RealtimeClient, RealtimeEvents } from '@backroom/realtime';
 import { LocaleContext } from '@/shared/locale';
 import { TypingIndicator } from './typing-indicator';
-import { TYPING_EXPIRES_MS, useTyping } from './use-typing';
+import { TYPING_EXPIRES_MS, useNotifyTyping, useTyping } from './use-typing';
 
 function fakeClient() {
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -56,7 +56,7 @@ describe('useTyping', () => {
       emit('UserTyping', typingEvent('a'));
     });
 
-    expect(result.current.typing).toEqual(['a', 'b']);
+    expect(result.current).toEqual(['a', 'b']);
   });
 
   it('UserTyping_FromTheOwnAccountOrAThreadOrAnotherConversation_IsIgnored', () => {
@@ -68,10 +68,10 @@ describe('useTyping', () => {
       emit('UserTyping', { ...typingEvent('a'), orgId: 'o2' });
     });
 
-    expect(result.current.typing).toEqual([]);
+    expect(result.current).toEqual([]);
   });
 
-  it('Expiry_FiveSecondsAfterTheLastEvent_RemovesEachPersonWithOneTimer', () => {
+  it('Expiry_SevenSecondsAfterTheLastEvent_RemovesEachPersonWithOneTimer', () => {
     const { result, emit } = setup();
     act(() => {
       emit('UserTyping', typingEvent('a'));
@@ -86,12 +86,26 @@ describe('useTyping', () => {
     act(() => {
       vi.advanceTimersByTime(TYPING_EXPIRES_MS - 1);
     });
-    expect(result.current.typing).toEqual(['a', 'b']);
+    expect(result.current).toEqual(['a', 'b']);
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(result.current.typing).toEqual([]);
+    expect(result.current).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('Expiry_WhenOneCallIsDropped_KeepsTheLineVisibleThroughASixPointSixSecondGap', () => {
+    const { result, emit } = setup();
+    act(() => {
+      emit('UserTyping', typingEvent('a'));
+      vi.advanceTimersByTime(6600);
+    });
+    expect(result.current).toEqual(['a']);
+    act(() => {
+      emit('UserTyping', typingEvent('a'));
+      vi.advanceTimersByTime(6600);
+    });
+    expect(result.current).toEqual(['a']);
   });
 
   it('Expiry_OfTheFirstPerson_KeepsTheOneWhoTypedLater', () => {
@@ -100,10 +114,10 @@ describe('useTyping', () => {
       emit('UserTyping', typingEvent('a'));
       vi.advanceTimersByTime(3000);
       emit('UserTyping', typingEvent('b'));
-      vi.advanceTimersByTime(2000);
+      vi.advanceTimersByTime(4000);
     });
 
-    expect(result.current.typing).toEqual(['b']);
+    expect(result.current).toEqual(['b']);
   });
 
   it('MessagePosted_ByATypingPerson_RemovesThemAtOnce', () => {
@@ -120,7 +134,7 @@ describe('useTyping', () => {
       } as RealtimeEvents['MessagePosted']);
     });
 
-    expect(result.current.typing).toEqual(['b']);
+    expect(result.current).toEqual(['b']);
   });
 
   it('ConversationSwitch_ShowsNobodyAndReleasesTheListeners', () => {
@@ -130,11 +144,11 @@ describe('useTyping', () => {
     });
     rerender({ conversationId: 'c2', enabled: true });
 
-    expect(result.current.typing).toEqual([]);
+    expect(result.current).toEqual([]);
     act(() => {
       emit('UserTyping', typingEvent('a', 'c1'));
     });
-    expect(result.current.typing).toEqual([]);
+    expect(result.current).toEqual([]);
     expect(count()).toBe(2);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -151,55 +165,89 @@ describe('useTyping', () => {
   });
 
   it('NotifyTyping_WhenEnabled_CallsTheClient_AndWhenOffDoesNothing', () => {
-    const on = setup();
-    on.result.current.notifyTyping();
+    const on = fakeClient();
+    renderHook(() => useNotifyTyping(on.client, 'o1', 'c1', true)).result.current();
     expect(on.spy.typing).toHaveBeenCalledWith('o1', 'c1');
 
-    const off = setup({ enabled: false });
-    off.result.current.notifyTyping();
-    act(() => {
-      off.emit('UserTyping', typingEvent('a'));
-    });
+    const off = fakeClient();
+    renderHook(() => useNotifyTyping(off.client, 'o1', 'c1', false)).result.current();
     expect(off.spy.typing).not.toHaveBeenCalled();
-    expect(off.result.current.typing).toEqual([]);
+
+    const idle = setup({ enabled: false });
+    act(() => {
+      idle.emit('UserTyping', typingEvent('a'));
+    });
+    expect(idle.result.current).toEqual([]);
   });
 });
 
 describe('TypingIndicator', () => {
   const names: Record<string, string> = { a: 'Ayşe', b: 'Bora', c: 'Can' };
   const nameOf = (id: string) => names[id] ?? id;
-  const draw = (typing: string[], locale: 'en' | 'tr' = 'tr') => (
-    <LocaleContext.Provider value={locale}>
-      <TypingIndicator typing={typing} nameOf={nameOf} />
-    </LocaleContext.Provider>
-  );
+  function draw(locale: 'en' | 'tr' = 'tr') {
+    const fake = fakeClient();
+    const view = render(
+      <LocaleContext.Provider value={locale}>
+        <TypingIndicator
+          client={fake.client}
+          orgId="o1"
+          conversationId="c1"
+          ownAccountId="me"
+          nameOf={nameOf}
+        />
+      </LocaleContext.Provider>,
+    );
+    const say = (...ids: string[]) => {
+      act(() => {
+        for (const id of ids) fake.emit('UserTyping', typingEvent(id));
+      });
+    };
+    const line = () => view.container.querySelector('.bm-typing__text')?.textContent;
+    return { ...fake, say, line };
+  }
 
   it('Typing_OneTwoOrMorePeople_ShowsTheTexts', () => {
-    const { container, rerender } = render(draw(['a']));
-    const line = () => container.querySelector('.bm-typing__text')?.textContent;
-    expect(line()).toBe('Ayşe yazıyor…');
-    rerender(draw(['a', 'b']));
-    expect(line()).toBe('Ayşe ve Bora yazıyor…');
-    rerender(draw(['a', 'b', 'c']));
-    expect(line()).toBe('Birkaç kişi yazıyor…');
-    rerender(draw(['a'], 'en'));
-    expect(line()).toBe('Ayşe is typing…');
-    rerender(draw(['a', 'b'], 'en'));
-    expect(line()).toBe('Ayşe and Bora are typing…');
-    rerender(draw(['a', 'b', 'c'], 'en'));
-    expect(line()).toBe('Several people are typing…');
+    const tr = draw();
+    tr.say('a');
+    expect(tr.line()).toBe('Ayşe yazıyor…');
+    tr.say('b');
+    expect(tr.line()).toBe('Ayşe ve Bora yazıyor…');
+    tr.say('c');
+    expect(tr.line()).toBe('Birkaç kişi yazıyor…');
+  });
+
+  it('Typing_InEnglish_ShowsTheEnglishTexts', () => {
+    const en = draw('en');
+    en.say('a');
+    expect(en.line()).toBe('Ayşe is typing…');
+    en.say('b');
+    expect(en.line()).toBe('Ayşe and Bora are typing…');
+    en.say('c');
+    expect(en.line()).toBe('Several people are typing…');
   });
 
   it('Announcement_ChangesWhileTyping_IsSaidOnceAndClearedWhenNobodyTypes', () => {
-    const { rerender } = render(draw(['a'], 'en'));
+    const en = draw('en');
     const region = () => screen.getByRole('status').textContent;
+    en.say('a');
     expect(region()).toBe('Ayşe is typing…');
 
-    rerender(draw(['a', 'b'], 'en'));
+    en.say('b');
     expect(region()).toBe('Ayşe is typing…');
-    rerender(draw([], 'en'));
+    act(() => {
+      en.emit('MessagePosted', {
+        orgId: 'o1',
+        channelId: 'c1',
+        message: { authorAccountId: 'a' },
+      } as RealtimeEvents['MessagePosted']);
+      en.emit('MessagePosted', {
+        orgId: 'o1',
+        channelId: 'c1',
+        message: { authorAccountId: 'b' },
+      } as RealtimeEvents['MessagePosted']);
+    });
     expect(region()).toBe('');
-    rerender(draw(['b'], 'en'));
+    en.say('b');
     expect(region()).toBe('Bora is typing…');
   });
 });

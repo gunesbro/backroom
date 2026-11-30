@@ -1,21 +1,31 @@
 import { useState } from 'react';
+import type { RealtimeClient } from '@backroom/realtime';
 import { useTranslate } from '@/shared/locale';
 import { messages } from './messages';
+import { useTyping } from './use-typing';
 
 /**
  * The line above the composer that says who is typing: one name, two names, or "several people" from three on.
- * Its row is always there (no jump when it fills). The visible line is hidden from screen readers; a separate polite
+ * It follows the typing events itself (the owner mounts it only while the flag is on). Its row is always there (no jump when it fills). The visible line is hidden from screen readers; a separate polite
  * region says it once when somebody starts typing and stays quiet until nobody types any more, so a changing list of
  * names does not read out again and again.
  */
 export function TypingIndicator({
-  typing,
+  client,
+  orgId,
+  conversationId,
+  ownAccountId,
   nameOf,
 }: {
-  typing: readonly string[];
+  client: RealtimeClient | null;
+  orgId: string;
+  conversationId: string;
+  ownAccountId: string | undefined;
   nameOf: (accountId: string) => string;
 }) {
   const t = useTranslate(messages);
+  // The subscription is here, so a start or stop of typing re-renders this line only, not the conversation.
+  const typing = useTyping({ client, orgId, conversationId, ownAccountId, enabled: true });
   const [first, second] = typing;
   const text =
     first === undefined
