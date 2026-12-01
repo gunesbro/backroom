@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "@iconify-json/noto": "1.2.10",
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.65.1",
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "16.3.3",
