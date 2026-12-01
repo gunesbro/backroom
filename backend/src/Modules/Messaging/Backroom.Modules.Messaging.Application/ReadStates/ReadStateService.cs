@@ -17,7 +17,8 @@ namespace Backroom.Modules.Messaging.Application.ReadStates;
 /// <item>An automatic read moves forward only, and only with the version the client last saw; an older version changes nothing and answers
 /// the current state (<c>409 messaging.read_state_stale</c>). An explicit "mark read" or "mark unread" sets the value and bumps the version,
 /// so an older automatic read from another device cannot undo it.</item>
-/// <item><c>seen_seq</c> follows every forward move of the read position and never moves back, so "mark unread" does not take back "seen".
+/// <item><c>seen_seq</c> moves only with automatic reads (owner decision 20: seen means shown) and never moves back; explicit marks, mark all
+/// read and sends leave it, so "mark unread" does not take back "seen" and "mark read" does not claim it.
 /// When it moves in a DM or group DM, the authors of messages in the newly seen range are told through their own account group only
 /// (<c>SeenChanged</c>), each clipped to their own newest message there; nobody else learns how far the person read.</item>
 /// <item>Every change is announced to the person's own account group (<c>ReadStateChanged</c>) after the commit.</item>
@@ -117,20 +118,21 @@ internal sealed partial class ReadStateService(
             ReadState after;
             if (explicitMode)
             {
-                after = new ReadState(position, Math.Max(before.SeenSeq, position), before.Version + 1);
+                after = new ReadState(position, before.SeenSeq, before.Version + 1);
             }
             else if (version != before.Version)
             {
                 return new ReadStateAnswer(before.LastReadSeq, before.Version, current, Stale: true);
             }
-            else if (position <= before.LastReadSeq)
+            else if (position <= before.LastReadSeq && position <= before.SeenSeq)
             {
                 // Forward only: nothing to write and nothing to announce.
                 return new ReadStateAnswer(before.LastReadSeq, before.Version, current, Stale: false);
             }
             else
             {
-                after = new ReadState(position, Math.Max(before.SeenSeq, position), before.Version);
+                // The shown position moves seen even when an explicit mark already put the read position past it (owner decision 20).
+                after = new ReadState(Math.Max(before.LastReadSeq, position), Math.Max(before.SeenSeq, position), before.Version);
             }
 
             if (stored is not null)
@@ -147,7 +149,12 @@ internal sealed partial class ReadStateService(
                 continue;
             }
 
-            liveEvents.Add(new ReadStateChangedPayload(organizationId, accountId, conversationId, after.LastReadSeq, after.Version, current));
+            // The read state itself changed only if the position or the version did (a move of seen alone is the author's news, not the reader's).
+            if (after.LastReadSeq != before.LastReadSeq || after.Version != before.Version)
+            {
+                liveEvents.Add(new ReadStateChangedPayload(organizationId, accountId, conversationId, after.LastReadSeq, after.Version, current));
+            }
+
             if (IsDirect(access.Kind) && after.SeenSeq > before.SeenSeq)
             {
                 await AnnounceSeenAsync(organizationId, accountId, current, [new SeenAdvance(conversationId, before.SeenSeq, after.SeenSeq)], cancellationToken);
@@ -187,17 +194,8 @@ internal sealed partial class ReadStateService(
                 break;
             }
 
+            // Explicit: seen_seq stays and no SeenChanged is sent (owner decision 20).
             var written = await readStates.MarkReadAsync(organizationId, accountId, unread, now, cancellationToken);
-
-            var advances = unread
-                .Where(conversation => IsDirect(conversation.Kind) && conversation.LastMessageSeq > conversation.SeenSeq)
-                .Select(conversation => new SeenAdvance(conversation.ConversationId, conversation.SeenSeq, conversation.LastMessageSeq))
-                .ToArray();
-            if (advances.Length > 0)
-            {
-                await AnnounceSeenAsync(organizationId, accountId, current, advances, cancellationToken);
-            }
-
             marked += written.Count;
             after = unread[^1].ConversationId;
             if (unread.Count < MarkAllBatchSize)
@@ -218,23 +216,17 @@ internal sealed partial class ReadStateService(
 
     /// <summary>
     /// A message sent by <paramref name="accountId"/> moves its own read state to the message (docs/adr/0011, "Own messages") in the send's
-    /// transaction. In a DM or group DM the people whose messages that newly covers are told they were seen. The version stays, and no
-    /// <c>ReadStateChanged</c> is sent: the sender's devices advance their own read state on their own <c>MessagePosted</c>.
+    /// transaction. It does not move <c>seen_seq</c> (owner decision 20: only messages shown, through automatic reads, count as seen) and
+    /// announces nothing: the version stays, and the sender's devices advance their own read state on their own <c>MessagePosted</c>.
     /// </summary>
-    public async Task AdvanceOnSendAsync(Guid organizationId, Guid accountId, Guid conversationId, string kind, long seq, string epoch, CancellationToken cancellationToken)
+    public async Task AdvanceOnSendAsync(Guid organizationId, Guid accountId, Guid conversationId, long seq, CancellationToken cancellationToken)
     {
         if (!feature.Enabled)
         {
             return;
         }
 
-        var previousSeen = await readStates.AdvanceOnSendAsync(organizationId, accountId, conversationId, seq, StoredTime.Now(timeProvider), cancellationToken);
-
-        // The message itself is the sender's own; only a range with earlier messages can hold someone else's.
-        if (IsDirect(kind) && previousSeen < seq - 1)
-        {
-            await AnnounceSeenAsync(organizationId, accountId, epoch, [new SeenAdvance(conversationId, previousSeen, seq)], cancellationToken);
-        }
+        await readStates.AdvanceOnSendAsync(organizationId, accountId, conversationId, seq, StoredTime.Now(timeProvider), cancellationToken);
     }
 
     /// <summary>

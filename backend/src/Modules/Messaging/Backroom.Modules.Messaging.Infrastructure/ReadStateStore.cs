@@ -34,18 +34,12 @@ internal sealed class ReadStateStore(DatabaseSession session) : IReadStateStore
         WHERE account_id = $1 AND conversation_id = $2
         """;
 
-    // Forward only, version untouched. The seen_seq before comes from the statement's snapshot: a concurrent change committed in between
-    // can make it lower than the row's, which only repeats a SeenChanged the other request announced too (never one for an unseen message).
+    // Forward only; the version and seen_seq stay (owner decision 20: a send is not a read of the messages before it).
     private const string AdvanceOnSendSql = """
-        WITH previous AS (
-            SELECT seen_seq FROM messaging.read_states WHERE account_id = $2 AND conversation_id = $3)
         INSERT INTO messaging.read_states AS r (org_id, account_id, conversation_id, last_read_seq, seen_seq, version, updated_at)
-        VALUES ($1, $2, $3, $4, $4, 0, $5)
+        VALUES ($1, $2, $3, $4, 0, 0, $5)
         ON CONFLICT (account_id, conversation_id) DO UPDATE
-            SET last_read_seq = GREATEST(r.last_read_seq, EXCLUDED.last_read_seq),
-                seen_seq = GREATEST(r.seen_seq, EXCLUDED.seen_seq),
-                updated_at = EXCLUDED.updated_at
-        RETURNING COALESCE((SELECT seen_seq FROM previous), 0)
+            SET last_read_seq = GREATEST(r.last_read_seq, EXCLUDED.last_read_seq), updated_at = EXCLUDED.updated_at
         """;
 
     // The account's open memberships in conversation id order from conversation_members_account_idx (keyset), each joined by primary key;
@@ -62,15 +56,14 @@ internal sealed class ReadStateStore(DatabaseSession session) : IReadStateStore
         LIMIT $4
         """;
 
-    // Explicit (the version is bumped; a new row starts at 1, one past the 0 of a missing row), but never backwards: a concurrent
+    // Explicit (the version is bumped; a new row starts at 1, one past the 0 of a missing row; seen_seq stays), but never backwards: a concurrent
     // automatic read that went further stays.
     private const string MarkReadSql = """
         INSERT INTO messaging.read_states AS r (org_id, account_id, conversation_id, last_read_seq, seen_seq, version, updated_at)
-        SELECT $1, $2, t.conversation_id, t.seq, t.seq, 1, $5
+        SELECT $1, $2, t.conversation_id, t.seq, 0, 1, $5
         FROM unnest($3::uuid[], $4::bigint[]) AS t(conversation_id, seq)
         ON CONFLICT (account_id, conversation_id) DO UPDATE
             SET last_read_seq = GREATEST(r.last_read_seq, EXCLUDED.last_read_seq),
-                seen_seq = GREATEST(r.seen_seq, EXCLUDED.seen_seq),
                 version = r.version + 1,
                 updated_at = EXCLUDED.updated_at
         RETURNING r.conversation_id, r.last_read_seq, r.version
@@ -152,7 +145,7 @@ internal sealed class ReadStateStore(DatabaseSession session) : IReadStateStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<long> AdvanceOnSendAsync(Guid organizationId, Guid accountId, Guid conversationId, long seq, DateTimeOffset now, CancellationToken cancellationToken)
+    public async Task AdvanceOnSendAsync(Guid organizationId, Guid accountId, Guid conversationId, long seq, DateTimeOffset now, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(AdvanceOnSendSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
@@ -160,7 +153,7 @@ internal sealed class ReadStateStore(DatabaseSession session) : IReadStateStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = seq });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
-        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<UnreadMembership>> ListUnreadMembershipsAsync(Guid organizationId, Guid accountId, Guid after, int count, CancellationToken cancellationToken)

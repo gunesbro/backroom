@@ -129,7 +129,7 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
 
         (await ReadJsonAsync(first))["version"]!.GetValue<long>().Should().Be(1);
         (await ReadJsonAsync(second))["version"]!.GetValue<long>().Should().Be(2, "an explicit change ignores the version it names");
-        (await RowAsync(bob, channelId)).Should().Equal(1L, 1L, 2L);
+        (await RowAsync(bob, channelId)).Should().Equal(new object?[] { 1L, 0L, 2L }, "an explicit mark read does not claim the message was seen (owner decision 20)");
         Publisher.ReadStates.Should().HaveCount(2);
     }
 
@@ -199,7 +199,7 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
 
         await SendAsync(organizationId, channelId, "bob answers", Bob);
 
-        (await RowAsync(bob, channelId)).Should().Equal(2L, 2L, 1L);
+        (await RowAsync(bob, channelId)).Should().Equal(new object?[] { 2L, 0L, 1L }, "a send does not mark the messages before it seen");
         Publisher.ReadStates.Should().HaveCount(1, "a send announces no read state: the sender's devices advance on their own MessagePosted");
 
         // The version stays, so the other device's automatic read with version 1 still applies.
@@ -283,8 +283,8 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
         using var response = await PostAsync($"/api/v1/orgs/{organizationId}/read-states/mark-all-read", Bob, new { });
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        (await RowAsync(bob, general)).Should().Equal(2L, 2L, 1L);
-        (await RowAsync(bob, random)).Should().Equal(2L, 2L, 1L);
+        (await RowAsync(bob, general)).Should().Equal(new object?[] { 2L, 0L, 1L }, "mark all read does not move seen");
+        (await RowAsync(bob, random)).Should().Equal(new object?[] { 2L, 1L, 1L }, "seen stays where the automatic read left it");
         (await QuerySingleAsync("SELECT count(*) FROM messaging.read_states WHERE conversation_id = $1", quiet)).Should().Equal(new object?[] { 0L }, "nothing to mark");
         Publisher.ReadStates.Should().HaveCount(1, "mark all read announces no event per conversation");
         Publisher.Resets.Should().ContainSingle().Which.Should().Be(new ReadStatesResetPayload(organizationId, bob, s_epoch));
@@ -482,41 +482,57 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
 
     [Fact]
     [Trait("Category", "Privacy")]
-    public async Task SeenChanged_WhenTheReaderAnswersInADm_TellsTheOtherAuthorOnceAsync()
+    public async Task Send_InADm_DoesNotMarkTheOtherPersonsMessagesSeenAsync()
     {
         var organizationId = await ProvisionForAsync(Alice);
         await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
         var alice = await AccountAsync(Alice);
         var bob = await AccountAsync(Bob);
         var conversationId = await DirectAsync(organizationId, "dm", alice, bob);
-        await SendAsync(organizationId, conversationId, "hi bob");
+        var messageId = await SendAsync(organizationId, conversationId, "hi bob");
 
         await SendAsync(organizationId, conversationId, "hi alice", Bob);
-        await SendAsync(organizationId, conversationId, "anything else?", Bob);
 
-        Publisher.Seen.Should().ContainSingle().Which.Should().Be((alice, new SeenChangedPayload(organizationId, conversationId, bob, 1, s_epoch)));
+        Publisher.Seen.Should().BeEmpty("only messages shown count as seen (owner decision 20)");
+        (await SeenJsonAsync(organizationId, messageId, Alice))["accounts"]!.AsArray().Should().BeEmpty();
     }
 
-    [Fact]
+    [Theory]
+    [InlineData("mark-read")]
+    [InlineData("mark-all-read")]
     [Trait("Category", "Privacy")]
-    public async Task MarkAllRead_InADm_TellsTheOtherAuthorAndNobodyElseAsync()
+    public async Task ExplicitMarkRead_InADm_LeavesSeenAndAnAutomaticReadAfterwardsStillAdvancesItAsync(string how)
     {
         var organizationId = await ProvisionForAsync(Alice);
         await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
         var alice = await AccountAsync(Alice);
         var bob = await AccountAsync(Bob);
         var conversationId = await DirectAsync(organizationId, "dm", alice, bob);
-        var channelId = await ChannelWithBobAsync(organizationId, "General");
-
-        await SendAsync(organizationId, conversationId, "one");
+        var first = await SendAsync(organizationId, conversationId, "one");
         await SendAsync(organizationId, conversationId, "two");
-        await SendAsync(organizationId, channelId, "in the channel");
 
-        using (await PostAsync($"/api/v1/orgs/{organizationId}/read-states/mark-all-read", Bob, new { }))
+        if (how == "mark-read")
         {
+            using var marked = await PutReadStateAsync(organizationId, conversationId, Bob, 2, null, "explicit");
+            marked.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+        else
+        {
+            using var marked = await PostAsync($"/api/v1/orgs/{organizationId}/read-states/mark-all-read", Bob, new { });
+            marked.StatusCode.Should().Be(HttpStatusCode.NoContent);
         }
 
+        (await RowAsync(bob, conversationId)).Should().Equal(new object?[] { 2L, 0L, 1L }, "marking read resets the count but claims nothing was seen");
+        Publisher.Seen.Should().BeEmpty();
+        (await SeenJsonAsync(organizationId, first, Alice))["accounts"]!.AsArray().Should().BeEmpty();
+
+        // The conversation is then shown: the automatic read (current version, same position) moves seen.
+        using var shown = await PutReadStateAsync(organizationId, conversationId, Bob, 2, 1, "auto");
+
+        shown.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await RowAsync(bob, conversationId)).Should().Equal(2L, 2L, 1L);
         Publisher.Seen.Should().ContainSingle().Which.Should().Be((alice, new SeenChangedPayload(organizationId, conversationId, bob, 2, s_epoch)));
+        (await SeenJsonAsync(organizationId, first, Alice))["accounts"]!.AsArray().Select(account => account!.GetValue<Guid>()).Should().Equal(bob);
     }
 
     [Theory]
@@ -580,7 +596,7 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
         {
         }
 
-        (await RowAsync(alice, channelId)).Should().Equal(1L, 1L, 1L);
+        (await RowAsync(alice, channelId)).Should().Equal(1L, 0L, 1L);
         ItemOf(await ListAsync(organizationId, Alice), channelId)["readState"]!["unreadCount"]!.GetValue<int>().Should().Be(4);
         ItemOf(await ListAsync(organizationId, Bob), channelId)["readState"]!["unreadCount"]!.GetValue<int>().Should().Be(0);
         var bob = await AccountAsync(Bob);

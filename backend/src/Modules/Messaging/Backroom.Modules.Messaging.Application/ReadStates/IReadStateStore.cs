@@ -22,10 +22,10 @@ internal interface IReadStateStore
     Task UpdateAsync(Guid accountId, Guid conversationId, ReadState state, DateTimeOffset now, CancellationToken cancellationToken);
 
     /// <summary>
-    /// A send by the account: its read state and <c>seen_seq</c> move forward to <paramref name="seq"/> (never back; the version stays, so
-    /// another device's automatic read is not made stale), in one statement. Returns the <c>seen_seq</c> before (0 without a row).
+    /// A send by the account: its read position moves forward to <paramref name="seq"/> (never back; the version stays, so another device's
+    /// automatic read is not made stale; <c>seen_seq</c> stays, owner decision 20), in one statement.
     /// </summary>
-    Task<long> AdvanceOnSendAsync(Guid organizationId, Guid accountId, Guid conversationId, long seq, DateTimeOffset now, CancellationToken cancellationToken);
+    Task AdvanceOnSendAsync(Guid organizationId, Guid accountId, Guid conversationId, long seq, DateTimeOffset now, CancellationToken cancellationToken);
 
     /// <summary>
     /// The account's open memberships (threads aside) after <paramref name="after"/> by conversation id that have messages after its read
@@ -35,7 +35,7 @@ internal interface IReadStateStore
 
     /// <summary>
     /// Marks the conversations read up to their newest message (explicit: the version is bumped; the position never moves back), in one
-    /// statement.
+    /// statement; <c>seen_seq</c> stays (owner decision 20).
     /// </summary>
     Task<IReadOnlyList<MarkedRead>> MarkReadAsync(Guid organizationId, Guid accountId, IReadOnlyList<UnreadMembership> conversations, DateTimeOffset now, CancellationToken cancellationToken);
 

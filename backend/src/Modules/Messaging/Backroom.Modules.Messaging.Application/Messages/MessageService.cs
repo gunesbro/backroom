@@ -249,7 +249,7 @@ internal sealed partial class MessageService(
         }
 
         // Sending advances the sender's own read state in this transaction (docs/adr/0011, "Own messages"; behind Features:ReadState).
-        await readStateService.AdvanceOnSendAsync(organizationId, authorAccountId, conversationId, access.Kind, seq, epoch, cancellationToken);
+        await readStateService.AdvanceOnSendAsync(organizationId, authorAccountId, conversationId, seq, cancellationToken);
 
         await outbox.AddAsync(
             new MessagePosted(ids.NewId(), organizationId, now, conversationId, message.Id, authorAccountId, now),
