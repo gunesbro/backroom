@@ -456,7 +456,7 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
         await DeleteAsync(conversationId, deleted);
         await SeedMessagesAsync(organizationId, conversationId, dave, 1);
 
-        // Alice's own sends told Carol that Alice saw her message; only what Bob's reads announce counts below.
+        // Only what Bob's reads announce counts below (sends never announce seen, owner decision 20; the count is kept as a guard).
         var earlier = Publisher.Seen.Count;
 
         // Bob reads up to Carol's second message (4); Dave's message (7) stays unseen.
@@ -533,6 +533,58 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
         (await RowAsync(bob, conversationId)).Should().Equal(2L, 2L, 1L);
         Publisher.Seen.Should().ContainSingle().Which.Should().Be((alice, new SeenChangedPayload(organizationId, conversationId, bob, 2, s_epoch)));
         (await SeenJsonAsync(organizationId, first, Alice))["accounts"]!.AsArray().Select(account => account!.GetValue<Guid>()).Should().Equal(bob);
+    }
+
+    [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task Put_StaleAutomaticRead_StillAdvancesSeenButNotTheReadPositionAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        var alice = await AccountAsync(Alice);
+        var bob = await AccountAsync(Bob);
+        var conversationId = await DirectAsync(organizationId, "dm", alice, bob);
+        var first = await SendAsync(organizationId, conversationId, "one");
+        await SendAsync(organizationId, conversationId, "two");
+        await SendAsync(organizationId, conversationId, "three");
+        using (await PutReadStateAsync(organizationId, conversationId, Bob, 3, null, "explicit"))
+        {
+        }
+
+        // A device that still holds version 0 reports that messages up to 2 were shown.
+        using var stale = await PutReadStateAsync(organizationId, conversationId, Bob, 2, 0, "auto");
+
+        stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var problem = await ReadJsonAsync(stale);
+        problem["code"]!.GetValue<string>().Should().Be("messaging.read_state_stale");
+        problem["lastReadSeq"]!.GetValue<long>().Should().Be(3);
+        problem["version"]!.GetValue<long>().Should().Be(1);
+        (await RowAsync(bob, conversationId)).Should().Equal(new object?[] { 3L, 2L, 1L }, "seen moved and was committed; the read position did not");
+        Publisher.Seen.Should().ContainSingle().Which.Should().Be((alice, new SeenChangedPayload(organizationId, conversationId, bob, 2, s_epoch)));
+        Publisher.ReadStates.Should().HaveCount(1, "only the explicit mark changed the read state");
+        (await SeenJsonAsync(organizationId, first, Alice))["accounts"]!.AsArray().Select(account => account!.GetValue<Guid>()).Should().Equal(bob);
+    }
+
+    [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task SeenChanged_ForAnAuthorWhoLeftTheGroupDm_IsNotSentAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        var alice = await AccountAsync(Alice);
+        var bob = await AccountAsync(Bob);
+        var carol = await AddSilentMemberAsync(organizationId);
+        var conversationId = await DirectAsync(organizationId, "group_dm", alice, bob, carol);
+        await SeedMessagesAsync(organizationId, conversationId, carol, 1);
+        await SendAsync(organizationId, conversationId, "alice 2");
+        await ExecuteAsync(
+            "UPDATE messaging.conversation_members SET left_at = now() WHERE conversation_id = $1 AND account_id = $2", conversationId, carol);
+
+        using var read = await PutReadStateAsync(organizationId, conversationId, Bob, 2, 0, "auto");
+
+        read.StatusCode.Should().Be(HttpStatusCode.OK);
+        Publisher.Seen.Should().ContainSingle("someone who left learns nothing more about the conversation")
+            .Which.Should().Be((alice, new SeenChangedPayload(organizationId, conversationId, bob, 2, s_epoch)));
     }
 
     [Theory]

@@ -116,23 +116,23 @@ internal sealed partial class ReadStateService(
             var stored = await readStates.LockAsync(accountId, conversationId, cancellationToken);
             var before = stored ?? new ReadState(await readStates.DefaultLastReadSeqAsync(organizationId, conversationId, accountId, cancellationToken), 0, 0);
             ReadState after;
+            var stale = !explicitMode && version != before.Version;
             if (explicitMode)
             {
                 after = new ReadState(position, before.SeenSeq, before.Version + 1);
             }
-            else if (version != before.Version)
-            {
-                return new ReadStateAnswer(before.LastReadSeq, before.Version, current, Stale: true);
-            }
-            else if (position <= before.LastReadSeq && position <= before.SeenSeq)
-            {
-                // Forward only: nothing to write and nothing to announce.
-                return new ReadStateAnswer(before.LastReadSeq, before.Version, current, Stale: false);
-            }
             else
             {
-                // The shown position moves seen even when an explicit mark already put the read position past it (owner decision 20).
-                after = new ReadState(Math.Max(before.LastReadSeq, position), Math.Max(before.SeenSeq, position), before.Version);
+                // What was shown moves seen whatever the version (owner decision 20: seen means shown), also when an explicit mark already
+                // put the read position past it. The read position itself moves forward only with the current version; a stale read
+                // leaves it and answers the current state.
+                after = new ReadState(
+                    stale ? before.LastReadSeq : Math.Max(before.LastReadSeq, position), Math.Max(before.SeenSeq, position), before.Version);
+                if (after == before)
+                {
+                    // Nothing to write and nothing to announce.
+                    return new ReadStateAnswer(before.LastReadSeq, before.Version, current, stale);
+                }
             }
 
             if (stored is not null)
@@ -161,7 +161,7 @@ internal sealed partial class ReadStateService(
             }
 
             LogReadStateChanged(logger, conversationId, organizationId, accountId);
-            return new ReadStateAnswer(after.LastReadSeq, after.Version, current, Stale: false);
+            return new ReadStateAnswer(after.LastReadSeq, after.Version, current, stale);
         }
     }
 

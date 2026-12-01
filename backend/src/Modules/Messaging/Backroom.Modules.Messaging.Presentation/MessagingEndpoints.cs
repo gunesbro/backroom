@@ -226,9 +226,9 @@ public static class MessagingEndpoints
 
     /// <summary>
     /// An automatic read with an older version (docs/contracts/phase-2.md, flow 3): <c>409 messaging.read_state_stale</c> with the current
-    /// state, which the client adopts. The unit of work rolls back on the 409; the request wrote nothing anyway.
+    /// state, which the client adopts. The request is committed (a seen move it made stays, see <see cref="StaleReadStateResult"/>).
     /// </summary>
-    private static ProblemHttpResult ReadStateStale(ReadStateAnswer current) =>
+    private static StaleReadStateResult ReadStateStale(ReadStateAnswer current) => new(
         TypedResults.Problem(
             statusCode: StatusCodes.Status409Conflict,
             detail: ReadStateService.ReadStateStale.Description,
@@ -238,7 +238,7 @@ public static class MessagingEndpoints
                 ["lastReadSeq"] = current.LastReadSeq,
                 ["version"] = current.Version,
                 ["epoch"] = current.Epoch,
-            });
+            }));
 
     private static async Task<IResult> ListMessagesAsync(
         Guid conversationId,

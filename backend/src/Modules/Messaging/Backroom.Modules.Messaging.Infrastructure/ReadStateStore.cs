@@ -70,7 +70,8 @@ internal sealed class ReadStateStore(DatabaseSession session) : IReadStateStore
         """;
 
     // One grouped statement for all ranges: per range a backward index-only scan of messages_unread_idx, at most 1,000 rows (a hint for
-    // live clients; GET .../seen reads the rows), then the newest message per author other than the reader.
+    // live clients; GET .../seen reads the rows), then the newest message per author other than the reader who is still an open member
+    // (someone who left learns nothing more about the conversation; a primary-key probe per row looked at).
     private const string SeenAuthorsSql = """
         SELECT t.conversation_id, x.author_account_id, max(x.seq)
         FROM unnest($2::uuid[], $3::bigint[], $4::bigint[]) AS t(conversation_id, after_seq, up_to_seq)
@@ -79,6 +80,8 @@ internal sealed class ReadStateStore(DatabaseSession session) : IReadStateStore
             WHERE m.conversation_id = t.conversation_id AND m.seq > t.after_seq AND m.seq <= t.up_to_seq AND m.deleted_at IS NULL
             ORDER BY m.seq DESC
             LIMIT 1000) AS x
+        JOIN messaging.conversation_members cm
+            ON cm.conversation_id = t.conversation_id AND cm.account_id = x.author_account_id AND cm.left_at IS NULL
         WHERE x.author_account_id <> $1
         GROUP BY t.conversation_id, x.author_account_id
         """;

@@ -49,6 +49,16 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
         // The count reads messages_unread_idx from the read position on (seq in the index condition, not a filter over the whole history),
         // once per row of the page. Whether it is an index-only or a bitmap scan depends on the visibility map: recent (unread) messages are
         // often not all-visible yet, so the plan may visit the heap for them.
+        AssertCountsOnTheIndexForThePageOnly(plan);
+
+        // The archived list (one in ten conversations here) runs the same statement with the other filter value.
+        var archivedPlan = await RunAsync(organizationId, reader, explain: true, archived: true);
+        TestContext.Current.TestOutputHelper?.WriteLine(archivedPlan);
+        AssertCountsOnTheIndexForThePageOnly(archivedPlan);
+    }
+
+    private static void AssertCountsOnTheIndexForThePageOnly(string plan)
+    {
         plan.Should().Contain("Index Cond: ((conversation_id = c.id) AND (seq > ", "the read position bounds the index range");
         plan.Should().NotContain("Seq Scan on messages", "no count reads the whole table");
         var loops = System.Text.RegularExpressions.Regex.Matches(plan, @"(Index Only Scan using|Bitmap Index Scan on) messages_unread_idx[^\n]*loops=(\d+)")
@@ -57,7 +67,7 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
     }
 
     [SuppressMessage("Security", "CA2100", Justification = "The statement is the store's constant.")]
-    private async Task<string> RunAsync(Guid organizationId, Guid reader, bool explain)
+    private async Task<string> RunAsync(Guid organizationId, Guid reader, bool explain, bool archived = false)
     {
         await using var connection = new NpgsqlConnection(Database.ApplicationConnectionString());
         await connection.OpenAsync(CancellationToken);
@@ -75,7 +85,7 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MaxValue });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = false });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = archived });
         var output = new StringBuilder();
         var rows = 0;
         await using (var result = await command.ExecuteReaderAsync(CancellationToken))
@@ -103,8 +113,8 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
     {
         await ExecuteAsync(
             """
-            INSERT INTO messaging.conversations (id, org_id, kind, name, name_key, created_by, created_at, member_count, change_seq, last_message_seq, last_message_at)
-            SELECT gen_random_uuid(), $1, 'public_channel', 'c' || i, 'c' || i, $2, now() - interval '1 day', 2, $4, $4, now() - make_interval(mins => i)
+            INSERT INTO messaging.conversations (id, org_id, kind, name, name_key, created_by, created_at, member_count, change_seq, last_message_seq, last_message_at, archived_at)
+            SELECT gen_random_uuid(), $1, 'public_channel', 'c' || i, 'c' || i, $2, now() - interval '1 day', 2, $4, $4, now() - make_interval(mins => i), CASE WHEN i % 10 = 0 THEN now() END
             FROM generate_series(1, $3) AS i
             """,
             organizationId, writer, Conversations, (long)MessagesPerConversation);
