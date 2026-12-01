@@ -1,5 +1,9 @@
+using System.Globalization;
+using Backroom.BuildingBlocks.Application.Cells;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Domain.Errors;
+using Backroom.Modules.Messaging.Application.Messages;
+using Backroom.Modules.Messaging.Application.ReadStates;
 
 namespace Backroom.Modules.Messaging.Application.Conversations;
 
@@ -8,8 +12,13 @@ namespace Backroom.Modules.Messaging.Application.Conversations;
 /// conversations the account is a member of, so a private conversation is listed only to its members; with
 /// <c>archived=true</c> the archived ones instead, which stay readable to their members, so that they can be reached
 /// (and unarchived by those allowed). The endpoint has checked the organization membership.
+/// <para>
+/// With <c>Features:ReadState</c> every item carries the caller's read state and unread count (flow 3 "Unread"), computed in the page's one
+/// statement (docs/adr/0011: one <c>LATERAL</c> query per page, capped at 100 per conversation), and the page carries the cell epoch those
+/// numbers belong to; without a confirmed epoch the list answers <c>503 cell.epoch_unconfirmed</c> like every read that carries a number.
+/// </para>
 /// </summary>
-internal sealed class ConversationService(IConversationStore conversations, IOrganizationContext context)
+internal sealed class ConversationService(IConversationStore conversations, IOrganizationContext context, ICellEpoch cellEpoch, ReadStateFeature readState)
 {
     public const int DefaultPageSize = 50;
     public const int MaxPageSize = 100;
@@ -37,10 +46,21 @@ internal sealed class ConversationService(IConversationStore conversations, IOrg
 
         var organizationId = context.OrganizationId ?? throw new InvalidOperationException("The request has not entered an organization.");
 
+        string? epoch = null;
+        if (readState.Enabled)
+        {
+            if (await cellEpoch.ConfirmedEpochAsync(cancellationToken) is not { } confirmed)
+            {
+                return MessageService.EpochUnconfirmed;
+            }
+
+            epoch = confirmed.ToString(CultureInfo.InvariantCulture);
+        }
+
         // One more than asked for tells whether another page follows.
-        var found = await conversations.ListForAccountAsync(organizationId, accountId, archived, cursorAt, cursorId, pageSize + 1, cancellationToken);
+        var found = await conversations.ListForAccountAsync(organizationId, accountId, archived, cursorAt, cursorId, pageSize + 1, readState.Enabled, cancellationToken);
         return found.Count > pageSize
-            ? new ConversationPage([.. found.Take(pageSize)], ConversationCursor.Encode(found[pageSize - 1].SortAt, found[pageSize - 1].Id))
-            : new ConversationPage(found, null);
+            ? new ConversationPage([.. found.Take(pageSize)], ConversationCursor.Encode(found[pageSize - 1].SortAt, found[pageSize - 1].Id), epoch)
+            : new ConversationPage(found, null, epoch);
     }
 }

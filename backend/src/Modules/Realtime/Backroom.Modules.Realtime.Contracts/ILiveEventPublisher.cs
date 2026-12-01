@@ -26,6 +26,18 @@ public interface ILiveEventPublisher
     /// <summary>Sends <c>PinChanged</c> to the conversation's group.</summary>
     Task PublishAsync(PinChangedPayload payload, CancellationToken cancellationToken);
 
+    /// <summary>Sends <c>ReadStateChanged</c> to the account group of the payload's account and to nobody else.</summary>
+    Task PublishAsync(ReadStateChangedPayload payload, CancellationToken cancellationToken);
+
+    /// <summary>Sends <c>ReadStatesReset</c> to the account group of the payload's account and to nobody else.</summary>
+    Task PublishAsync(ReadStatesResetPayload payload, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sends <c>SeenChanged</c> to the account group of <paramref name="recipientAccountId"/> (an author whose messages were seen) and to
+    /// nobody else; the payload's own <c>accountId</c> is the reader.
+    /// </summary>
+    Task PublishAsync(Guid recipientAccountId, SeenChangedPayload payload, CancellationToken cancellationToken);
+
     /// <summary>Sends <c>ChannelCreated</c> to the organization's group.</summary>
     Task PublishAsync(ChannelCreatedPayload payload, CancellationToken cancellationToken);
 

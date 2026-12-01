@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Backroom.Modules.Messaging.Application.Live;
+using Backroom.BuildingBlocks.Presentation.Persistence;
 
 namespace Backroom.Modules.Messaging.Presentation;
 
@@ -40,6 +41,12 @@ internal static class LiveEventEndpointExtensions
         while (result is INestedHttpResult nested)
         {
             result = nested.Result;
+        }
+
+        // An explicitly marked answer commits despite its error status (ICommitsOnErrorStatus).
+        if (result is ICommitsOnErrorStatus)
+        {
+            return false;
         }
 
         return result is IStatusCodeHttpResult { StatusCode: { } status }

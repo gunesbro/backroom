@@ -9,6 +9,7 @@ using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Live;
+using Backroom.Modules.Messaging.Application.ReadStates;
 using Backroom.Modules.Messaging.Contracts;
 using Backroom.Modules.Organization.Contracts;
 using Backroom.Modules.Realtime.Contracts;
@@ -44,6 +45,7 @@ internal sealed partial class MessageService(
     MessageReply messageReply,
     MessageReactions messageReactions,
     MessagePins messagePins,
+    ReadStateService readStateService,
     IOrganizationPermissionCheck permissions,
     IMemberNames memberNames,
     TimeProvider timeProvider,
@@ -245,6 +247,9 @@ internal sealed partial class MessageService(
         {
             await messages.AddLinksAsync(organizationId, conversationId, message.Id, parsed.Links, now, cancellationToken);
         }
+
+        // Sending advances the sender's own read state in this transaction (docs/adr/0011, "Own messages"; behind Features:ReadState).
+        await readStateService.AdvanceOnSendAsync(organizationId, authorAccountId, conversationId, seq, cancellationToken);
 
         await outbox.AddAsync(
             new MessagePosted(ids.NewId(), organizationId, now, conversationId, message.Id, authorAccountId, now),
