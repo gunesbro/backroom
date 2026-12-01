@@ -1,6 +1,11 @@
+using Aspire.Hosting.Dotnet;
 using Backroom.AppHost;
 
 var builder = DistributedApplication.CreateBuilder(args);
+
+// The host projects, relative to this AppHost (it references them by path, not by project reference).
+const string ControlPlaneHostPath = "../../Hosts/Backroom.ControlPlane.Host";
+const string CellHostPath = "../../Hosts/Backroom.Cell.Host";
 
 var run = DevelopmentRun.FromConfiguration(builder.Configuration);
 run.WarnIfIsolated(builder);
@@ -33,11 +38,11 @@ var cellSecrets = cells.ToDictionary(
 var emailHmacKey = GeneratedSecret("control-plane-email-hmac-key", 44);
 
 // Control plane. Its migrate run starts first, because it also creates the shared development roles.
-var controlPlaneMigrate = builder.AddProject<Projects.Backroom_ControlPlane_Host>(
-        "control-plane-migrate", options => options.ExcludeLaunchProfile = true)
+var controlPlaneMigrate = builder.AddDotnetProject(
+        "control-plane-migrate", ControlPlaneHostPath, options => options.ExcludeLaunchProfile = true)
     .WithArgs("migrate");
 
-var controlPlane = builder.AddProject<Projects.Backroom_ControlPlane_Host>("control-plane")
+var controlPlane = builder.AddDotnetProject("control-plane", ControlPlaneHostPath)
     .WithEnvironment("Authentication__Authority", authority)
     .WithEnvironment("CellManagement__Keycloak__AdminClientSecret", services.ControlPlaneAdminSecret)
     .WithEnvironment("Features__OrganizationCreation", "true")
@@ -60,7 +65,7 @@ for (var i = 0; i < cells.Count; i++)
 
 // Keycloak ends a session by calling the control plane (OIDC Back-Channel Logout, docs/contracts/phase-1.md, flow 5). It runs in a
 // container and the control plane on the host, so it reaches it through the container host name, which the control plane must
-// accept (AllowedHosts): Aspire 13 resolves the reference to aspire.dev.internal (its container tunnel); host.docker.internal is
+// accept (AllowedHosts): Aspire resolves the reference to aspire.dev.internal (its container tunnel); host.docker.internal is
 // kept for runs without the tunnel. Plain HTTP: the container does not trust the development certificate; deployments use https.
 keycloak.WithEnvironment(
     "BACKROOM_BACKCHANNEL_LOGOUT_URL",
@@ -91,13 +96,13 @@ for (var i = 0; i < cells.Count; i++)
 
     // The same binary runs as the "migrate", "app" and "worker" role.
     // The role is set explicitly; launch profiles only supply ports.
-    var cellMigrate = builder.AddProject<Projects.Backroom_Cell_Host>(
-            $"cell-{cell.Id}-migrate", options => options.ExcludeLaunchProfile = true)
+    var cellMigrate = builder.AddDotnetProject(
+            $"cell-{cell.Id}-migrate", CellHostPath, options => options.ExcludeLaunchProfile = true)
         .WithEnvironment("Cell__Role", "migrate")
         .WaitForCompletion(previousMigrate);
     previousMigrate = cellMigrate;
 
-    var cellApp = builder.AddProject<Projects.Backroom_Cell_Host>($"cell-{cell.Id}-app", launchProfileName: "app" + cell.LaunchProfileSuffix)
+    var cellApp = builder.AddDotnetProject($"cell-{cell.Id}-app", CellHostPath, options => options.LaunchProfileName = "app" + cell.LaunchProfileSuffix)
         .WithEnvironment("Cell__Id", cell.Id)
         .WithEnvironment("Cell__Role", "app")
         // Invitations (flow 3) are behind a flag; on in development, as on the control plane.
@@ -150,7 +155,7 @@ for (var i = 0; i < cells.Count; i++)
     // The worker registers the cell with the control plane on its first start, then keeps its link
     // (gRPC over HTTP/2, so it uses the https endpoint). It also relays the modules' outboxes to RabbitMQ and
     // runs their event consumers; the app role only writes outboxes, so only the worker gets RabbitMQ.
-    var cellWorker = builder.AddProject<Projects.Backroom_Cell_Host>($"cell-{cell.Id}-worker", launchProfileName: "worker" + cell.LaunchProfileSuffix)
+    var cellWorker = builder.AddDotnetProject($"cell-{cell.Id}-worker", CellHostPath, options => options.LaunchProfileName = "worker" + cell.LaunchProfileSuffix)
         .WithEnvironment("Cell__Id", cell.Id)
         .WithEnvironment("Cell__Role", "worker")
         // The worker decides notifications on messaging.activity-added.v1 (flag as on the app role).
@@ -193,7 +198,7 @@ for (var i = 0; i < cells.Count; i++)
             .WaitFor(scanner);
     }
 
-    foreach (var host in (IResourceBuilder<ProjectResource>[])[cellApp, cellWorker])
+    foreach (var host in (IResourceBuilder<DotnetProjectResource>[])[cellApp, cellWorker])
     {
         host.WithEnvironment("Organization__InvitationKeys__CurrentVersion", "1")
             .WithEnvironment("Organization__InvitationKeys__Keys__1", secrets.InvitationKey);
