@@ -9,6 +9,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Messaging.Contracts;
 
 namespace Backroom.Modules.Messaging.Infrastructure;
@@ -46,7 +47,9 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new MessageReactions(bool.TryParse(provider.GetRequiredService<IConfiguration>()[MessageReactions.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new MessagePins(bool.TryParse(provider.GetRequiredService<IConfiguration>()[MessagePins.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ReadStateFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ReadStateFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new ThreadsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ThreadsFeature.Flag], out var enabled) && enabled));
         services.TryAddScoped<IChannelStore, ChannelStore>();
+        services.TryAddScoped<IThreadStore, ThreadStore>();
         services.TryAddScoped<IConversationStore, ConversationStore>();
         services.TryAddScoped<IConversationReadAccess, ConversationReadAccess>();
         services.TryAddScoped<IMessageStore, MessageStore>();
@@ -60,6 +63,7 @@ public static class MessagingModule
         services.TryAddScoped<ConversationManagementService>();
         services.TryAddScoped<ReadStateService>();
         services.TryAddScoped<MessageService>();
+        services.TryAddScoped<ThreadService>();
         return services;
     }
 }

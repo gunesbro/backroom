@@ -14,6 +14,7 @@ using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Permissions.Contracts;
 
 namespace Backroom.Modules.Messaging.Presentation;
@@ -48,6 +49,14 @@ public static class MessagingEndpoints
             .PublishLiveEventsAfterCommit()
             .InOrganization()
             .WithMetadata(new RequestSizeLimitAttribute(MaxSendMessageRequestBytes));
+        // Threads (behind Features:Threads): a reply creates the thread on the first reply; followed threads and follow are personal.
+        endpoints.MapPost("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/messages/{rootId:guid}/replies", ReplyAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .WithMetadata(new RequestSizeLimitAttribute(MaxSendMessageRequestBytes));
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/threads", ListThreadsAsync).InOrganization();
+        endpoints.MapPut("/api/v1/orgs/{orgId:guid}/threads/{threadId:guid}/follow", FollowThreadAsync).InOrganization();
+        endpoints.MapDelete("/api/v1/orgs/{orgId:guid}/threads/{threadId:guid}/follow", UnfollowThreadAsync).InOrganization();
         // Edit and delete: a limit per account and organization (30 a minute each), checked before the request is read.
         endpoints.MapPatch("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}", EditMessageAsync)
             .PublishLiveEventsAfterCommit()
@@ -279,6 +288,40 @@ public static class MessagingEndpoints
                 : TypedResults.Ok(ToResponse(sent.Message, sent.Epoch)));
     }
 
+    private static async Task<IResult> ReplyAsync(
+        Guid conversationId, Guid rootId, ReplyRequest request, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await messages.ReplyAsync(
+            account.AccountId, conversationId, rootId, request.ClientMessageId, request.Text, request.Blocks, request.AlsoSendToChannel ?? false, cancellationToken);
+        return IsEpochUnconfirmed(result)
+            ? EpochUnconfirmed(httpContext)
+            : result.ToHttpResult(reply =>
+            {
+                var response = new SentReplyResponse(ToResponse(reply.Sent.Message, reply.Sent.Epoch), reply.ThreadId);
+                return reply.Sent.Created ? TypedResults.Created((string?)null, response) : (IResult)TypedResults.Ok(response);
+            });
+    }
+
+    private static async Task<IResult> ListThreadsAsync(
+        string? after, int? limit, bool? unread, ICurrentAccount account, ThreadService threads, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await threads.ListAsync(account.AccountId, after, limit, unread ?? false, cancellationToken);
+        return IsEpochUnconfirmed(result)
+            ? EpochUnconfirmed(httpContext)
+            : result.ToHttpResult(page => TypedResults.Ok(new FollowedThreadsResponse(
+                [.. page.Items.Select(item => new FollowedThreadResponse(
+                    item.ThreadId, item.ConversationId, item.RootMessageId, item.ReplyCount, item.LastReplyAt,
+                    new ConversationReadStateResponse(item.ReadState.LastReadSeq, item.ReadState.Version, item.ReadState.UnreadCount)))],
+                page.Next,
+                page.Epoch)));
+    }
+
+    private static async Task<IResult> FollowThreadAsync(Guid threadId, ICurrentAccount account, ThreadService threads, CancellationToken cancellationToken) =>
+        (await threads.SetFollowingAsync(account.AccountId, threadId, following: true, cancellationToken)).ToHttpResult();
+
+    private static async Task<IResult> UnfollowThreadAsync(Guid threadId, ICurrentAccount account, ThreadService threads, CancellationToken cancellationToken) =>
+        (await threads.SetFollowingAsync(account.AccountId, threadId, following: false, cancellationToken)).ToHttpResult();
+
     private static bool IsEpochUnconfirmed<T>(Result<T> result) => !result.IsSuccess && result.Error == MessageService.EpochUnconfirmed;
 
     /// <summary>
@@ -373,12 +416,19 @@ public static class MessagingEndpoints
     private static PinResponse? ToPin(PinState? state) =>
         state is null ? null : state.Pin is { } pin ? new PinResponse(pin.By, pin.At) : PinResponse.NotPinned;
 
-    // A tombstone answers with its numbers and times only (docs/adr/0011): no author, no client id, no content.
+    private static ThreadSummaryResponse? ToThread(ThreadSummary? thread) =>
+        thread is null ? null : new(thread.ThreadId, thread.ReplyCount, thread.LastReplyAt);
+
+    private static BroadcastOfResponse? ToBroadcast(BroadcastReference? reference) =>
+        reference is null ? null : new(reference.MessageId, reference.ThreadId);
+
+    // A tombstone answers with its numbers and times only (docs/adr/0011): no author, no client id, no content; a deleted root keeps its
+    // thread summary, so its thread stays reachable (docs/contracts/phase-2.md, flow 2: deleting a root keeps its thread under a tombstone).
     private static MessageResponse ToResponse(MessageEntry message) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned))
-        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, Pinned: ToPin(message.Pinned));
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf))
+        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 
     private static SentMessageResponse ToResponse(MessageEntry message, string epoch) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned))
-        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, epoch, Pinned: ToPin(message.Pinned));
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf))
+        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, epoch, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 }

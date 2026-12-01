@@ -144,15 +144,62 @@ public sealed class TypingTests(PostgresDatabase database, KeycloakRealm keycloa
     }
 
     [Fact]
-    public async Task Typing_WithAThreadId_IsRefusedAsNotFoundUntilThreadsShipAsync()
+    public async Task Typing_InAThreadOfTheConversation_ReachesTheParentsGroupWithTheThreadIdAsync()
     {
         var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
         var channelId = await CreateChannelAsync(NodeA, organizationId, Alice, "general");
+        await JoinAsync(NodeA, organizationId, channelId, Bob);
+        var threadId = await ThreadAsync(organizationId, channelId);
         var alice = await ConnectAsync(NodeA, Alice);
+        var bobOnB = await ConnectAsync(NodeB, Bob);
+        await bobOnB.SubscribeConversationAsync(organizationId, channelId);
 
-        var failure = await Assert.ThrowsAsync<HubException>(() => alice.TypingAsync(organizationId, channelId, Guid.NewGuid()));
+        await alice.TypingAsync(organizationId, channelId);
+        await alice.TypingAsync(organizationId, channelId, threadId);
 
-        failure.Message.Should().EndWith(NotFound);
+        (await bobOnB.NextTypingAsync()).Should().Be(new UserTypingPayload(organizationId, channelId, null, await AccountAsync(Alice)));
+        (await bobOnB.NextTypingAsync()).Should().Be(
+            new UserTypingPayload(organizationId, channelId, threadId, await AccountAsync(Alice)), "a thread is throttled apart from its parent and has no group of its own");
+    }
+
+    [Fact]
+    public async Task Typing_WithAThreadIdThatIsNotAThreadOfTheConversationOrNotPostable_IsRefusedAsNotFoundAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        var channelId = await CreateChannelAsync(NodeA, organizationId, Alice, "general");
+        var otherChannel = await CreateChannelAsync(NodeA, organizationId, Alice, "other");
+        await JoinAsync(NodeA, organizationId, channelId, Bob);
+        await JoinAsync(NodeA, organizationId, otherChannel, Bob);
+        var threadId = await ThreadAsync(organizationId, channelId);
+        var secret = await CreatePrivateConversationAsync(organizationId, Alice);
+        var secretThread = await ThreadAsync(organizationId, secret);
+        var bob = await ConnectAsync(NodeB, Bob);
+
+        var refusals = new[]
+        {
+            await Assert.ThrowsAsync<HubException>(() => bob.TypingAsync(organizationId, otherChannel, threadId)),
+            await Assert.ThrowsAsync<HubException>(() => bob.TypingAsync(organizationId, channelId, Guid.NewGuid())),
+            await Assert.ThrowsAsync<HubException>(() => bob.TypingAsync(organizationId, secret, secretThread)),
+            await Assert.ThrowsAsync<HubException>(() => bob.TypingAsync(organizationId, channelId, channelId)),
+            await Assert.ThrowsAsync<HubException>(() => bob.TypingAsync(organizationId, channelId, Guid.Empty)),
+        };
+
+        refusals.Should().OnlyContain(failure => failure.Message.EndsWith(NotFound, StringComparison.Ordinal));
+    }
+
+    // A thread under a root of the conversation, as the first reply creates it (Messaging, Phase 2 step 12).
+    private async Task<Guid> ThreadAsync(Guid organizationId, Guid conversationId)
+    {
+        var threadId = Guid.CreateVersion7();
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.conversations (id, org_id, kind, parent_conversation_id, root_message_id, created_by, created_at)
+            VALUES ($1, $2, 'thread', $3, $4, $5, now())
+            """,
+            threadId, organizationId, conversationId, Guid.CreateVersion7(), await AccountAsync(Alice));
+        return threadId;
     }
 
     [Fact]

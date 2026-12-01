@@ -152,8 +152,10 @@ internal sealed partial class RealtimeHub(
     /// <summary>
     /// The client says the person is typing in a conversation (docs/contracts/phase-2.md, flow 2 "Typing"): delivered as
     /// <c>UserTyping</c> to the conversation's group except this connection, never stored. The caller must be allowed to post
-    /// (<c>IConversationReadAccess.CanPostAsync</c>); every refusal is <see cref="NotFound"/>. Threads arrive in step 12, so a
-    /// <paramref name="threadId"/> is refused until then. At most one delivered event per account and conversation per
+    /// (<c>IConversationReadAccess.CanPostAsync</c>); every refusal is <see cref="NotFound"/>. With a <paramref name="threadId"/> (Phase 2 step
+    /// 12) the caller types in that thread of the conversation: it must be a thread of <paramref name="conversationId"/> the caller may post in
+    /// (<c>CanPostInThreadAsync</c>, the parent's rule), and the event goes to the conversation's group with the thread id (a thread has no group
+    /// of its own). At most one delivered event per account and conversation (the thread, when given) per
     /// <see cref="RealtimeOptions.TypingInterval"/>; extra calls are dropped silently (the throttle is checked before the access check).
     /// </summary>
     public Task Typing(Guid orgId, Guid conversationId, Guid? threadId) => TypingAsync(orgId, conversationId, threadId);
@@ -168,14 +170,21 @@ internal sealed partial class RealtimeHub(
 
     private async Task TypingAsync(Guid orgId, Guid conversationId, Guid? threadId)
     {
-        if (!options.Value.TypingEnabled || threadId is not null)
+        if (!options.Value.TypingEnabled)
         {
             throw new HubException(NotFound);
         }
 
         ValidateIds(orgId, conversationId);
+        if (threadId == Guid.Empty)
+        {
+            throw new HubException(NotFound);
+        }
+
+        // A thread is a conversation of its own: its typing is throttled apart from the parent's.
+        var throttleKey = threadId ?? conversationId;
         var state = Current();
-        if (typing.IsThrottled(state.AccountId, conversationId))
+        if (typing.IsThrottled(state.AccountId, throttleKey))
         {
             RealtimeTelemetry.DroppedTyping.Add(1);
             return;
@@ -198,7 +207,7 @@ internal sealed partial class RealtimeHub(
             state.Gate.Release();
         }
 
-        if (!await CheckAccessAsync(state.AccountId, orgId, conversationId, post: true, cancellationToken))
+        if (!await CheckAccessAsync(state.AccountId, orgId, conversationId, post: true, cancellationToken, threadId))
         {
             RealtimeTelemetry.RejectedTyping.Add(1, new KeyValuePair<string, object?>("reason", "not_found"));
             await state.Gate.WaitAsync(cancellationToken);
@@ -219,7 +228,7 @@ internal sealed partial class RealtimeHub(
         }
 
         // Another connection of the account may have taken the slot while the check ran.
-        if (!typing.TryAcquire(state.AccountId, conversationId))
+        if (!typing.TryAcquire(state.AccountId, throttleKey))
         {
             RealtimeTelemetry.DroppedTyping.Add(1);
             return;
@@ -229,7 +238,7 @@ internal sealed partial class RealtimeHub(
         try
         {
             await Clients.OthersInGroup(GroupNames.Conversation(options.Value.CellId, orgId, conversationId))
-                .SendAsync(Contracts.LiveEventNames.UserTyping, new Contracts.UserTypingPayload(orgId, conversationId, null, state.AccountId), cancellationToken);
+                .SendAsync(Contracts.LiveEventNames.UserTyping, new Contracts.UserTypingPayload(orgId, conversationId, threadId, state.AccountId), cancellationToken);
             RealtimeTelemetry.Publishes.Add(1, tag);
         }
         catch (OperationCanceledException)
@@ -515,7 +524,7 @@ internal sealed partial class RealtimeHub(
 
     // The organization comes from the argument, and is accepted only after the membership check, like a request's route
     // value; row-level security limits everything the transaction reads to it.
-    private async Task<bool> CheckAccessAsync(Guid accountId, Guid organizationId, Guid? conversationId, bool post, CancellationToken cancellationToken)
+    private async Task<bool> CheckAccessAsync(Guid accountId, Guid organizationId, Guid? conversationId, bool post, CancellationToken cancellationToken, Guid? threadId = null)
     {
         try
         {
@@ -523,9 +532,11 @@ internal sealed partial class RealtimeHub(
             await unitOfWork.BeginAsync(cancellationToken);
             var allowed = await membership.IsActiveMemberAsync(accountId, cancellationToken)
                 && (conversationId is not { } conversation
-                    || await (post
-                        ? conversations.CanPostAsync(organizationId, conversation, accountId, cancellationToken)
-                        : conversations.CanReadAsync(organizationId, conversation, accountId, cancellationToken)));
+                    || await (threadId is { } thread
+                        ? conversations.CanPostInThreadAsync(organizationId, conversation, thread, accountId, cancellationToken)
+                        : post
+                            ? conversations.CanPostAsync(organizationId, conversation, accountId, cancellationToken)
+                            : conversations.CanReadAsync(organizationId, conversation, accountId, cancellationToken)));
             await unitOfWork.CommitAsync(cancellationToken);
             return allowed;
         }

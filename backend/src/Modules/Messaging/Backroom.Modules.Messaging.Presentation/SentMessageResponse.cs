@@ -17,4 +17,7 @@ public sealed record SentMessageResponse(
     string Epoch,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MessageQuoteResponse? ReplyTo = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ReactionResponse>? Reactions = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PinResponse? Pinned = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PinResponse? Pinned = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ThreadSummaryResponse? Thread = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BroadcastOfResponse? BroadcastOf = null);

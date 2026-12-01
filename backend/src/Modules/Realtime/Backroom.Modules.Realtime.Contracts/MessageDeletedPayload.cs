@@ -7,6 +7,8 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// message with its tombstone; the payload carries no content, no author and no client message id.
 /// </summary>
 /// <param name="Epoch">The cell epoch the numbers belong to.</param>
+/// <param name="ThreadId">Set when the message is a reply in a thread (Phase 2 step 12): the thread's conversation id. <c>ConversationId</c> is then the
+/// thread's parent (thread events go to the parent's group) and the numbers are the thread's own. Absent for every other message.</param>
 [MessagePackObject]
 public sealed record MessageDeletedPayload(
     [property: Key("orgId")] Guid OrgId,
@@ -14,4 +16,5 @@ public sealed record MessageDeletedPayload(
     [property: Key("messageId")] Guid MessageId,
     [property: Key("versionSeq")] long VersionSeq,
     [property: Key("changeSeq")] long ChangeSeq,
-    [property: Key("epoch")] string Epoch);
+    [property: Key("epoch")] string Epoch,
+    [property: Key("threadId")] Guid? ThreadId = null);

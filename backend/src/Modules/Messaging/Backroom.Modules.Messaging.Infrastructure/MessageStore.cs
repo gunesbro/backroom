@@ -13,12 +13,18 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // The quote of a reply comes with the page: one LEFT JOIN by primary key on the original (at most one row per message of the page, no
     // second statement, no N+1). q.id is null when the original row is gone, which reads as a deleted original. left() bounds what is read
     // (code points; the quote is then cut to its length in characters).
-    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, m.text, m.created_at, m.deleted_at, m.blocks, m.edited_at, m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(q.text, 400), m.reaction_summary, pn.pinned_by, pn.pinned_at";
+    //
+    // A thread_broadcast row (Phase 2 step 12) stores no content: its text, blocks, edit time, reactions and pin are its reply's (b), read
+    // here by one more LEFT JOIN on the primary key, so the row shows the reply as it is now and still costs no second statement. A root
+    // carries its thread summary (thread_id, reply_count, last_reply_at) in its own row.
+    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, COALESCE(b.text, m.text), m.created_at, m.deleted_at, COALESCE(b.blocks, m.blocks), COALESCE(b.edited_at, m.edited_at), m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(q.text, 400), COALESCE(b.reaction_summary, m.reaction_summary), COALESCE(pb.pinned_by, pn.pinned_by), COALESCE(pb.pinned_at, pn.pinned_at), m.kind, m.thread_id, m.reply_count, m.last_reply_at, m.broadcast_of_message_id, b.conversation_id";
 
-    private const string QuoteJoin = "LEFT JOIN messaging.messages q ON q.id = m.reply_to_message_id";
+    private const string QuoteJoin = "LEFT JOIN messaging.messages q ON q.id = m.reply_to_message_id LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id";
 
-    // The pin (who and when) comes with the page too: a left join on the primary key of pins, at most one row per message, so no second statement.
-    private const string PinJoin = "LEFT JOIN messaging.pins pn ON pn.message_id = m.id";
+    // The pin (who and when) comes with the page too: left joins on the primary key of pins, at most one row per message, so no second
+    // statement. A thread_broadcast row shows its reply's pin (pb); two plain joins rather than one on an expression, which row-level security
+    // would keep out of the index condition.
+    private const string PinJoin = "LEFT JOIN messaging.pins pn ON pn.message_id = m.id LEFT JOIN messaging.pins pb ON pb.message_id = m.broadcast_of_message_id";
 
     // A new message's latest change is its creation: version_seq starts as seq. The blocks come back as the database holds them
     // (jsonb keeps no key order or spacing), so the answer to a send is the same as every later read.
@@ -94,7 +100,30 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM unnest($4::text[], $5::text[]) WITH ORDINALITY AS link(url, host, position)
         """;
 
-    private const string HeadSql = "SELECT conversation_id, author_account_id, deleted_at IS NOT NULL FROM messaging.messages WHERE id = $1";
+    // The message, its conversation's parent (a reply in a thread) and its reference row in the parent ("also send to channel"): primary-key
+    // probes and one probe of messages_broadcast_of_idx.
+    private const string HeadSql = """
+        SELECT m.conversation_id, m.author_account_id, m.deleted_at IS NOT NULL, m.kind, m.thread_id, m.broadcast_of_message_id, c.parent_conversation_id, r.id
+        FROM messaging.messages m
+        JOIN messaging.conversations c ON c.id = m.conversation_id
+        LEFT JOIN messaging.messages r ON r.broadcast_of_message_id = m.id
+        WHERE m.id = $1
+        """;
+
+    // The reference row: no text and no blocks (the check constraint allows that only for this kind); its number is a new message's.
+    private const string AddBroadcastSql = """
+        INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, kind, broadcast_of_message_id)
+        VALUES ($1, $2, $3, $4, $4, $5, $6, $7, 'thread_broadcast', $8)
+        """;
+
+    // Under the parent's row lock (the caller took its next change number): the root's summary and version. A root deleted meanwhile is
+    // updated only when its thread existed before this reply (deleting a root keeps its thread); for a new thread no row comes back.
+    private const string UpdateThreadSummarySql = """
+        UPDATE messaging.messages
+        SET thread_id = $2, reply_count = reply_count + 1, last_reply_at = $3, version_seq = $4
+        WHERE id = $1 AND kind = 'text' AND (deleted_at IS NULL OR $5)
+        RETURNING reply_count
+        """;
 
     private const string QuoteSourceSql = "SELECT conversation_id, author_account_id, deleted_at IS NOT NULL, left(text, 400) FROM messaging.messages WHERE id = $1";
 
@@ -214,15 +243,18 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM messaging.pins pn
         JOIN messaging.messages m ON m.id = pn.message_id
         {QuoteJoin}
+        LEFT JOIN messaging.pins pb ON pb.message_id = m.broadcast_of_message_id
         WHERE pn.conversation_id = $1 AND (pn.pinned_at, pn.message_id) < ($2, $3)
         ORDER BY pn.pinned_at DESC, pn.message_id DESC
         LIMIT $4
         """;
 
+    // A thread_broadcast row previews its reply's text.
     private const string PreviewSql = """
-        SELECT id, conversation_id, text
-        FROM messaging.messages
-        WHERE id = ANY($1) AND deleted_at IS NULL
+        SELECT m.id, m.conversation_id, COALESCE(b.text, m.text)
+        FROM messaging.messages m
+        LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id
+        WHERE m.id = ANY($1) AND m.deleted_at IS NULL AND COALESCE(b.text, m.text) IS NOT NULL
         """;
 
     public async Task<string?> AddAsync(NewMessage message, CancellationToken cancellationToken)
@@ -324,8 +356,39 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new MessageHead(messageId, reader.GetGuid(0), reader.GetGuid(1), reader.GetBoolean(2))
+            ? new MessageHead(
+                messageId, reader.GetGuid(0), reader.GetGuid(1), reader.GetBoolean(2), reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetGuid(4),
+                reader.IsDBNull(5) ? null : reader.GetGuid(5),
+                reader.IsDBNull(6) ? null : reader.GetGuid(6),
+                reader.IsDBNull(7) ? null : reader.GetGuid(7))
             : null;
+    }
+
+    public async Task AddBroadcastAsync(NewBroadcast row, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        await using var command = new NpgsqlCommand(AddBroadcastSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = row.Id });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = row.OrgId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = row.ConversationId });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = row.Seq });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = row.AuthorAccountId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = row.ClientMessageId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = row.CreatedAt });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = row.BroadcastOf });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<int?> UpdateThreadSummaryAsync(Guid rootMessageId, Guid threadId, DateTimeOffset lastReplyAt, long versionSeq, bool threadExisted, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(UpdateThreadSummarySql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = rootMessageId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = threadId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = lastReplyAt });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = versionSeq });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = threadExisted });
+        return await command.ExecuteScalarAsync(cancellationToken) is int count ? count : null;
     }
 
     public async Task<QuoteSource?> FindQuoteSourceAsync(Guid messageId, CancellationToken cancellationToken)
@@ -612,6 +675,9 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
             deletedAt is null && !reader.IsDBNull(9) ? reader.GetFieldValue<DateTimeOffset>(9) : null,
             deletedAt is null ? ReadQuote(reader) : null,
             deletedAt is null ? (reader.IsDBNull(15) ? [] : ParseSummary(reader.GetString(15))) : null,
-            deletedAt is not null || reader.IsDBNull(16) ? PinState.NotPinned : new PinState(new MessagePin(reader.GetGuid(16), reader.GetFieldValue<DateTimeOffset>(17))));
+            deletedAt is not null || reader.IsDBNull(16) ? PinState.NotPinned : new PinState(new MessagePin(reader.GetGuid(16), reader.GetFieldValue<DateTimeOffset>(17))),
+            reader.GetString(18),
+            reader.IsDBNull(19) ? null : new ThreadSummary(reader.GetGuid(19), reader.GetInt32(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<DateTimeOffset>(21)),
+            deletedAt is null && !reader.IsDBNull(22) && !reader.IsDBNull(23) ? new BroadcastReference(reader.GetGuid(22), reader.GetGuid(23)) : null);
     }
 }

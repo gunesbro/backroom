@@ -53,13 +53,15 @@ internal sealed partial class MessageService
             return refused;
         }
 
+        // A reference row ("also send to channel") stands for its reply: the edit is the reply's (Phase 2 step 12).
         var organizationId = OrganizationId;
-        if (await messages.FindHeadAsync(messageId, cancellationToken) is not { } head
+        if (await FindTargetAsync(messageId, cancellationToken) is not { } head
             || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } access)
         {
             return MessageNotFound;
         }
 
+        messageId = head.Id;
         if (head.AuthorAccountId != accountId)
         {
             return NotAuthor;
@@ -119,9 +121,17 @@ internal sealed partial class MessageService
         await outbox.AddAsync(
             new MessageEdited(ids.NewId(), organizationId, now, head.ConversationId, messageId, change.ChangeSeq, added),
             cancellationToken);
+        var liveBlocks = MessageBlocks.ToLive(parsed.Blocks);
+        var editedAt = now.ToString("O", CultureInfo.InvariantCulture);
+        var (liveConversation, liveThread) = LiveTarget(head);
         liveEvents.Add(new MessageEditedPayload(
-            organizationId, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq, MessageBlocks.ToLive(parsed.Blocks), text,
-            now.ToString("O", CultureInfo.InvariantCulture), epoch));
+            organizationId, liveConversation, messageId, change.ChangeSeq, change.ChangeSeq, liveBlocks, text, editedAt, epoch, liveThread));
+
+        // The reply's reference row in the channel shows the new content: it takes a number there too (after the thread's lock).
+        if (await TouchBroadcastAsync(organizationId, head, cancellationToken) is { } row)
+        {
+            liveEvents.Add(new MessageEditedPayload(organizationId, row.ConversationId, row.RowId, row.ChangeSeq, row.ChangeSeq, liveBlocks, text, editedAt, epoch));
+        }
 
         LogEdited(logger, messageId, head.ConversationId, organizationId, accountId);
         return new SentMessage(await WithReactionsAsync(accountId, edited, cancellationToken), Created: false, epoch);
@@ -141,13 +151,15 @@ internal sealed partial class MessageService
             return EditUnavailable;
         }
 
+        // A reference row stands for its reply: deleting either deletes both (Phase 2 step 12: the row lives and dies with the reply).
         var organizationId = OrganizationId;
-        if (await messages.FindHeadAsync(messageId, cancellationToken) is not { } head
+        if (await FindTargetAsync(messageId, cancellationToken) is not { } head
             || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } access)
         {
             return MessageNotFound;
         }
 
+        messageId = head.Id;
         var isAuthor = head.AuthorAccountId == accountId;
         if (!isAuthor
             && !(access.IsPublicChannel && await permissions.HasPermissionAsync(accountId, SystemRoles.MessagesRemoveOthersPublic, cancellationToken)))
@@ -176,7 +188,19 @@ internal sealed partial class MessageService
         await outbox.AddAsync(
             new MessageDeleted(ids.NewId(), organizationId, now, head.ConversationId, messageId, isAuthor ? null : accountId),
             cancellationToken);
-        liveEvents.Add(new MessageDeletedPayload(organizationId, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq, epoch));
+        var (liveConversation, liveThread) = LiveTarget(head);
+        liveEvents.Add(new MessageDeletedPayload(organizationId, liveConversation, messageId, change.ChangeSeq, change.ChangeSeq, epoch, liveThread));
+
+        // The reference row becomes a tombstone too, with a number of the channel (its lock after the thread's). A deleted root keeps its
+        // thread: the delete erases its content only, never its thread summary.
+        if (head.BroadcastRowId is { } rowId && head.ThreadParentId is { } parent)
+        {
+            var rowChange = await conversations.TouchAsync(organizationId, parent, cancellationToken);
+            if (await messages.DeleteAsync(rowId, rowChange.ChangeSeq, now, cancellationToken))
+            {
+                liveEvents.Add(new MessageDeletedPayload(organizationId, parent, rowId, rowChange.ChangeSeq, rowChange.ChangeSeq, epoch));
+            }
+        }
 
         LogDeleted(logger, messageId, head.ConversationId, organizationId, accountId);
         return Result.Success;

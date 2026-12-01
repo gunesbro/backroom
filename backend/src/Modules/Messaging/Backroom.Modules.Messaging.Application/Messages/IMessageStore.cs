@@ -33,8 +33,22 @@ internal interface IMessageStore
     /// <summary>The live (not deleted) messages among <paramref name="messageIds"/> with their conversation and text; unknown ones are left out.</summary>
     Task<IReadOnlyList<MessagePreviewSource>> ListForPreviewAsync(IReadOnlyCollection<Guid> messageIds, CancellationToken cancellationToken);
 
-    /// <summary>The message's conversation, author and whether it is deleted, or <see langword="null"/> if the organization has no message with that id.</summary>
+    /// <summary>
+    /// The message's conversation, author and whether it is deleted, with what threads need (its kind, the thread of a root, the reply a
+    /// reference row shows, the parent of a reply's thread and a reply's reference row), or <see langword="null"/> if the organization has no
+    /// message with that id.
+    /// </summary>
     Task<MessageHead?> FindHeadAsync(Guid messageId, CancellationToken cancellationToken);
+
+    /// <summary>Adds a <c>thread_broadcast</c> row ("also send to channel"). The caller holds the parent's row lock and took its number.</summary>
+    Task AddBroadcastAsync(NewBroadcast row, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Counts a new reply on the root: its <c>thread_id</c>, <c>reply_count</c> + 1, <c>last_reply_at</c> and <c>version_seq</c>. Returns the new
+    /// reply count, or <see langword="null"/> if the root is not a text message, or is deleted while <paramref name="threadExisted"/> is
+    /// <see langword="false"/> (a thread is never created under a tombstone; an existing one stays). The caller holds the parent's row lock.
+    /// </summary>
+    Task<int?> UpdateThreadSummaryAsync(Guid rootMessageId, Guid threadId, DateTimeOffset lastReplyAt, long versionSeq, bool threadExisted, CancellationToken cancellationToken);
 
     /// <summary>The message a reply would quote (conversation, author, deleted, text up to 400 characters), or <see langword="null"/> if the organization has none.</summary>
     Task<QuoteSource?> FindQuoteSourceAsync(Guid messageId, CancellationToken cancellationToken);

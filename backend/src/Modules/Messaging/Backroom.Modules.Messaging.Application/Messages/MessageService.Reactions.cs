@@ -55,12 +55,15 @@ internal sealed partial class MessageService
             return ReactionInvalid;
         }
 
+        // A reference row ("also send to channel") stands for its reply: the reaction is the reply's (Phase 2 step 12).
         var organizationId = OrganizationId;
-        if (await messages.FindHeadAsync(messageId, cancellationToken) is not { Deleted: false } head
+        if (await FindTargetAsync(messageId, cancellationToken) is not { Deleted: false } head
             || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } access)
         {
             return MessageNotFound;
         }
+
+        messageId = head.Id;
 
         // Adding needs the right to post. Removing one's own reaction needs read access only: it must work after leaving a public
         // channel and in an archived conversation.
@@ -81,7 +84,7 @@ internal sealed partial class MessageService
 
         // The row lock first: the limits and the change number then follow commit order. What was checked above is checked again,
         // because a delete, an archive or a removal that committed in between is visible now.
-        if (await conversations.GetAsync(organizationId, head.ConversationId, accountId, forUpdate: true, cancellationToken) is not { IsVisible: true } locked)
+        if (await conversations.LockForChangeAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } locked)
         {
             return MessageNotFound;
         }
@@ -135,9 +138,13 @@ internal sealed partial class MessageService
 
         var change = await conversations.TouchAsync(organizationId, head.ConversationId, cancellationToken);
         var summary = await messages.ReplaceReactionEntryAsync(messageId, change.ChangeSeq, emoji, updated, cancellationToken);
-        liveEvents.Add(new ReactionsChangedPayload(
-            organizationId, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq,
-            [.. summary.Select(reaction => new LiveReaction(reaction.Emoji, reaction.Count, reaction.Sample))], epoch));
+        LiveReaction[] live = [.. summary.Select(reaction => new LiveReaction(reaction.Emoji, reaction.Count, reaction.Sample))];
+        var (liveConversation, liveThread) = LiveTarget(head);
+        liveEvents.Add(new ReactionsChangedPayload(organizationId, liveConversation, messageId, change.ChangeSeq, change.ChangeSeq, live, epoch, liveThread));
+        if (await TouchBroadcastAsync(organizationId, head, cancellationToken) is { } row)
+        {
+            liveEvents.Add(new ReactionsChangedPayload(organizationId, row.ConversationId, row.RowId, row.ChangeSeq, row.ChangeSeq, live, epoch));
+        }
 
         LogReactionsChanged(logger, messageId, head.ConversationId, organizationId, accountId);
         return Result.Success;
@@ -150,6 +157,12 @@ internal sealed partial class MessageService
     private async Task<IReadOnlyList<MessageEntry>> WithReactionsAsync(Guid accountId, IReadOnlyList<MessageEntry> entries, CancellationToken cancellationToken)
     {
         var withReactions = await WithReactionsCoreAsync(accountId, entries, cancellationToken);
+
+        // Thread summaries and reference rows are read with the page; with the threads flag off the fields (and the kind) are absent.
+        if (!threads.Enabled)
+        {
+            withReactions = [.. withReactions.Select(entry => entry with { Kind = null, Thread = null, BroadcastOf = null })];
+        }
 
         // The pin comes with the page statement; with the pins flag off the field is absent (the same rule as reactions).
         return messagePins.Enabled || !withReactions.Any(entry => entry.Pinned is not null)
@@ -164,14 +177,15 @@ internal sealed partial class MessageService
             return entries.Any(entry => entry.Reactions is not null) ? [.. entries.Select(entry => entry with { Reactions = null })] : entries;
         }
 
-        var reacted = entries.Where(entry => entry.Reactions is { Count: > 0 }).Select(entry => entry.Id).ToArray();
+        // A reference row shows its reply's reactions, so reactedByMe is the reply's.
+        var reacted = entries.Where(entry => entry.Reactions is { Count: > 0 }).Select(entry => entry.ContentId).ToArray();
         var mine = reacted.Length == 0
             ? []
             : (await messages.ListReactedByAsync(reacted, accountId, cancellationToken)).ToHashSet();
         return
         [
             .. entries.Select(entry => entry.Reactions is { Count: > 0 } summary
-                ? entry with { Reactions = [.. summary.Select(reaction => reaction with { ReactedByMe = mine.Contains((entry.Id, reaction.Emoji)) })] }
+                ? entry with { Reactions = [.. summary.Select(reaction => reaction with { ReactedByMe = mine.Contains((entry.ContentId, reaction.Emoji)) })] }
                 : entry),
         ];
     }
