@@ -58,6 +58,12 @@ public static class UnitOfWorkEndpointExtensions
             result = nested.Result;
         }
 
+        // An explicitly marked answer commits despite its error status (ICommitsOnErrorStatus).
+        if (result is ICommitsOnErrorStatus)
+        {
+            return false;
+        }
+
         return result is IStatusCodeHttpResult { StatusCode: { } status }
             ? status >= StatusCodes.Status400BadRequest
             : httpContext.Response.StatusCode >= StatusCodes.Status400BadRequest;
