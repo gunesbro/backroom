@@ -49,6 +49,7 @@ function fakeRealtime() {
     MessageEdited: [],
     MessageDeleted: [],
     ReactionsChanged: [],
+    PinChanged: [],
     UserTyping: [],
   };
   const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];
@@ -141,6 +142,9 @@ function fakeApi(count = 3, extra: Partial<MessagingApi> = {}) {
     deleteMessage: vi.fn(),
     addReaction: vi.fn(),
     removeReaction: vi.fn(),
+    pinMessage: vi.fn(() => Promise.resolve()),
+    unpinMessage: vi.fn(() => Promise.resolve()),
+    listPins: vi.fn(() => Promise.resolve({ messages: [], next: null })),
     listMembers: () =>
       Promise.resolve({
         members: [

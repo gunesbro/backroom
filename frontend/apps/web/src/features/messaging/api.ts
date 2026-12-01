@@ -78,7 +78,18 @@ export type Message = {
   replyTo?: MessageQuote | null | undefined;
   /** Reactions in the order of their first one; missing when the server has reactions off, and on a tombstone. */
   reactions?: ReactionSummary[] | undefined;
+  /**
+   * Who pinned the message and when; null when it is not pinned; missing when the server has pins off (and on a
+   * tombstone). Members see it (docs/contracts/phase-2.md, "Pins and saved messages").
+   */
+  pinned?: MessagePin | null | undefined;
 };
+
+/** The pin of a message: the pinner's account id (not a name) and the time (ISO 8601). */
+export type MessagePin = { by: string; at: string };
+
+/** One page of a conversation's pinned messages, newest pin first; `next` is an opaque cursor. */
+export type PinPage = { messages: Message[]; next: string | null };
 
 /** One emoji's reactions on a message (docs/contracts/phase-2.md, "Reactions"). */
 export type ReactionSummary = {
@@ -219,6 +230,17 @@ export interface MessagingApi {
   addReaction: (orgId: string, messageId: string, emoji: string) => Promise<void>;
   /** Takes the person's own reaction back (`DELETE`); a reaction that is not there changes nothing. */
   removeReaction: (orgId: string, messageId: string, emoji: string) => Promise<void>;
+  /** Pins a message (`PUT /messages/{id}/pin`); needs `messages.pin`, and repeating it changes nothing. */
+  pinMessage: (orgId: string, messageId: string) => Promise<void>;
+  /** Takes the pin away (`DELETE /messages/{id}/pin`); a message that is not pinned changes nothing. */
+  unpinMessage: (orgId: string, messageId: string) => Promise<void>;
+  /** One page of the conversation's pinned messages, newest pin first (`GET /conversations/{id}/pins`). */
+  listPins: (
+    orgId: string,
+    conversationId: string,
+    after: string | undefined,
+    signal?: AbortSignal,
+  ) => Promise<PinPage>;
   /** One page of members, to put names to authors. */
   listMembers: (orgId: string, after: string | undefined, signal?: AbortSignal) => Promise<MemberPage>;
 }
@@ -395,6 +417,20 @@ export function createMessagingApi(
       requestJson(`${message(orgId, messageId)}/reactions/${encodeURIComponent(emoji)}`, getAccessToken, {
         method: 'DELETE',
       }),
+    pinMessage: (orgId, messageId) =>
+      requestJson(`${message(orgId, messageId)}/pin`, getAccessToken, { method: 'PUT' }),
+    unpinMessage: (orgId, messageId) =>
+      requestJson(`${message(orgId, messageId)}/pin`, getAccessToken, { method: 'DELETE' }),
+    listPins: async (orgId, conversationId, after, signal) => {
+      const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
+      if (after !== undefined) query.set('after', after);
+      const raw = await requestJson<{ items: WireMessage[]; next: string | null }>(
+        `${conversation(orgId, conversationId)}/pins?${query.toString()}`,
+        getAccessToken,
+        { signal },
+      );
+      return { messages: raw.items.map(readMessage), next: raw.next };
+    },
     listMembers: (orgId, after, signal) =>
       requestJson(
         `${org(orgId)}/members?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`,

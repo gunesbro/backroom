@@ -17,10 +17,12 @@ import {
   applyLiveMessage,
   applyMessageDeleted,
   applyMessageEdited,
+  applyPinChanged,
   applyReactionsChanged,
   catchUpChannel,
   forgetConversation,
   noteChannelCreated,
+  refreshPins,
 } from './live-cache';
 import { browseChannelsKey, conversationKey, conversationsKey } from './queries';
 import { RealtimeContext } from './realtime-context';
@@ -231,6 +233,9 @@ export function useLiveUpdates({
         if (event.orgId === latest.current.orgId)
           applyReactionsChanged(queryClient, event, latest.current.ownAccountId);
       }),
+      client.on('PinChanged', (event) => {
+        if (event.orgId === latest.current.orgId) applyPinChanged(queryClient, event);
+      }),
       client.on('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);
       }),
@@ -260,7 +265,10 @@ export function useLiveUpdates({
         void latest.current.signOut();
       }),
       client.onStatus((next, reconnected) => {
-        if (next === 'connected' && reconnected) catchUp(true);
+        if (next === 'connected' && reconnected) {
+          catchUp(true);
+          refreshPins(queryClient, latest.current.orgId);
+        }
       }),
     ];
 

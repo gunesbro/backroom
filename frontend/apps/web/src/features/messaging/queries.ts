@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@
 import { rememberSeq } from './seq-memory';
 import { useCallback, useEffect, useRef } from 'react';
 import { ApiError } from '@/shared/http';
-import type { ConversationPage, Message, MessageCursor, MessagePage, MessagingApi } from './api';
+import type { ConversationPage, Message, MessageCursor, MessagePage, MessagingApi, PinPage } from './api';
 
 // Explicit cache keys, per organization and conversation. The conversations list has its own segment so that
 // invalidating it never touches the messages of a conversation.
@@ -23,6 +23,9 @@ export const archivedConversationsKey = (orgId: string) =>
 export const myPermissionsKey = (orgId: string) => ['orgs', orgId, 'me', 'permissions'] as const;
 export const messagesKey = (orgId: string, conversationId: string) =>
   ['orgs', orgId, 'conversations', conversationId, 'messages'] as const;
+/** The conversation's pinned messages, newest pin first (under the conversation's scope, so leaving it drops them). */
+export const pinsKey = (orgId: string, conversationId: string) =>
+  ['orgs', orgId, 'conversations', conversationId, 'pins'] as const;
 
 export type ConversationPages = InfiniteData<ConversationPage, string | undefined>;
 
@@ -67,6 +70,7 @@ export function useConversation(api: MessagingApi, orgId: string, conversationId
 export const MAX_MESSAGE_PAGES = 10;
 
 export type MessagePages = InfiniteData<MessagePage, MessageCursor>;
+export type PinPages = InfiniteData<PinPage, string | undefined>;
 
 /** The cursors that continue from a page carry its epoch, if it has one. */
 const withEpoch = <T extends { before: number } | { after: number }>(cursor: T, page: MessagePage) =>
@@ -300,4 +304,16 @@ export function oldestFirst(data: { pages: readonly MessagePage[] } | undefined)
   }
 
   return result;
+}
+
+/** One conversation's pinned messages, page by page (at most 100 in all), newest pin first. */
+export function usePins(api: MessagingApi, orgId: string, conversationId: string) {
+  return useInfiniteQuery({
+    queryKey: pinsKey(orgId, conversationId),
+    queryFn: ({ pageParam, signal }) => api.listPins(orgId, conversationId, pageParam, signal),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next ?? undefined,
+    // The panel is opened now and then; a list read a moment ago is good enough, and live events keep it current.
+    staleTime: 30_000,
+  });
 }

@@ -100,6 +100,7 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     MessageEdited: new Set(),
     MessageDeleted: new Set(),
     ReactionsChanged: new Set(),
+    PinChanged: new Set(),
     UserTyping: new Set(),
   };
   const statusListeners = new Set<(status: ConnectionStatus, reconnected: boolean) => void>();
@@ -168,7 +169,12 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
       const { orgId, channelId } = payload as RealtimeEvents['MessagePosted'];
       return wanted.has(conversationKey(orgId, channelId));
     }
-    if (name === 'MessageEdited' || name === 'MessageDeleted' || name === 'ReactionsChanged') {
+    if (
+      name === 'MessageEdited' ||
+      name === 'MessageDeleted' ||
+      name === 'ReactionsChanged' ||
+      name === 'PinChanged'
+    ) {
       const { orgId, conversationId } = payload as RealtimeEvents['MessageEdited'];
       return wanted.has(conversationKey(orgId, conversationId));
     }

@@ -24,6 +24,7 @@ import { messages } from './messages';
 import type { PendingMessage } from './pending-messages';
 import { isRefusedContent, refusalKey } from './send-errors';
 import { QuoteLine } from './message-quote';
+import { PinMark, type MessagePinning } from './message-pins';
 import { ReactionChips, ReactionPicker, type MessageReacting } from './message-reactions';
 import { MessageBody } from './rich-text/message-blocks';
 import { editableBlocks, type Block } from './rich-text/blocks';
@@ -57,6 +58,8 @@ export type MessageListHandle = {
   focusRow: (key: string) => void;
   /** The rows are about to become the newest messages again: the list then follows them from the end. */
   followLatest: () => void;
+  /** Goes to a message as the quote's button does (loading a window around it if it is not in the rows). */
+  jumpTo: (messageId: string) => void;
 };
 
 export type Row =
@@ -109,9 +112,11 @@ export function MessageList({
   editingId,
   onReply,
   reacting,
+  pinning,
   detached = false,
   onJumpToLatest,
   onJumpUnloaded,
+  quotesJumpUnloaded = true,
   ref,
 }: {
   channelName: string;
@@ -141,6 +146,8 @@ export function MessageList({
   onReply?: ((message: Message) => void) | undefined;
   /** Reactions (Phase 2 step 10); absent without them: the bar's button stays passive, chips are read only. */
   reacting?: MessageReacting | undefined;
+  /** Pinning (Phase 2 step 10); absent without it or without the right: no pin button in the action bar. */
+  pinning?: MessagePinning | undefined;
   /**
    * The rows are a window in the history, not the newest messages (after a jump, or after reading far back): the list
    * does not follow new messages, and offers to go back to the newest ones (`onJumpToLatest`).
@@ -152,6 +159,8 @@ export function MessageList({
    * scrolls to it, marks it and moves the focus as for a loaded one once it is in the rows. Absent: such a quote is text.
    */
   onJumpUnloaded?: ((messageId: string) => Promise<boolean>) | undefined;
+  /** A quote whose original is not loaded can be used (with replying); else only `jumpTo` brings such a message in. */
+  quotesJumpUnloaded?: boolean | undefined;
   ref?: Ref<MessageListHandle>;
 }) {
   const t = useTranslate(messages);
@@ -352,12 +361,16 @@ export function MessageList({
       followLatest: () => {
         followNext.current = true;
       },
+      jumpTo: (messageId) => {
+        jumpRef.current(messageId, true);
+      },
     }),
     [virtualizer],
   );
+  const jumpRef = useRef<(messageId: string, keyboard: boolean) => void>(() => undefined);
   // The messages that are in the list: a quote can go to its original when it is one of them, or when the owner can
   // bring it in.
-  const canJumpUnloaded = onJumpUnloaded !== undefined;
+  const canJumpUnloaded = onJumpUnloaded !== undefined && quotesJumpUnloaded;
   const loadedIds = useMemo(
     () => new Set(rows.flatMap((row) => (row.message ? [row.message.id] : []))),
     [rows],
@@ -410,6 +423,9 @@ export function MessageList({
     },
     [virtualizer],
   );
+  useLayoutEffect(() => {
+    jumpRef.current = jump;
+  }, [jump]);
   // The window around an original asked for has arrived: go to it as to a loaded one, with the focus.
   useLayoutEffect(() => {
     const request = pendingJump.current;
@@ -599,6 +615,7 @@ export function MessageList({
                   isEditing={editingId !== undefined && row.message?.id === editingId}
                   onReply={onReply}
                   reacting={reacting}
+                  pinning={pinning}
                   onJump={jump}
                   quoteReachable={
                     row.message?.replyTo !== undefined &&
@@ -709,6 +726,7 @@ function MessageActions({
   editing,
   onReply,
   onReact,
+  onPin,
 }: {
   message: Message | undefined;
   editing: MessageEditing | undefined;
@@ -716,6 +734,8 @@ function MessageActions({
   onReply: (() => void) | undefined;
   /** Reacts to this message with the emoji picked: the add reaction button works. */
   onReact: ((emoji: string) => void) | undefined;
+  /** Pins this message, or takes its pin away (`pinned`: it is pinned now): the pin button is drawn. */
+  onPin: { pinned: boolean; toggle: () => void } | undefined;
 }) {
   const t = useTranslate(messages);
   const [picking, setPicking] = useState(false);
@@ -791,6 +811,22 @@ function MessageActions({
               <Icon name={action.icon} size={16} />
             </SoonButton>
           ),
+        ).flatMap((button, at) =>
+          // The pin button comes right after "save".
+          MESSAGE_ACTIONS[at]?.key === 'save' && onPin
+            ? [
+                button,
+                <button
+                  key="pin"
+                  type="button"
+                  aria-label={t(onPin.pinned ? 'unpinMessage' : 'pinMessage')}
+                  title={t(onPin.pinned ? 'unpinMessage' : 'pinMessage')}
+                  onClick={onPin.toggle}
+                >
+                  <Icon name="pin" size={16} />
+                </button>,
+              ]
+            : [button],
         )}
       </div>
       {picking && onReact && (
@@ -823,6 +859,7 @@ const MessageRow = memo(function MessageRow({
   isEditing,
   onReply,
   reacting,
+  pinning,
   onJump,
   quoteReachable,
   flash,
@@ -846,6 +883,7 @@ const MessageRow = memo(function MessageRow({
   isEditing: boolean;
   onReply: ((message: Message) => void) | undefined;
   reacting: MessageReacting | undefined;
+  pinning: MessagePinning | undefined;
   onJump: (messageId: string, keyboard: boolean) => void;
   /** The original of this row's quote is in the list, or can be brought into it. */
   quoteReachable: boolean;
@@ -883,6 +921,9 @@ const MessageRow = memo(function MessageRow({
   const replyTarget = onReply && message && !deleted ? message : undefined;
   // Confirmed, not deleted and carrying reactions (the server has them on): any message can be reacted to.
   const reactTarget = message && !deleted && !row.overlay && message.reactions ? message : undefined;
+  // Confirmed, not deleted and carrying `pinned` (the server has pins on), for a person who may pin.
+  const pinTarget =
+    pinning && message && !deleted && !row.overlay && message.pinned !== undefined ? message : undefined;
   // Own, confirmed and not deleted: the only messages that can be edited or deleted here.
   const manageable =
     editing !== undefined &&
@@ -1017,6 +1058,16 @@ const MessageRow = memo(function MessageRow({
                 }
               : undefined
           }
+          onPin={
+            pinTarget && pinning
+              ? {
+                  pinned: pinTarget.pinned !== null && pinTarget.pinned !== undefined,
+                  toggle: () => {
+                    pinning.toggle(pinTarget);
+                  },
+                }
+              : undefined
+          }
           onReply={
             replyTarget && onReply
               ? () => {
@@ -1044,6 +1095,7 @@ const MessageRow = memo(function MessageRow({
           </time>
           {message?.editedAt && <span className="ph-muted"> · {t('edited')}</span>}
         </p>
+        {message?.pinned && <PinMark message={message} nameOf={nameOf} locale={locale} />}
         {/* Plain text, never markup: React escapes it; line breaks are kept by the style. */}
         {editing && editingMessage ? (
           <Suspense fallback={<p className="bm-text bm-text--sending">{text}</p>}>

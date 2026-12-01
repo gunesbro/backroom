@@ -14,6 +14,7 @@ interface ImportMetaEnv {
   readonly VITE_MESSAGE_EDIT_ENABLED?: string;
   readonly VITE_MESSAGE_REPLY_ENABLED?: string;
   readonly VITE_MESSAGE_REACTIONS_ENABLED?: string;
+  readonly VITE_MESSAGE_PINS_ENABLED?: string;
   readonly VITE_TYPING_ENABLED?: string;
   /** Set by vite.config.ts in tests when `CI` is set. */
   readonly BACKROOM_TEST_CI?: string;

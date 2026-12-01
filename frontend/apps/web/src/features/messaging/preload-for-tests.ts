@@ -9,5 +9,6 @@ export async function preloadWorkspaceModules(): Promise<void> {
     import('./rich-text/rich-field'),
     import('./message-editor'),
     import('./channel-info-dialog'),
+    import('./pins-panel'),
   ]);
 }

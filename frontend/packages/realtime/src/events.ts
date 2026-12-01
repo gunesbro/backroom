@@ -89,6 +89,23 @@ export type ReactionsChanged = {
   epoch: string;
 };
 
+/** Who pinned a message and when (ISO 8601). */
+export type LivePin = { by: string; at: string };
+
+/**
+ * To the conversation's group: a message was pinned or unpinned (docs/contracts/phase-2.md, "Pins"). `pinned` is who
+ * pinned it and when, or null after an unpin; `versionSeq` is the message's new change number.
+ */
+export type PinChanged = {
+  orgId: string;
+  conversationId: string;
+  messageId: string;
+  versionSeq: number;
+  changeSeq: number;
+  pinned: LivePin | null;
+  epoch: string;
+};
+
 /** Automatic presence (docs/contracts/phase-2.md, flow 9); never platform or device. */
 export type PresenceState = 'online' | 'idle' | 'offline';
 
@@ -126,6 +143,7 @@ export type RealtimeEvents = {
   MessageEdited: MessageEdited;
   MessageDeleted: MessageDeleted;
   ReactionsChanged: ReactionsChanged;
+  PinChanged: PinChanged;
   UserTyping: UserTyping;
 };
 
@@ -141,6 +159,7 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'MessageEdited',
   'MessageDeleted',
   'ReactionsChanged',
+  'PinChanged',
   'UserTyping',
 ];
 
