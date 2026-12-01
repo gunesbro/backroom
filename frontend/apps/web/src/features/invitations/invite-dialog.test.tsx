@@ -301,7 +301,7 @@ describe('InviteDialog', () => {
   });
 
   it('List_PendingInvitations_ShowsThemWithExpiryInTheLocaleAndPages', async () => {
-    const first = invitation('i1', 'ali@acme.com', 'member', '2027-03-15T10:00:00Z');
+    const first = invitation('i1', 'ali@acme.com', 'member', '2099-12-01T10:00:00Z');
     serve({
       pages: [
         { invitations: [first], next: 'i1' },
