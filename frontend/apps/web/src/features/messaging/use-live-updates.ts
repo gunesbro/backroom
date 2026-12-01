@@ -24,7 +24,9 @@ import {
   noteChannelCreated,
   refreshPins,
 } from './live-cache';
-import { browseChannelsKey, conversationKey, conversationsKey } from './queries';
+import { config } from '@/config';
+import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } from './queries';
+import { advanceOwnPosition, applyPosition, noteIncoming } from './read-state';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 
@@ -217,6 +219,14 @@ export function useLiveUpdates({
         if (eventOrg !== current.orgId) return;
         // Every cached channel is kept current (nothing happens for one that is not cached).
         applyLiveMessage(queryClient, eventOrg, channelId, message);
+        if (config.readStateEnabled) {
+          // Somebody else's message is one more unread one; the person's own moves their position (no version change).
+          if (message.authorAccountId === current.ownAccountId) {
+            advanceOwnPosition(queryClient, eventOrg, channelId, message.seq, current.ownAccountId);
+          } else {
+            noteIncoming(queryClient, eventOrg, channelId, message);
+          }
+        }
         if (channelId !== current.selectedId && message.authorAccountId !== current.ownAccountId) {
           setActivity((previous) => (previous.has(channelId) ? previous : new Set(previous).add(channelId)));
         }
@@ -235,6 +245,20 @@ export function useLiveUpdates({
       }),
       client.on('PinChanged', (event) => {
         if (event.orgId === latest.current.orgId) applyPinChanged(queryClient, event);
+      }),
+      client.on('ReadStateChanged', (event) => {
+        const current = latest.current;
+        if (!config.readStateEnabled || event.orgId !== current.orgId) return;
+        applyPosition(queryClient, event.orgId, event.conversationId, event, current.ownAccountId);
+      }),
+      client.on('SeenChanged', (event) => {
+        if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
+        // A hint: the author's own message on screen is asked again who has seen it.
+        void queryClient.invalidateQueries({ queryKey: seenScopeKey(event.orgId, event.conversationId) });
+      }),
+      client.on('ReadStatesReset', (event) => {
+        if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
+        void queryClient.invalidateQueries({ queryKey: conversationsKey(event.orgId) });
       }),
       client.on('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);

@@ -4,6 +4,12 @@ import type { Block } from './rich-text/blocks';
 
 /** The kinds of conversation (docs/contracts/phase-2.md, flow 1); the sidebar lists channels only so far. */
 export type ConversationKind = 'public_channel' | 'private_channel' | 'dm' | 'group_dm' | 'thread';
+/**
+ * The person's read position in a conversation (docs/contracts/phase-2.md, flow 3). `unreadCount` counts messages after
+ * the position that are not deleted and not the person's own, up to 100. Missing on a conversation when the server has
+ * read state off: nothing about unread is then shown.
+ */
+export type ReadState = { lastReadSeq: number; version: number; unreadCount: number };
 /** `kind` is missing only in data made before private channels: such a channel is public. */
 export type Channel = {
   id: string;
@@ -11,6 +17,7 @@ export type Channel = {
   createdAt: string;
   kind?: ConversationKind;
   description?: string | null;
+  readState?: ReadState | undefined;
 };
 /** One conversation as its reader sees it. `role` is the reader's own (null without a membership). */
 export type ConversationDetail = {
@@ -40,7 +47,17 @@ export const MAX_ADDED_MEMBERS = 50;
 /** One page of public channels to browse (not only the ones the person is in). */
 export type ChannelPage = { channels: Channel[]; next: string | null };
 /** One page of the person's own conversations (their open memberships). */
-export type ConversationPage = { conversations: Channel[]; next: string | null };
+export type ConversationPage = {
+  conversations: Channel[];
+  next: string | null;
+  /** The cell epoch of the page's read positions (sent with every read state change), when the server has read state on. */
+  epoch?: string | undefined;
+};
+
+/** What a read state change answers: the position now, its version and the cell epoch. */
+export type ReadStateAnswer = { lastReadSeq: number; version: number; epoch: string };
+/** Who has seen a message: a count in channels, the people (at most 8, by account id) in DMs and group DMs. */
+export type SeenInfo = { count?: number; accounts?: string[] };
 /**
  * What a reply shows of the message it quotes (docs/contracts/phase-2.md, flow 2): a live original has its author and
  * its text (at most 200 characters); a deleted one only `deleted: true`, with no author and no text.
@@ -164,6 +181,20 @@ export interface MessagingApi {
     /** `archived`: only the person's archived conversations instead, which the plain list leaves out. */
     options?: { archived?: boolean },
   ) => Promise<ConversationPage>;
+  /**
+   * Sets the person's read position (`PUT .../conversations/{id}/read-state`). `auto` only moves forward and only with
+   * the current `version` (`409 messaging.read_state_stale` carries the current state in the error's extensions);
+   * `explicit` sets the value (also backwards) and bumps the version.
+   */
+  putReadState: (
+    orgId: string,
+    conversationId: string,
+    change: { mode: 'auto' | 'explicit'; epoch: string; lastReadSeq: number; version?: number },
+  ) => Promise<ReadStateAnswer>;
+  /** Marks every conversation read, explicitly (`POST .../read-states/mark-all-read`); rate limited. */
+  markAllRead: (orgId: string) => Promise<void>;
+  /** Who has seen one of the person's own messages (`GET .../messages/{id}/seen`); only the author may ask. */
+  getSeen: (orgId: string, messageId: string, signal?: AbortSignal) => Promise<SeenInfo>;
   /** Public channels of the organization, joined or not: the browse list. */
   browseChannels: (orgId: string, after: string | undefined, signal?: AbortSignal) => Promise<ChannelPage>;
   createChannel: (orgId: string, channel: NewChannel) => Promise<Channel>;
@@ -300,13 +331,26 @@ export function createMessagingApi(
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');
       if (after) query.set('after', after);
-      const page = await requestJson<{ items: Channel[]; next: string | null }>(
+      const page = await requestJson<{ items: Channel[]; next: string | null; epoch?: string }>(
         `${org(orgId)}/conversations?${query.toString()}`,
         getAccessToken,
         { signal },
       );
-      return { conversations: page.items, next: page.next };
+      return {
+        conversations: page.items,
+        next: page.next,
+        ...(page.epoch === undefined ? {} : { epoch: page.epoch }),
+      };
     },
+    putReadState: (orgId, conversationId, change) =>
+      requestJson(`${conversation(orgId, conversationId)}/read-state`, getAccessToken, {
+        method: 'PUT',
+        body: change,
+      }),
+    markAllRead: (orgId) =>
+      requestJson(`${org(orgId)}/read-states/mark-all-read`, getAccessToken, { method: 'POST' }),
+    getSeen: (orgId, messageId, signal) =>
+      requestJson(`${message(orgId, messageId)}/seen`, getAccessToken, { signal }),
     browseChannels: (orgId, after, signal) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (after) query.set('after', after);

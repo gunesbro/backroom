@@ -11,12 +11,20 @@ import {
 } from 'react';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { RealtimeClient } from '@backroom/realtime';
+import { formatMessageTime } from '@backroom/i18n';
 import { Alert, Button, Icon, SoonButton, Spinner, Status } from '@backroom/ui';
 import { CellSignInPendingError, CellSignInPrompt, CellUnavailableError, useAuth } from '@/features/auth';
 import { config } from '@/config';
 import { ApiError } from '@/shared/http';
 import { useLocale, useTranslate } from '@/shared/locale';
-import { useMessagingApiFactory, type Cell, type Channel, type Message, type MessagingApi } from './api';
+import {
+  useMessagingApiFactory,
+  type Cell,
+  type Channel,
+  type Message,
+  type MessagingApi,
+  type ReadState,
+} from './api';
 import { ChannelMark } from './channel-mark';
 import { ChannelSidebar, type ChannelsState } from './channel-sidebar';
 import { Composer, type ComposerHandle } from './composer';
@@ -59,7 +67,15 @@ import {
   useConversation,
   useMyPermissions,
   useOrganizationMembers,
+  useSeen,
 } from './queries';
+import { cancelListRefresh } from './read-state';
+import { turkishSince } from './text';
+import { UnreadBanner } from './unread-banner';
+import { useFirstUnread } from './use-first-unread';
+import { useReadActions } from './use-read-actions';
+import { useReadReporting } from './use-read-reporting';
+import { useReadShortcuts } from './use-read-shortcuts';
 import { TypingIndicator } from './typing-indicator';
 import { useLiveUpdates } from './use-live-updates';
 import { useNotifyTyping } from './use-typing';
@@ -123,6 +139,18 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   if (!chosen && first) setChosen(first);
   const selected = chosen ?? first;
   const selectedId = selected?.id;
+  // The open channel's read state comes from the list (it changes with every read), not from the chosen object.
+  const selectedReadState = useMemo(
+    () => channels.channels.find((channel) => channel.id === selectedId)?.readState,
+    [channels.channels, selectedId],
+  );
+  // A read refresh scheduled for this organization must not outlive its workspace.
+  useEffect(
+    () => () => {
+      cancelListRefresh(organization.id);
+    },
+    [organization.id],
+  );
   const pending = usePendingMessages(api, orgId);
   // The message each conversation's next one replies to; it stays while the person looks at another conversation.
   const [replyTargets, setReplyTargets] = useState<Readonly<Record<string, ReplyTarget>>>({});
@@ -267,6 +295,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               api={api}
               orgId={orgId}
               channel={selected}
+              readState={selectedReadState}
               joined={channelIds.includes(selected.id)}
               pending={pending}
               client={live.client}
@@ -358,6 +387,7 @@ function ChannelView({
   api,
   orgId,
   channel,
+  readState,
   joined,
   pending,
   client,
@@ -373,6 +403,8 @@ function ChannelView({
   api: MessagingApi;
   orgId: string;
   channel: Channel;
+  /** The person's read state of the channel as the list has it now; missing when the server has read state off. */
+  readState: ReadState | undefined;
   /** The channel is in the person's own list (the sidebar). */
   joined: boolean;
   pending: ReturnType<typeof usePendingMessages>;
@@ -765,6 +797,86 @@ function ChannelView({
         : undefined,
     [toggleReaction],
   );
+  // Read state (Phase 2 step 11): off without its flag or when the server sends none. The "Yeni" line and the banner
+  // come from the position as it was when the channel was opened; they stay while it is open and are drawn again only
+  // when an explicit change (a mark, on this device or another) bumps the version. Automatic reads never do.
+  const readOn = config.readStateEnabled && readState !== undefined;
+  const [baseline, setBaseline] = useState<ReadState | undefined>();
+  if (config.readStateEnabled && readState && (!baseline || baseline.version !== readState.version)) {
+    setBaseline(readState);
+  }
+  const { markRead, markUnread, markAllRead } = useReadActions({
+    api,
+    orgId,
+    conversationId: channel.id,
+    ownAccountId,
+  });
+  useReadShortcuts({
+    enabled: readOn,
+    markRead,
+    markAllRead: () => {
+      void markAllRead();
+    },
+  });
+  const reportViewed = useReadReporting({
+    api,
+    orgId,
+    conversationId: channel.id,
+    enabled: readOn,
+    ownAccountId,
+  });
+  const { first: firstUnread, loaded: firstUnreadLoaded } = useFirstUnread({
+    api,
+    orgId,
+    conversationId: channel.id,
+    baseline: readOn ? baseline : undefined,
+    confirmed,
+    loadedFromStart: !query.hasNextPage,
+    ownAccountId,
+  });
+  const unreadSince = useMemo(() => {
+    if (!firstUnread) return undefined;
+    const time = formatMessageTime(new Date(firstUnread.createdAt), locale, new Date());
+    return locale === 'tr' ? turkishSince(time) : t('unreadSince', { time });
+  }, [firstUnread, locale, t]);
+  const markReadFromBanner = useCallback(() => {
+    markRead();
+    // The banner goes away with the button that had the focus: the log takes it.
+    listRef.current?.focusRow('');
+  }, [markRead]);
+  const goToFirstUnread = useCallback(() => {
+    if (firstUnread) listRef.current?.jumpTo(firstUnread.id);
+  }, [firstUnread]);
+  // Who has seen the person's own newest message (DMs: the people; channels: how many); only the author may ask.
+  const seenTarget =
+    readOn && !detached
+      ? confirmed.findLast((message) => message.authorAccountId === ownAccountId)
+      : undefined;
+  const conversationKind = info?.kind ?? channel.kind;
+  const seen = useSeen(
+    api,
+    orgId,
+    channel.id,
+    seenTarget && !seenTarget.deletedAt ? seenTarget.id : undefined,
+    conversationKind !== 'dm' && conversationKind !== 'group_dm',
+  );
+  const seenLine = useMemo(() => {
+    const data = seen.data;
+    if (!seenTarget || !data) return undefined;
+    if (data.count !== undefined) {
+      return data.count > 0
+        ? { messageId: seenTarget.id, text: t('seenCount', { count: data.count }) }
+        : undefined;
+    }
+
+    const accounts = data.accounts ?? [];
+    if (accounts.length === 0) return undefined;
+    const text =
+      conversationKind === 'dm'
+        ? t('seen')
+        : t('seenBy', { names: accounts.map((id) => nameOf(id)).join(', ') });
+    return { messageId: seenTarget.id, text };
+  }, [seen.data, seenTarget, conversationKind, t, nameOf]);
   // Pins (Phase 2 step 10): off without their flag, and the button is offered only to people with `messages.pin` (the
   // server checks it again: a refusal puts the pin back and says so). The pin is shown at once and taken back if
   // refused. One request at a time per message: a press meanwhile does nothing.
@@ -972,6 +1084,14 @@ function ChannelView({
       )}
       {query.data && (
         <>
+          {readOn && baseline && baseline.unreadCount > 0 && (
+            <UnreadBanner
+              count={baseline.unreadCount}
+              since={unreadSince}
+              onMarkRead={markReadFromBanner}
+              onGoToFirst={firstUnread ? goToFirstUnread : undefined}
+            />
+          )}
           {rows.length === 0 && <p className="ph-muted bm-empty">{t('emptyChannel')}</p>}
           <MessageList
             channelName={name}
@@ -995,10 +1115,14 @@ function ChannelView({
             onReply={replyEnabled ? startReply : undefined}
             reacting={reacting}
             pinning={pinning}
+            onViewed={readOn ? reportViewed : undefined}
+            newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
+            onMarkUnread={readOn ? markUnread : undefined}
+            seenLine={seenLine}
             detached={detached}
             onJumpToLatest={jumpToLatest}
             onJumpUnloaded={
-              config.messageReplyEnabled || config.messagePinsEnabled ? jumpUnloaded : undefined
+              config.messageReplyEnabled || config.messagePinsEnabled || readOn ? jumpUnloaded : undefined
             }
             quotesJumpUnloaded={config.messageReplyEnabled}
             ref={listRef}

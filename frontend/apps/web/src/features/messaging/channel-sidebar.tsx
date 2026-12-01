@@ -1,11 +1,13 @@
-import { useId, useState, type MouseEvent } from 'react';
+import { memo, useId, useState, type MouseEvent } from 'react';
 import type { ConnectionStatus } from '@backroom/realtime';
 import { Alert, Button, Icon, LinkButton, SoonButton, Spinner, Status, type IconName } from '@backroom/ui';
 import { useTranslate } from '@/shared/locale';
 import type { Channel } from './api';
 import { ChannelMark } from './channel-mark';
 import { ConnectionNotice } from './connection-notice';
+import { config } from '@/config';
 import { messages } from './messages';
+import { MAX_UNREAD } from './read-state';
 
 export type ChannelsState = {
   channels: readonly Channel[];
@@ -60,7 +62,11 @@ export function ChannelSidebar({
   const [collapsed, setCollapsed] = useState(false);
   // A collapsed section still shows the open channel and those with new messages (docs/design: Sections).
   const shown = collapsed
-    ? state.channels.filter((channel) => channel.id === selectedId || activity.has(channel.id))
+    ? state.channels.filter(
+        (channel) =>
+          channel.id === selectedId ||
+          (readStateOf(channel) ? (readStateOf(channel)?.unreadCount ?? 0) > 0 : activity.has(channel.id)),
+      )
     : state.channels;
 
   return (
@@ -122,39 +128,15 @@ export function ChannelSidebar({
             <p className="ph-muted bm-section__empty">{t('noChannels')}</p>
           )}
           <ul id={channelsList} className="bm-list">
-            {shown.map((channel) => {
-              const current = channel.id === selectedId;
-              const unread = activity.has(channel.id) && !current;
-              return (
-                <li key={channel.id}>
-                  <button
-                    type="button"
-                    className={unread ? 'bm-item bm-item--unread' : 'bm-item'}
-                    aria-current={current ? 'true' : undefined}
-                    onClick={() => {
-                      onSelect(channel);
-                    }}
-                  >
-                    <span className="bm-item__icon bm-item__hash">
-                      <ChannelMark isPrivate={channel.kind === 'private_channel'} size={15} />
-                    </span>
-                    <span className="bm-item__text">
-                      {channel.kind === 'private_channel' && (
-                        <>
-                          <span className="bm-sr-only">{t('privateChannel')}</span>{' '}
-                        </>
-                      )}
-                      {channel.name}
-                    </span>
-                    {unread && (
-                      <span className="bm-dot">
-                        <span className="bm-sr-only">{t('newActivity')}</span>
-                      </span>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
+            {shown.map((channel) => (
+              <ChannelRow
+                key={channel.id}
+                channel={channel}
+                current={channel.id === selectedId}
+                newActivity={activity.has(channel.id)}
+                onSelect={onSelect}
+              />
+            ))}
           </ul>
           {!collapsed && state.hasMore && (
             <LinkButton disabled={state.loadingMore} onClick={state.loadMore}>
@@ -243,4 +225,72 @@ function SoonItem({
       </span>
     </button>
   );
+}
+
+/**
+ * One channel of the list. Memoized: a change of one channel's unread count (or one new message elsewhere) draws this
+ * row only. With read state, unread channels are bold and carry a count (docs/design: Unread; the count stops at "99+");
+ * without it (the server has it off) a dot says there is activity.
+ */
+const ChannelRow = memo(function ChannelRow({
+  channel,
+  current,
+  newActivity,
+  onSelect,
+}: {
+  channel: Channel;
+  current: boolean;
+  newActivity: boolean;
+  onSelect: (channel: Channel) => void;
+}) {
+  const t = useTranslate(messages);
+  const readState = readStateOf(channel);
+  const count = readState && !current ? readState.unreadCount : 0;
+  const unread = readState ? count > 0 : newActivity && !current;
+  return (
+    <li>
+      <button
+        type="button"
+        className={unread ? 'bm-item bm-item--unread' : 'bm-item'}
+        aria-current={current ? 'true' : undefined}
+        onClick={() => {
+          onSelect(channel);
+        }}
+      >
+        <span className="bm-item__icon bm-item__hash">
+          <ChannelMark isPrivate={channel.kind === 'private_channel'} size={15} />
+        </span>
+        <span className="bm-item__text">
+          {channel.kind === 'private_channel' && (
+            <>
+              <span className="bm-sr-only">{t('privateChannel')}</span>{' '}
+            </>
+          )}
+          {channel.name}
+        </span>
+        {count > 0 && (
+          <span className="bm-badge">
+            <span aria-hidden="true">{count >= MAX_UNREAD ? '99+' : count}</span>
+            <span className="bm-sr-only">
+              {count >= MAX_UNREAD
+                ? t('unreadMessagesMore')
+                : count === 1
+                  ? t('unreadMessagesOne')
+                  : t('unreadMessagesMany', { count })}
+            </span>
+          </span>
+        )}
+        {!readState && unread && (
+          <span className="bm-dot">
+            <span className="bm-sr-only">{t('newActivity')}</span>
+          </span>
+        )}
+      </button>
+    </li>
+  );
+});
+
+/** The channel's read state, unless the feature is off here (then the server's is ignored). */
+function readStateOf(channel: Channel) {
+  return config.readStateEnabled ? channel.readState : undefined;
 }

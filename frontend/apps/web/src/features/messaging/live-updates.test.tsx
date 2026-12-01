@@ -50,6 +50,9 @@ function fakeRealtime() {
     MessageDeleted: [],
     ReactionsChanged: [],
     PinChanged: [],
+    ReadStateChanged: [],
+    SeenChanged: [],
+    ReadStatesReset: [],
     UserTyping: [],
   };
   const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];
@@ -121,6 +124,9 @@ function fakeApi(count = 3, extra: Partial<MessagingApi> = {}) {
     listConversationMembers: () => Promise.resolve({ members: [], next: null }),
     addConversationMembers: vi.fn(),
     transferOwnership: vi.fn(),
+    putReadState: vi.fn(),
+    markAllRead: vi.fn(),
+    getSeen: vi.fn(),
     listMyPermissions: () => Promise.resolve([]),
     listMessages: vi.fn((_org: string, _channel: string, cursor: MessageCursor) => {
       calls.push(cursor);

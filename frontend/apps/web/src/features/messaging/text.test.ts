@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { forgetSeqs, lastSeenSeq, rememberSeq } from './seq-memory';
-import { normalizeMessageText, truncateQuote } from './text';
+import { normalizeMessageText, truncateQuote, turkishSince } from './text';
 
 describe('normalizeMessageText', () => {
   it('NormalizeMessageText_WithLineEndingsAndSpaces_MatchesTheServer', () => {
@@ -75,5 +75,27 @@ describe('truncateQuote', () => {
 
   it('TruncateQuote_CutPointInsideACombiningSequence_CutsBeforeIt', () => {
     expect(truncateQuote(`${'a'.repeat(199)}e\u0301tail`)).toBe('a'.repeat(199));
+  });
+});
+
+describe('turkishSince', () => {
+  it.each([
+    ['10:12', "10:12'den beri"],
+    ['10:13', "10:13'ten beri"],
+    ['10:16', "10:16'dan beri"],
+    ['10:19', "10:19'dan beri"],
+    ['10:20', "10:20'den beri"],
+    ['10:30', "10:30'dan beri"],
+    ['10:40', "10:40'tan beri"],
+    ['10:50', "10:50'den beri"],
+    ['10:00', "10:00'dan beri"],
+    ['11:00', "11:00'den beri"],
+    ['13:00', "13:00'ten beri"],
+    ['20:00', "20:00'den beri"],
+    ['00:00', "00:00'dan beri"],
+    ['3 Dec 10:12', "3 Dec 10:12'den beri"],
+    ['today', "today'den beri"],
+  ])('TurkishSince_Of%s_Gives%s', (time, expected) => {
+    expect(turkishSince(time)).toBe(expected);
   });
 });

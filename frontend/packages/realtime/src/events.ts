@@ -133,6 +133,35 @@ export type UserTyping = {
   accountId: string;
 };
 
+/**
+ * To the person's own account group (every device of theirs, the one that made the change included): the read position
+ * of a conversation changed (docs/contracts/phase-2.md, flow 3). Clients keep the highest `lastReadSeq` they get within
+ * one `version`, and adopt a higher `version` as it is.
+ */
+export type ReadStateChanged = {
+  orgId: string;
+  conversationId: string;
+  accountId: string;
+  lastReadSeq: number;
+  version: number;
+  epoch: string;
+};
+
+/**
+ * To the author of messages in a DM or group DM: `accountId` (the reader) has seen up to `seenUpToSeq` (never past the
+ * receiver's own newest message). A hint: the author's client reads `GET .../messages/{id}/seen` again.
+ */
+export type SeenChanged = {
+  orgId: string;
+  conversationId: string;
+  accountId: string;
+  seenUpToSeq: number;
+  epoch: string;
+};
+
+/** To the person's own account group after "mark all read": the conversation list is read again. */
+export type ReadStatesReset = { orgId: string; accountId: string; epoch: string };
+
 export type RealtimeEvents = {
   MessagePosted: MessagePosted;
   ChannelCreated: ChannelCreated;
@@ -144,6 +173,9 @@ export type RealtimeEvents = {
   MessageDeleted: MessageDeleted;
   ReactionsChanged: ReactionsChanged;
   PinChanged: PinChanged;
+  ReadStateChanged: ReadStateChanged;
+  SeenChanged: SeenChanged;
+  ReadStatesReset: ReadStatesReset;
   UserTyping: UserTyping;
 };
 
@@ -160,6 +192,9 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'MessageDeleted',
   'ReactionsChanged',
   'PinChanged',
+  'ReadStateChanged',
+  'SeenChanged',
+  'ReadStatesReset',
   'UserTyping',
 ];
 

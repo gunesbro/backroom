@@ -426,3 +426,89 @@ describe('createMessagingApi edit and delete', () => {
     ]);
   });
 });
+
+describe('createMessagingApi read state', () => {
+  const api = createMessagingApi('https://cell.example.test', () => Promise.resolve('t'));
+
+  it('PutReadState_SendsTheChangeAndAnswersThePosition', async () => {
+    const fetchSpy = answer({ lastReadSeq: 9, version: 4, epoch: 'e1' });
+
+    const result = await api.putReadState('o', 'c', {
+      mode: 'auto',
+      epoch: 'e1',
+      lastReadSeq: 9,
+      version: 4,
+    });
+
+    expect(result).toEqual({ lastReadSeq: 9, version: 4, epoch: 'e1' });
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe('https://cell.example.test/api/v1/orgs/o/conversations/c/read-state');
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(init?.body as string)).toEqual({
+      mode: 'auto',
+      epoch: 'e1',
+      lastReadSeq: 9,
+      version: 4,
+    });
+  });
+
+  it('PutReadState_WhenTheAnswerIsStale_ThrowsTheCurrentStateInTheExtensions', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: 'messaging.read_state_stale', lastReadSeq: 12, version: 6, epoch: 'e1' }),
+        { status: 409 },
+      ),
+    );
+
+    await expect(
+      api.putReadState('o', 'c', { mode: 'auto', epoch: 'e1', lastReadSeq: 9, version: 4 }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'messaging.read_state_stale',
+      extensions: { lastReadSeq: 12, version: 6, epoch: 'e1' },
+    });
+  });
+
+  it('MarkAllRead_PostsAndAcceptsNoContent', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+
+    await expect(api.markAllRead('o')).resolves.toBeUndefined();
+
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe('https://cell.example.test/api/v1/orgs/o/read-states/mark-all-read');
+    expect(init?.method).toBe('POST');
+  });
+
+  it('GetSeen_AsksForTheMessageAndAnswersACountOrPeople', async () => {
+    const fetchSpy = answer({ count: 3 });
+    await expect(api.getSeen('o', 'm 1')).resolves.toEqual({ count: 3 });
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe('https://cell.example.test/api/v1/orgs/o/messages/m%201/seen');
+
+    answer({ accounts: ['a1'] });
+    await expect(api.getSeen('o', 'm')).resolves.toEqual({ accounts: ['a1'] });
+  });
+
+  it('ListConversations_WithReadState_KeepsTheItemsReadStateAndThePagesEpoch', async () => {
+    answer({
+      items: [
+        { id: 'c', name: 'n', createdAt: 'x', readState: { lastReadSeq: 1, version: 2, unreadCount: 3 } },
+      ],
+      next: null,
+      epoch: 'e7',
+    });
+
+    const page = await api.listConversations('o', undefined);
+
+    expect(page.epoch).toBe('e7');
+    expect(page.conversations[0]?.readState).toEqual({ lastReadSeq: 1, version: 2, unreadCount: 3 });
+  });
+
+  it('ListConversations_WithoutReadState_HasNoEpoch', async () => {
+    answer({ items: [{ id: 'c', name: 'n', createdAt: 'x' }], next: null });
+
+    const page = await api.listConversations('o', undefined);
+
+    expect('epoch' in page).toBe(false);
+    expect(page.conversations[0]?.readState).toBeUndefined();
+  });
+});
