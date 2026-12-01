@@ -60,7 +60,7 @@
 
   <!-- Object storage (Files module infrastructure only: the S3-compatible IFileStorage) -->
   <ItemGroup>
-    <PackageVersion Include="AWSSDK.S3" Version="4.0.104.12" />
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.2" />
   </ItemGroup>
 
   <!-- Email (Email module infrastructure only; architecture test SmtpUsageTests) -->
