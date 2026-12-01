@@ -40,6 +40,15 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "System.*"
         update-types: ["version-update:semver-major"]
+      # Npgsql 11 and the EF provider 11 belong to EF Core 11; stay on 10.x with .NET 10.
+      - dependency-name: "Npgsql"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql.*"
+        update-types: ["version-update:semver-major"]
+      # Microsoft.AspNetCore.SignalR.StackExchangeRedis is built against StackExchange.Redis 2.x; move to 3.x
+      # (a new line with a RESPite dependency) only together with a deliberate Valkey client review.
+      - dependency-name: "StackExchange.Redis"
+        update-types: ["version-update:semver-major"]
       # Microsoft.AspNetCore.SignalR.Protocols.MessagePack is built against MessagePack 2.x; move to 3.x
       # only when that package does (the web client uses a separate library, @msgpack/msgpack).
       - dependency-name: "MessagePack"
