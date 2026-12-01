@@ -67,6 +67,10 @@ updates:
       # typescript-eslint does not support TypeScript 7 yet; upgrade both together (CLAUDE.md).
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      # The SignalR JavaScript packages track ASP.NET Core majors (11.x needs a .NET 11 server and
+      # requires @microsoft/signalr >=11); move them with the deliberate framework upgrade.
+      - dependency-name: "@microsoft/signalr*"
+        update-types: ["version-update:semver-major"]
       # Node type definitions follow the Node.js LTS we run (24); move them with the runtime.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
