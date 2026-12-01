@@ -1,3 +1,5 @@
+using Aspire.Hosting.Dotnet;
+
 namespace Backroom.AppHost;
 
 /// <summary>
@@ -34,7 +36,7 @@ internal sealed class DevelopmentDatabases
     /// and applies migrations, and makes <paramref name="hosts"/> wait for it and connect as the
     /// application role.
     /// </summary>
-    public void Add(string databaseName, IResourceBuilder<ProjectResource> migrate, params IResourceBuilder<ProjectResource>[] hosts)
+    public void Add(string databaseName, IResourceBuilder<DotnetProjectResource> migrate, params IResourceBuilder<DotnetProjectResource>[] hosts)
     {
         var database = _postgres.AddDatabase(databaseName.Replace('_', '-') + "-db", databaseName);
 
@@ -59,7 +61,7 @@ internal sealed class DevelopmentDatabases
     /// Gives <paramref name="worker"/> the relay role's connection (outbox relay, link delivery). The role
     /// bypasses row-level security but is granted only the delivery tables, so only workers get it.
     /// </summary>
-    public void AddRelay(string databaseName, IResourceBuilder<ProjectResource> worker) =>
+    public void AddRelay(string databaseName, IResourceBuilder<DotnetProjectResource> worker) =>
         worker.WithEnvironment("OutboxRelay__ConnectionString", ConnectionString(databaseName, RelayRole, _relayPassword));
 
     /// <summary>
@@ -67,7 +69,7 @@ internal sealed class DevelopmentDatabases
     /// (docs/adr/0010). The role bypasses row-level security and holds only the column privileges job
     /// migrations grant it, so only workers get it.
     /// </summary>
-    public void AddMaintenance(string databaseName, IResourceBuilder<ProjectResource> worker) =>
+    public void AddMaintenance(string databaseName, IResourceBuilder<DotnetProjectResource> worker) =>
         worker.WithEnvironment("MaintenanceJobs__ConnectionString", ConnectionString(databaseName, MaintenanceRole, _maintenancePassword));
 
     private static IResourceBuilder<ParameterResource> Password(IDistributedApplicationBuilder builder, string name) =>

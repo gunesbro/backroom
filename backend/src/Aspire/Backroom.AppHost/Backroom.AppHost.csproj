@@ -1,4 +1,4 @@
-<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -7,16 +7,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
     <PackageReference Include="Aspire.Hosting.Keycloak" />
     <PackageReference Include="Aspire.Hosting.PostgreSQL" />
     <PackageReference Include="Aspire.Hosting.RabbitMQ" />
     <PackageReference Include="Aspire.Hosting.Valkey" />
     <PackageReference Include="CommunityToolkit.Aspire.Hosting.MailPit" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\..\Hosts\Backroom.ControlPlane.Host\Backroom.ControlPlane.Host.csproj" />
-    <ProjectReference Include="..\..\Hosts\Backroom.Cell.Host\Backroom.Cell.Host.csproj" />
   </ItemGroup>
 
 </Project>
