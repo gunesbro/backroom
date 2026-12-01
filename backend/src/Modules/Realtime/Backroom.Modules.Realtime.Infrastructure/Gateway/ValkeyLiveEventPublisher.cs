@@ -82,6 +82,20 @@ internal sealed partial class ValkeyLiveEventPublisher : ILiveEventPublisher, ID
             LiveEventNames.PinChanged, GroupNames.Conversation(_options.CellId, payload.OrgId, payload.ConversationId), payload, payload.OrgId, cancellationToken);
     }
 
+    public Task PublishAsync(ReadStateChangedPayload payload, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        return PublishAsync(
+            LiveEventNames.ReadStateChanged, GroupNames.Account(_options.CellId, payload.OrgId, payload.AccountId), payload, payload.OrgId, cancellationToken);
+    }
+
+    public Task PublishAsync(Guid recipientAccountId, SeenChangedPayload payload, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        return PublishAsync(
+            LiveEventNames.SeenChanged, GroupNames.Account(_options.CellId, payload.OrgId, recipientAccountId), payload, payload.OrgId, cancellationToken);
+    }
+
     public Task PublishAsync(ChannelCreatedPayload payload, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(payload);

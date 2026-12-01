@@ -16,6 +16,8 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
     private readonly List<MessageDeletedPayload> _deleted = [];
     private readonly List<ReactionsChangedPayload> _reactions = [];
     private readonly List<PinChangedPayload> _pins = [];
+    private readonly List<ReadStateChangedPayload> _readStates = [];
+    private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
 
     public bool Fail { get; set; }
 
@@ -181,6 +183,47 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
         lock (_lock)
         {
             _pins.Add(payload);
+        }
+    }
+
+    public IReadOnlyList<ReadStateChangedPayload> ReadStates
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _readStates];
+            }
+        }
+    }
+
+    /// <summary>Each <c>SeenChanged</c> with the account whose group it was sent to.</summary>
+    public IReadOnlyList<(Guid Recipient, SeenChangedPayload Payload)> Seen
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _seen];
+            }
+        }
+    }
+
+    public async Task PublishAsync(ReadStateChangedPayload payload, CancellationToken cancellationToken)
+    {
+        await BeforeAsync();
+        lock (_lock)
+        {
+            _readStates.Add(payload);
+        }
+    }
+
+    public async Task PublishAsync(Guid recipientAccountId, SeenChangedPayload payload, CancellationToken cancellationToken)
+    {
+        await BeforeAsync();
+        lock (_lock)
+        {
+            _seen.Add((recipientAccountId, payload));
         }
     }
 

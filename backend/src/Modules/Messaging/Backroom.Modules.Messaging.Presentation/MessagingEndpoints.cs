@@ -13,6 +13,7 @@ using Backroom.BuildingBlocks.Presentation.Organizations;
 using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Messages;
+using Backroom.Modules.Messaging.Application.ReadStates;
 using Backroom.Modules.Permissions.Contracts;
 
 namespace Backroom.Modules.Messaging.Presentation;
@@ -27,6 +28,9 @@ public static class MessagingEndpoints
 
     /// <summary>32 KB of blocks (MessageBlocks.MaxJsonBytes), or 4000 characters of text at up to four bytes each in UTF-8 (more when the JSON escapes them), plus the JSON around them.</summary>
     private const long MaxSendMessageRequestBytes = 64 * 1024;
+
+    /// <summary>An epoch of 32 characters, two numbers and a mode, plus the JSON around them.</summary>
+    private const long MaxReadStateRequestBytes = 1024;
 
     public static IEndpointRouteBuilder MapMessagingEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -73,6 +77,17 @@ public static class MessagingEndpoints
             .InOrganization()
             .RequireRateLimiting(MessagePinRateLimitPolicy.Name);
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/pins", ListPinsAsync).InOrganization();
+        // Read state and seen (behind Features:ReadState). "Mark all read" is limited to 6 a minute per account and organization.
+        endpoints.MapPut("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/read-state", SetReadStateAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .WithMetadata(new RequestSizeLimitAttribute(MaxReadStateRequestBytes));
+        endpoints.MapPost("/api/v1/orgs/{orgId:guid}/read-states/mark-all-read", MarkAllReadAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(MarkAllReadRateLimitPolicy.Name)
+            .WithMetadata(new RequestSizeLimitAttribute(MaxReadStateRequestBytes));
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}/seen", SeenAsync).InOrganization();
         endpoints.MapPost("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/join", JoinAsync)
             .PublishLiveEventsAfterCommit()
             .InOrganization();
@@ -120,6 +135,7 @@ public static class MessagingEndpoints
             options.AddPolicy<string, MessageDeleteRateLimitPolicy>(MessageDeleteRateLimitPolicy.Name);
             options.AddPolicy<string, ReactionRateLimitPolicy>(ReactionRateLimitPolicy.Name);
             options.AddPolicy<string, MessagePinRateLimitPolicy>(MessagePinRateLimitPolicy.Name);
+            options.AddPolicy<string, MarkAllReadRateLimitPolicy>(MarkAllReadRateLimitPolicy.Name);
         });
 
     private static async Task<IResult> EditMessageAsync(
@@ -176,12 +192,53 @@ public static class MessagingEndpoints
         return result.ToHttpResult(channel => TypedResults.Created((string?)null, ToResponse(channel)));
     }
 
-    private static async Task<IResult> ListConversationsAsync(bool? archived, string? after, int? limit, ICurrentAccount account, ConversationService conversations, CancellationToken cancellationToken)
+    private static async Task<IResult> ListConversationsAsync(
+        bool? archived, string? after, int? limit, ICurrentAccount account, ConversationService conversations, HttpContext httpContext, CancellationToken cancellationToken)
     {
         var result = await conversations.ListAsync(account.AccountId, archived ?? false, after, limit, cancellationToken);
-        return result.ToHttpResult(page => TypedResults.Ok(new ConversationsResponse(
-            [.. page.Items.Select(item => new ConversationResponse(item.Id, item.Kind, item.Name, item.CreatedAt))], page.Next)));
+        return IsEpochUnconfirmed(result)
+            ? EpochUnconfirmed(httpContext)
+            : result.ToHttpResult(page => TypedResults.Ok(new ConversationsResponse(
+                [.. page.Items.Select(item => new ConversationResponse(
+                    item.Id, item.Kind, item.Name, item.CreatedAt,
+                    item.ReadState is { } state ? new ConversationReadStateResponse(state.LastReadSeq, state.Version, state.UnreadCount) : null))],
+                page.Next,
+                page.Epoch)));
     }
+
+    private static async Task<IResult> SetReadStateAsync(
+        Guid conversationId, SetReadStateRequest request, ICurrentAccount account, ReadStateService readStates, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await readStates.SetAsync(account.AccountId, conversationId, request.Epoch, request.LastReadSeq, request.Version, request.Mode, cancellationToken);
+        if (IsEpochUnconfirmed(result))
+        {
+            return EpochUnconfirmed(httpContext);
+        }
+
+        return result.ToHttpResult(state => state.Stale ? ReadStateStale(state) : TypedResults.Ok(new ReadStateResponse(state.LastReadSeq, state.Version, state.Epoch)));
+    }
+
+    private static async Task<IResult> MarkAllReadAsync(ICurrentAccount account, ReadStateService readStates, HttpContext httpContext, CancellationToken cancellationToken) =>
+        ToHttpResult(await readStates.MarkAllReadAsync(account.AccountId, cancellationToken), httpContext);
+
+    private static async Task<IResult> SeenAsync(Guid messageId, ICurrentAccount account, ReadStateService readStates, CancellationToken cancellationToken) =>
+        (await readStates.SeenAsync(account.AccountId, messageId, cancellationToken)).ToHttpResult(seen => TypedResults.Ok(new SeenResponse(seen.Count, seen.Accounts)));
+
+    /// <summary>
+    /// An automatic read with an older version (docs/contracts/phase-2.md, flow 3): <c>409 messaging.read_state_stale</c> with the current
+    /// state, which the client adopts. The unit of work rolls back on the 409; the request wrote nothing anyway.
+    /// </summary>
+    private static ProblemHttpResult ReadStateStale(ReadStateAnswer current) =>
+        TypedResults.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            detail: ReadStateService.ReadStateStale.Description,
+            extensions: new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [ErrorResults.CodeExtension] = ReadStateService.ReadStateStale.Code,
+                ["lastReadSeq"] = current.LastReadSeq,
+                ["version"] = current.Version,
+                ["epoch"] = current.Epoch,
+            });
 
     private static async Task<IResult> ListMessagesAsync(
         Guid conversationId,

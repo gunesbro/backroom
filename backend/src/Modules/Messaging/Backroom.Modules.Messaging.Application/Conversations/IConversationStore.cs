@@ -21,9 +21,10 @@ internal interface IConversationStore
     /// <summary>
     /// The account's conversations (open membership, no threads): the ones that are not archived, or with
     /// <paramref name="archived"/> only the archived ones; after the row <paramref name="afterSortAt"/>, <paramref name="afterId"/> in the order newest message first (creation time when there is none), then id descending,
-    /// at most <paramref name="count"/>.
+    /// at most <paramref name="count"/>. With <paramref name="withReadState"/> each entry also carries the account's read state and unread count
+    /// (one statement: the page first, then one capped count per conversation of the page).
     /// </summary>
-    Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, bool withReadState, CancellationToken cancellationToken);
 
     /// <summary>The accounts among <paramref name="accountIds"/> that may read the conversation (<see cref="ConversationAccess.CanRead"/>), in one statement.</summary>
     Task<IReadOnlyList<Guid>> FilterReadersAsync(Guid organizationId, Guid conversationId, IReadOnlyCollection<Guid> accountIds, CancellationToken cancellationToken);

@@ -116,6 +116,40 @@ public sealed class ConversationGroupTests(PostgresDatabase database, KeycloakRe
     }
 
     [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task ReadStateAndSeenChanged_PublishedOnNodeA_ReachOnlyTheirAccountsConnectionsOnBothNodesAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        var aliceOnA = await ConnectAsync(NodeA, Alice);
+        var aliceOnB = await ConnectAsync(NodeB, Alice);
+        var bob = await ConnectAsync(NodeB, Bob);
+        await aliceOnA.SubscribeOrganizationAsync(organizationId);
+        await aliceOnB.SubscribeOrganizationAsync(organizationId);
+        await bob.SubscribeOrganizationAsync(organizationId);
+        var alice = await AccountAsync(Alice);
+        var bobId = await AccountAsync(Bob);
+        var conversationId = Guid.CreateVersion7();
+        var publisher = NodeA.Services.GetRequiredService<ILiveEventPublisher>();
+
+        // Alice's own read state, and Bob seeing Alice's message: both go to Alice's account group only, never to Bob (the reader).
+        await publisher.PublishAsync(new ReadStateChangedPayload(organizationId, alice, conversationId, 4, 2, "7"), CancellationToken);
+        await publisher.PublishAsync(alice, new SeenChangedPayload(organizationId, conversationId, bobId, 3, "7"), CancellationToken);
+        // Bob's own account group is a later event on the same path, so his silence above is not just slowness.
+        await ProbeAsync(await AccountGroupAsync(organizationId, Bob), "for bob");
+
+        foreach (var connection in new[] { aliceOnA, aliceOnB })
+        {
+            (await connection.NextReadStateAsync()).Should().Be(new ReadStateChangedPayload(organizationId, alice, conversationId, 4, 2, "7"));
+            (await connection.NextSeenAsync()).Should().Be(new SeenChangedPayload(organizationId, conversationId, bobId, 3, "7"));
+        }
+
+        (await bob.NextProbeAsync()).Should().Be("for bob");
+        bob.HasUnreadReadState.Should().BeFalse("another person's read state is never sent to anyone else");
+        bob.HasUnreadSeen.Should().BeFalse("the reader is not sent the seen event about their own reading");
+    }
+
+    [Fact]
     public async Task AccountGroup_OnBothNodes_HoldsOnlyThatAccountsSubscribedConnectionsAsync()
     {
         var organizationId = await ProvisionForAsync(Alice);

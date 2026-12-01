@@ -21,6 +21,8 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     private readonly List<MessageDeletedPayload> _deleted = [];
     private readonly List<ReactionsChangedPayload> _reactions = [];
     private readonly List<PinChangedPayload> _pins = [];
+    private readonly List<ReadStateChangedPayload> _readStates = [];
+    private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
 
     public void Add(MessagePostedPayload payload) => _messages.Add(payload);
 
@@ -44,6 +46,12 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 
     public void Add(PinChangedPayload payload) => _pins.Add(payload);
 
+    /// <summary>To the person's own account group.</summary>
+    public void Add(ReadStateChangedPayload payload) => _readStates.Add(payload);
+
+    /// <summary>To the account group of <paramref name="recipientAccountId"/> only: an author whose messages the reader newly saw.</summary>
+    public void AddSeen(Guid recipientAccountId, SeenChangedPayload payload) => _seen.Add((recipientAccountId, payload));
+
     public void AddRemoval(Guid orgId, Guid conversationId, Guid accountId) => _removals.Add((orgId, conversationId, accountId));
 
     public async Task FlushAsync(CancellationToken cancellationToken)
@@ -58,6 +66,8 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         var deleted = _deleted.ToArray();
         var reactions = _reactions.ToArray();
         var pins = _pins.ToArray();
+        var readStates = _readStates.ToArray();
+        var seen = _seen.ToArray();
         _messages.Clear();
         _messagesV2.Clear();
         _channels.Clear();
@@ -68,6 +78,8 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         _deleted.Clear();
         _reactions.Clear();
         _pins.Clear();
+        _readStates.Clear();
+        _seen.Clear();
 
         // Removals first: a removed account must not get what follows.
         foreach (var (orgId, conversationId, accountId) in removals)
@@ -193,6 +205,36 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 #pragma warning restore CA1031
             {
                 LogConversationEventFailed(logger, LiveEventNames.PinChanged, exception.GetType().Name, pin.OrgId, pin.ConversationId);
+            }
+        }
+
+        // To the person's own account group: one publish per changed conversation (mark all read: at most one per open membership).
+        foreach (var readState in readStates)
+        {
+            try
+            {
+                await publisher.PublishAsync(readState, cancellationToken);
+            }
+#pragma warning disable CA1031 // See above.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                LogConversationEventFailed(logger, LiveEventNames.ReadStateChanged, exception.GetType().Name, readState.OrgId, readState.ConversationId);
+            }
+        }
+
+        // To each affected author's account group, never to the conversation's group (docs/contracts/phase-2.md, flow 2 "Seen").
+        foreach (var (recipient, payload) in seen)
+        {
+            try
+            {
+                await publisher.PublishAsync(recipient, payload, cancellationToken);
+            }
+#pragma warning disable CA1031 // See above.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                LogConversationEventFailed(logger, LiveEventNames.SeenChanged, exception.GetType().Name, payload.OrgId, payload.ConversationId);
             }
         }
 

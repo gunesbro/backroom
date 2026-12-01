@@ -1,4 +1,14 @@
+using System.Text.Json.Serialization;
+
 namespace Backroom.Modules.Messaging.Presentation;
 
-/// <summary>A conversation in the caller's list; <paramref name="Name"/> is <see langword="null"/> for kinds without one.</summary>
-public sealed record ConversationResponse(Guid Id, string Kind, string? Name, DateTimeOffset CreatedAt);
+/// <summary>
+/// A conversation in the caller's list; <paramref name="Name"/> is <see langword="null"/> for kinds without one. <paramref name="ReadState"/>
+/// (the caller's read state and unread count) is present only with <c>Features:ReadState</c>.
+/// </summary>
+public sealed record ConversationResponse(
+    Guid Id,
+    string Kind,
+    string? Name,
+    DateTimeOffset CreatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConversationReadStateResponse? ReadState = null);
