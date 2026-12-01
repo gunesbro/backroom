@@ -33,6 +33,8 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
 
     protected override bool MessagePinsEnabled => true;
 
+    protected override bool MessageReplyEnabled => true;
+
     [Fact]
     public async Task Reply_FirstReply_CreatesTheThreadCountsOnTheRootAndAnnouncesToTheParentAsync()
     {
@@ -400,6 +402,88 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
         second["next"].Should().BeNull();
         (await ErrorCodeAsync(badLimit)).Should().Be("messaging.page_invalid");
         (await ErrorCodeAsync(badCursor)).Should().Be("messaging.cursor_invalid");
+    }
+
+    [Fact]
+    public async Task Quote_OfAReferenceRow_QuotesTheReplysCurrentTextAndShowsDeletedOnlyWhenTheReplyIsAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        var rootId = await SendAsync(organizationId, channelId, "root");
+        using (await ReplyAsync(organizationId, channelId, rootId, Alice, "shared words", alsoSendToChannel: true))
+        {
+        }
+
+        var rowId = await SingleIdAsync("SELECT id FROM messaging.messages WHERE kind = 'thread_broadcast' AND conversation_id = $1", channelId);
+
+        using var quoting = await PostAsync(
+            $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages", Alice, new { clientMessageId = Guid.NewGuid(), text = "about that", replyToMessageId = rowId });
+        quoting.StatusCode.Should().Be(HttpStatusCode.Created);
+        var quoteId = (await ReadJsonAsync(quoting))["id"]!.GetValue<Guid>();
+        (await ReadJsonAsync(quoting))["replyTo"]!["text"]!.GetValue<string>().Should().Be("shared words");
+        Publisher.Messages.Single(payload => payload.Message.Id == quoteId).Message.ReplyTo!.Text.Should().Be("shared words");
+
+        using (await SendAsync(HttpMethod.Patch, $"/api/v1/orgs/{organizationId}/messages/{rowId}", Alice, new
+        {
+            blocks = JsonNode.Parse("""[{"type":"paragraph","children":[{"type":"text","text":"edited words"}]}]"""),
+        }))
+        {
+        }
+
+        var edited = (await ChannelItemAsync(organizationId, channelId, quoteId))["replyTo"]!;
+        edited["text"]!.GetValue<string>().Should().Be("edited words");
+        edited["deleted"]!.GetValue<bool>().Should().BeFalse();
+
+        using (await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/messages/{rowId}", Alice, null))
+        {
+        }
+
+        var deleted = (await ChannelItemAsync(organizationId, channelId, quoteId))["replyTo"]!;
+        deleted["deleted"]!.GetValue<bool>().Should().BeTrue();
+        deleted["text"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ReactionAndPin_OnAReplyInAnArchivedParent_AreRefusedAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        var rootId = await SendAsync(organizationId, channelId, "root");
+        using var reply = await ReplyAsync(organizationId, channelId, rootId, Alice, "reply");
+        var replyId = (await ReadJsonAsync(reply))["message"]!["id"]!.GetValue<Guid>();
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/archive", Alice, new { }))
+        {
+        }
+
+        using var react = await SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/messages/{replyId}/reactions/{Uri.EscapeDataString("\U0001F389")}", Alice, null);
+        using var pin = await SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/messages/{replyId}/pin", Alice, null);
+
+        foreach (var response in new[] { react, pin })
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await ErrorCodeAsync(response)).Should().Be("messaging.conversation_archived");
+        }
+    }
+
+    [Fact]
+    public async Task ThreadsList_Unread_LeavesOutThreadsWhoseNewerRepliesAreAllDeletedAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/join", Bob, new { }))
+        {
+        }
+
+        var rootId = await SendAsync(organizationId, channelId, "root");
+        using var reply = await ReplyAsync(organizationId, channelId, rootId, Bob, "soon gone");
+        var replyId = (await ReadJsonAsync(reply))["message"]!["id"]!.GetValue<Guid>();
+        (await GetJsonAsync($"/api/v1/orgs/{organizationId}/threads?unread=true", Alice))["items"]!.AsArray().Should().ContainSingle();
+
+        using (await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/messages/{replyId}", Bob, null))
+        {
+        }
+
+        (await GetJsonAsync($"/api/v1/orgs/{organizationId}/threads?unread=true", Alice))["items"]!.AsArray().Should().BeEmpty();
+        var all = await GetJsonAsync($"/api/v1/orgs/{organizationId}/threads", Alice);
+        all["items"]![0]!["readState"]!["unreadCount"]!.GetValue<int>().Should().Be(0);
     }
 
     [Fact]

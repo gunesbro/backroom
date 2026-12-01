@@ -17,9 +17,10 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // A thread_broadcast row (Phase 2 step 12) stores no content: its text, blocks, edit time, reactions and pin are its reply's (b), read
     // here by one more LEFT JOIN on the primary key, so the row shows the reply as it is now and still costs no second statement. A root
     // carries its thread summary (thread_id, reply_count, last_reply_at) in its own row.
-    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, COALESCE(b.text, m.text), m.created_at, m.deleted_at, COALESCE(b.blocks, m.blocks), COALESCE(b.edited_at, m.edited_at), m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(q.text, 400), COALESCE(b.reaction_summary, m.reaction_summary), COALESCE(pb.pinned_by, pn.pinned_by), COALESCE(pb.pinned_at, pn.pinned_at), m.kind, m.thread_id, m.reply_count, m.last_reply_at, m.broadcast_of_message_id, b.conversation_id";
+    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, COALESCE(b.text, m.text), m.created_at, m.deleted_at, COALESCE(b.blocks, m.blocks), COALESCE(b.edited_at, m.edited_at), m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(COALESCE(qb.text, q.text), 400), COALESCE(b.reaction_summary, m.reaction_summary), COALESCE(pb.pinned_by, pn.pinned_by), COALESCE(pb.pinned_at, pn.pinned_at), m.kind, m.thread_id, m.reply_count, m.last_reply_at, m.broadcast_of_message_id, b.conversation_id";
 
-    private const string QuoteJoin = "LEFT JOIN messaging.messages q ON q.id = m.reply_to_message_id LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id";
+    // A quote of a thread_broadcast row quotes its reply (qb): the reply's current text; a row is deleted together with its reply.
+    private const string QuoteJoin = "LEFT JOIN messaging.messages q ON q.id = m.reply_to_message_id LEFT JOIN messaging.messages qb ON qb.id = q.broadcast_of_message_id LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id";
 
     // The pin (who and when) comes with the page too: left joins on the primary key of pins, at most one row per message, so no second
     // statement. A thread_broadcast row shows its reply's pin (pb); two plain joins rather than one on an expression, which row-level security
@@ -125,7 +126,13 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         RETURNING reply_count
         """;
 
-    private const string QuoteSourceSql = "SELECT conversation_id, author_account_id, deleted_at IS NOT NULL, left(text, 400) FROM messaging.messages WHERE id = $1";
+    // A thread_broadcast row quotes as its reply's current text (it has none of its own); it is deleted when its reply is.
+    private const string QuoteSourceSql = """
+        SELECT m.conversation_id, m.author_account_id, m.deleted_at IS NOT NULL OR b.deleted_at IS NOT NULL, left(COALESCE(b.text, m.text), 400)
+        FROM messaging.messages m
+        LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id
+        WHERE m.id = $1
+        """;
 
     // The content and the version change together; a deleted message is never edited (the check constraint would refuse it too).
     // The update runs in a CTE so the answer carries the quote like every read (the quoted original is another row, unchanged here).

@@ -45,7 +45,15 @@ internal sealed class ThreadStore(DatabaseSession session) : IThreadStore
                 AND (parent.kind = 'public_channel' OR EXISTS (
                     SELECT 1 FROM messaging.conversation_members m
                     WHERE m.org_id = $1 AND m.conversation_id = parent.id AND m.account_id = $2 AND m.left_at IS NULL))
-                AND (NOT $6 OR t.last_message_seq > COALESCE(r.last_read_seq, 0))
+                -- unread=true: the same rows the count below counts (replies after the position, not deleted, not the person's own), one
+                -- probe each; two branches on plain columns so the position stays in the index condition under row-level security.
+                AND (NOT $6 OR (t.last_message_seq > COALESCE(r.last_read_seq, 0) AND (
+                    (r.account_id IS NULL AND EXISTS (
+                        SELECT 1 FROM messaging.messages x
+                        WHERE x.conversation_id = t.id AND x.seq > 0 AND x.deleted_at IS NULL AND x.author_account_id <> $2))
+                    OR (r.account_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM messaging.messages x
+                        WHERE x.conversation_id = t.id AND x.seq > r.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2)))))
                 AND (t.last_message_at, t.id) < ($3, $4)
             ORDER BY t.last_message_at DESC, t.id DESC
             LIMIT $5) AS p

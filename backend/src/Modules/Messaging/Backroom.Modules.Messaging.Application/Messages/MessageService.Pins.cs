@@ -78,7 +78,7 @@ internal sealed partial class MessageService
 
         // The row lock first: the limit and the change number then follow commit order. What was checked above is checked again, because
         // a delete, an archive or a removal that committed in between is visible now.
-        if (await conversations.LockForChangeAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } locked)
+        if (await LockTargetAsync(organizationId, head, accountId, cancellationToken) is not { CanRead: true } locked)
         {
             return MessageNotFound;
         }

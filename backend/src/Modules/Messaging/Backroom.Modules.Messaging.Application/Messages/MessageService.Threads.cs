@@ -251,6 +251,19 @@ internal sealed partial class MessageService
         return head?.BroadcastOf is { } reply ? await messages.FindHeadAsync(reply, cancellationToken) : head;
     }
 
+    /// <summary>
+    /// Locks the conversation of the message for a change under a check (reactions, pins) and reads its access again. For a reply the thread's
+    /// row first, then the parent's (the order every thread change keeps), so an archive or a removal of the parent that runs at the same time
+    /// is serialized with the change; the answer is then the parent's access, which is the thread's.
+    /// </summary>
+    private async Task<ConversationAccess?> LockTargetAsync(Guid organizationId, MessageHead head, Guid accountId, CancellationToken cancellationToken)
+    {
+        var locked = await conversations.LockForChangeAsync(organizationId, head.ConversationId, accountId, cancellationToken);
+        return locked is { CanRead: true } && head.ThreadParentId is { } parent
+            ? await conversations.LockForChangeAsync(organizationId, parent, accountId, cancellationToken)
+            : locked;
+    }
+
     /// <summary>Where a change of the message is announced: a reply's to its thread's parent with the thread id, any other to its own conversation.</summary>
     private static (Guid ConversationId, Guid? ThreadId) LiveTarget(MessageHead head) =>
         head.ThreadParentId is { } parent ? (parent, head.ConversationId) : (head.ConversationId, null);
