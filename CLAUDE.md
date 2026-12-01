@@ -204,6 +204,7 @@ k6 run load-tests/scenarios/messaging.js        # also catch-up.js
 Frontend notes:
 
 - TypeScript is pinned to 6.0.x because typescript-eslint does not support TypeScript 7 yet; upgrade both together.
+- `@mswjs/interceptors` (under MSW) carries a test-only patch (`frontend/patches/`, mswjs/interceptors#897): without it a mocked request can escape to the real network on a busy machine and a test times out at random. An MSW upgrade that changes its version fails the install until the patch is redone or, once upstream fixes it, removed; `apps/web/msw-transport.test.ts` stays as the guard.
 - Dependencies use exact versions (`saveExact` in `pnpm-workspace.yaml`); upgrades are deliberate PRs.
 - Workspace packages (`@backroom/*`) export their TypeScript sources directly; there is no separate build step for them.
 - Emoji are picked from the shared picker (`@/features/emoji`), never typed. Its data is built from npm packages by `apps/web/emoji-data-plugin.ts`, which also writes their license notices to `third-party-notices.txt` in the build. The emoji it offers are listed in `docs/contracts/test-data/picker-emoji.json`, which the server's one-emoji rule is tested against; after changing the emoji packages or the plugin run `pnpm -C frontend update:emoji-fixture` and the Identity tests.
