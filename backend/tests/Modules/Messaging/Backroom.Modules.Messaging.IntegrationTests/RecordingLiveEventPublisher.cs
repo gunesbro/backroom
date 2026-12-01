@@ -17,6 +17,7 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
     private readonly List<ReactionsChangedPayload> _reactions = [];
     private readonly List<PinChangedPayload> _pins = [];
     private readonly List<ReadStateChangedPayload> _readStates = [];
+    private readonly List<ReadStatesResetPayload> _resets = [];
     private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
 
     public bool Fail { get; set; }
@@ -215,6 +216,26 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
         lock (_lock)
         {
             _readStates.Add(payload);
+        }
+    }
+
+    public IReadOnlyList<ReadStatesResetPayload> Resets
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _resets];
+            }
+        }
+    }
+
+    public async Task PublishAsync(ReadStatesResetPayload payload, CancellationToken cancellationToken)
+    {
+        await BeforeAsync();
+        lock (_lock)
+        {
+            _resets.Add(payload);
         }
     }
 

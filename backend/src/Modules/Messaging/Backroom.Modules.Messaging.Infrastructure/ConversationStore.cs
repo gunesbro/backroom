@@ -56,7 +56,9 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
 
     // A row that is already open is left alone (the WHERE of DO UPDATE), so the count changes only for a real join.
     // The assignment list does not start with the role column: the org-context Semgrep rule reads that text as a
-    // database role switch.
+    // database role switch. A read state left behind by an earlier membership is moved up to the new joined_seq with a
+    // new version (docs/contracts/phase-2.md, flow 3, step 11: history from outside the membership is not unread); a
+    // position already past it stays.
     private const string OpenSql = """
         WITH opened AS (
             INSERT INTO messaging.conversation_members AS m (org_id, conversation_id, account_id, role, joined_at, joined_seq, added_by)
@@ -65,7 +67,11 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                 SET joined_at = EXCLUDED.joined_at, joined_seq = EXCLUDED.joined_seq, role = EXCLUDED.role,
                     added_by = EXCLUDED.added_by, left_at = NULL
                 WHERE m.left_at IS NOT NULL
-            RETURNING m.conversation_id)
+            RETURNING m.conversation_id, m.account_id, m.joined_seq),
+        reset AS (
+            UPDATE messaging.read_states r SET last_read_seq = opened.joined_seq, version = r.version + 1, updated_at = $5
+            FROM opened
+            WHERE r.account_id = opened.account_id AND r.conversation_id = opened.conversation_id AND r.last_read_seq < opened.joined_seq)
         UPDATE messaging.conversations c SET member_count = c.member_count + 1
         FROM opened
         WHERE c.org_id = $1 AND c.id = opened.conversation_id
@@ -294,7 +300,12 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                 SET joined_at = EXCLUDED.joined_at, joined_seq = EXCLUDED.joined_seq, role = EXCLUDED.role,
                     added_by = EXCLUDED.added_by, left_at = NULL
                 WHERE m.left_at IS NOT NULL
-            RETURNING m.account_id),
+            RETURNING m.account_id, m.joined_seq),
+        -- An earlier membership's read state moves up to the new joined_seq (as in OpenSql).
+        reset AS (
+            UPDATE messaging.read_states r SET last_read_seq = opened.joined_seq, version = r.version + 1, updated_at = $4
+            FROM opened
+            WHERE r.account_id = opened.account_id AND r.conversation_id = $2 AND r.last_read_seq < opened.joined_seq),
         counted AS (
             UPDATE messaging.conversations c SET member_count = c.member_count + (SELECT count(*) FROM opened)
             WHERE c.org_id = $1 AND c.id = $2)

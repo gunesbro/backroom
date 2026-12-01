@@ -161,7 +161,7 @@ internal sealed partial class ReadStateService(
     /// <summary>
     /// <c>POST .../read-states/mark-all-read</c>: every open membership with unread messages is marked read up to its newest message,
     /// explicitly (the version is bumped), in batches of <see cref="MarkAllBatchSize"/>; conversations without unread messages are not
-    /// written and not announced.
+    /// written; one <c>ReadStatesReset</c> to the person's account group announces the whole request.
     /// </summary>
     public async Task<Result> MarkAllReadAsync(Guid accountId, CancellationToken cancellationToken)
     {
@@ -188,10 +188,6 @@ internal sealed partial class ReadStateService(
             }
 
             var written = await readStates.MarkReadAsync(organizationId, accountId, unread, now, cancellationToken);
-            foreach (var state in written)
-            {
-                liveEvents.Add(new ReadStateChangedPayload(organizationId, accountId, state.ConversationId, state.LastReadSeq, state.Version, current));
-            }
 
             var advances = unread
                 .Where(conversation => IsDirect(conversation.Kind) && conversation.LastMessageSeq > conversation.SeenSeq)
@@ -208,6 +204,12 @@ internal sealed partial class ReadStateService(
             {
                 break;
             }
+        }
+
+        // One event however many conversations were marked: the person's clients refetch the conversation list.
+        if (marked > 0)
+        {
+            liveEvents.Add(new ReadStatesResetPayload(organizationId, accountId, current));
         }
 
         LogMarkedAllRead(logger, marked, organizationId, accountId);

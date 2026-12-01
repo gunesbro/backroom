@@ -263,7 +263,7 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
     }
 
     [Fact]
-    public async Task MarkAllRead_MarksEveryConversationWithUnreadMessagesExplicitlyAndAnnouncesEachAsync()
+    public async Task MarkAllRead_MarksEveryConversationWithUnreadMessagesExplicitlyAndAnnouncesItOnceAsync()
     {
         var (organizationId, general) = await JoinedChannelAsync();
         var bob = await AccountAsync(Bob);
@@ -286,10 +286,83 @@ public sealed class ReadStateTests(PostgresDatabase database, KeycloakRealm keyc
         (await RowAsync(bob, general)).Should().Equal(2L, 2L, 1L);
         (await RowAsync(bob, random)).Should().Equal(2L, 2L, 1L);
         (await QuerySingleAsync("SELECT count(*) FROM messaging.read_states WHERE conversation_id = $1", quiet)).Should().Equal(new object?[] { 0L }, "nothing to mark");
-        Publisher.ReadStates.Skip(1).Select(state => (state.ConversationId, state.LastReadSeq, state.Version))
-            .Should().BeEquivalentTo([(general, 2L, 1L), (random, 2L, 1L)]);
+        Publisher.ReadStates.Should().HaveCount(1, "mark all read announces no event per conversation");
+        Publisher.Resets.Should().ContainSingle().Which.Should().Be(new ReadStatesResetPayload(organizationId, bob, s_epoch));
         (await ListAsync(organizationId, Bob))["items"]!.AsArray().Select(item => item!["readState"]!["unreadCount"]!.GetValue<int>())
             .Should().AllBeEquivalentTo(0);
+    }
+
+    [Fact]
+    public async Task MarkAllRead_OverManyConversations_PublishesExactlyOneEventAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        var alice = await AccountAsync(Alice);
+        var bob = await AccountAsync(Bob);
+        // 1,200 conversations with an unread message each: two batches of the mark statement.
+        await ExecuteAsync(
+            """
+            WITH created AS (
+                INSERT INTO messaging.conversations (id, org_id, kind, name, name_key, created_by, created_at, member_count, change_seq, last_message_seq, last_message_at)
+                SELECT gen_random_uuid(), $1, 'public_channel', 'c' || i, 'c' || i, $2, now(), 2, 1, 1, now()
+                FROM generate_series(1, 1200) AS i
+                RETURNING id),
+            members AS (
+                INSERT INTO messaging.conversation_members (org_id, conversation_id, account_id, role, joined_at, joined_seq, added_by)
+                SELECT $1, created.id, a.id, 'member', now(), 0, $2 FROM created CROSS JOIN (VALUES ($2::uuid), ($3::uuid)) AS a(id))
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
+            SELECT gen_random_uuid(), $1, created.id, 1, 1, $2, gen_random_uuid(), 'seeded',
+                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now()
+            FROM created
+            """,
+            organizationId, alice, bob);
+
+        using var response = await PostAsync($"/api/v1/orgs/{organizationId}/read-states/mark-all-read", Bob, new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await QuerySingleAsync("SELECT count(*) FROM messaging.read_states WHERE account_id = $1 AND last_read_seq = 1 AND version = 1", bob)).Should().Equal(1200L);
+        Publisher.Resets.Should().ContainSingle().Which.Should().Be(new ReadStatesResetPayload(organizationId, bob, s_epoch));
+        Publisher.ReadStates.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task MarkAllRead_WithNothingUnread_PublishesNothingAsync()
+    {
+        var (organizationId, _) = await JoinedChannelAsync();
+
+        using var response = await PostAsync($"/api/v1/orgs/{organizationId}/read-states/mark-all-read", Bob, new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        Publisher.Resets.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Rejoin_ResetsTheReadStateToTheRejoinPointWithANewVersionAsync()
+    {
+        var (organizationId, channelId) = await JoinedChannelAsync();
+        var bob = await AccountAsync(Bob);
+        await SendAsync(organizationId, channelId, "one");
+        using (await PutReadStateAsync(organizationId, channelId, Bob, 1, 0, "auto"))
+        {
+        }
+
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/leave", Bob, new { }))
+        {
+        }
+
+        await SeedMessagesAsync(organizationId, channelId, await AccountAsync(Alice), 150);
+        var joinedSeq = (long)(await QuerySingleAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channelId))[0]!;
+
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/join", Bob, new { }))
+        {
+        }
+
+        await SendAsync(organizationId, channelId, "after the rejoin");
+
+        (await RowAsync(bob, channelId)).Should().Equal(joinedSeq, 1L, 1L);
+        var state = ItemOf(await ListAsync(organizationId, Bob), channelId)["readState"]!;
+        state["unreadCount"]!.GetValue<int>().Should().Be(1, "history from while Bob was away is not unread");
+        state["version"]!.GetValue<long>().Should().Be(1);
     }
 
     [Fact]

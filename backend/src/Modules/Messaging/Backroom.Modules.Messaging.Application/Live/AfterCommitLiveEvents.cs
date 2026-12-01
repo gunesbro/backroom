@@ -22,6 +22,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     private readonly List<ReactionsChangedPayload> _reactions = [];
     private readonly List<PinChangedPayload> _pins = [];
     private readonly List<ReadStateChangedPayload> _readStates = [];
+    private readonly List<ReadStatesResetPayload> _resets = [];
     private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
 
     public void Add(MessagePostedPayload payload) => _messages.Add(payload);
@@ -49,6 +50,9 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     /// <summary>To the person's own account group.</summary>
     public void Add(ReadStateChangedPayload payload) => _readStates.Add(payload);
 
+    /// <summary>To the person's own account group: everything was marked read.</summary>
+    public void Add(ReadStatesResetPayload payload) => _resets.Add(payload);
+
     /// <summary>To the account group of <paramref name="recipientAccountId"/> only: an author whose messages the reader newly saw.</summary>
     public void AddSeen(Guid recipientAccountId, SeenChangedPayload payload) => _seen.Add((recipientAccountId, payload));
 
@@ -67,6 +71,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         var reactions = _reactions.ToArray();
         var pins = _pins.ToArray();
         var readStates = _readStates.ToArray();
+        var resets = _resets.ToArray();
         var seen = _seen.ToArray();
         _messages.Clear();
         _messagesV2.Clear();
@@ -79,6 +84,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         _reactions.Clear();
         _pins.Clear();
         _readStates.Clear();
+        _resets.Clear();
         _seen.Clear();
 
         // Removals first: a removed account must not get what follows.
@@ -208,7 +214,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
             }
         }
 
-        // To the person's own account group: one publish per changed conversation (mark all read: at most one per open membership).
+        // To the person's own account group: one publish per changed conversation (mark all read sends one ReadStatesReset instead).
         foreach (var readState in readStates)
         {
             try
@@ -220,6 +226,20 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 #pragma warning restore CA1031
             {
                 LogConversationEventFailed(logger, LiveEventNames.ReadStateChanged, exception.GetType().Name, readState.OrgId, readState.ConversationId);
+            }
+        }
+
+        foreach (var reset in resets)
+        {
+            try
+            {
+                await publisher.PublishAsync(reset, cancellationToken);
+            }
+#pragma warning disable CA1031 // See above.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                LogConversationEventFailed(logger, LiveEventNames.ReadStatesReset, exception.GetType().Name, reset.OrgId, Guid.Empty);
             }
         }
 

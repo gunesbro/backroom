@@ -26,6 +26,7 @@ internal sealed class HubClient : IAsyncDisposable
     private readonly Channel<FileRejectedPayload> _fileRejected = Channel.CreateUnbounded<FileRejectedPayload>();
     private readonly Channel<ReadStateChangedPayload> _readStates = Channel.CreateUnbounded<ReadStateChangedPayload>();
     private readonly Channel<SeenChangedPayload> _seen = Channel.CreateUnbounded<SeenChangedPayload>();
+    private readonly Channel<ReadStatesResetPayload> _resets = Channel.CreateUnbounded<ReadStatesResetPayload>();
     private readonly Channel<UserTypingPayload> _typing = Channel.CreateUnbounded<UserTypingPayload>();
     private readonly Channel<string> _probes = Channel.CreateUnbounded<string>();
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -43,6 +44,7 @@ internal sealed class HubClient : IAsyncDisposable
         connection.On<FileRejectedPayload>(LiveEventNames.FileRejected, payload => _fileRejected.Writer.TryWrite(payload));
         connection.On<ReadStateChangedPayload>(LiveEventNames.ReadStateChanged, payload => _readStates.Writer.TryWrite(payload));
         connection.On<SeenChangedPayload>(LiveEventNames.SeenChanged, payload => _seen.Writer.TryWrite(payload));
+        connection.On<ReadStatesResetPayload>(LiveEventNames.ReadStatesReset, payload => _resets.Writer.TryWrite(payload));
         connection.On<UserTypingPayload>(LiveEventNames.UserTyping, payload => _typing.Writer.TryWrite(payload));
         connection.On<string>(ProbeEvent, payload => _probes.Writer.TryWrite(payload));
         connection.Closed += _ =>
@@ -140,6 +142,10 @@ internal sealed class HubClient : IAsyncDisposable
     public Task<SeenChangedPayload> NextSeenAsync() => ReadAsync(_seen.Reader);
 
     public bool HasUnreadSeen => _seen.Reader.TryPeek(out _);
+
+    public Task<ReadStatesResetPayload> NextResetAsync() => ReadAsync(_resets.Reader);
+
+    public bool HasUnreadReset => _resets.Reader.TryPeek(out _);
 
     public Task TypingAsync(Guid organizationId, Guid conversationId, Guid? threadId = null) => _connection.InvokeAsync("Typing", organizationId, conversationId, threadId);
 
