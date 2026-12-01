@@ -26,7 +26,7 @@ import {
 } from './live-cache';
 import { config } from '@/config';
 import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } from './queries';
-import { advanceOwnPosition, applyPosition, noteIncoming } from './read-state';
+import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 
@@ -258,7 +258,8 @@ export function useLiveUpdates({
       }),
       client.on('ReadStatesReset', (event) => {
         if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
-        void queryClient.invalidateQueries({ queryKey: conversationsKey(event.orgId) });
+        // The person's own "mark all read" also schedules this read: both are one.
+        scheduleListRefresh(queryClient, event.orgId);
       }),
       client.on('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);

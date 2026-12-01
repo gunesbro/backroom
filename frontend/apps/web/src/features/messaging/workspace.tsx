@@ -196,7 +196,9 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     if (started) leaving.current.add(conversationId);
     else leaving.current.delete(conversationId);
   }, []);
-  const channelIds = useMemo(() => channels.channels.map((channel) => channel.id), [channels.channels]);
+  // Only the ids and names matter here: a change of a read state (every read) must not make new lists of them.
+  const idsKey = channels.channels.map((channel) => channel.id).join('\u0000');
+  const channelIds = useMemo(() => (idsKey === '' ? [] : idsKey.split('\u0000')), [idsKey]);
   // A deleted message is nobody's reply target any more, in any channel (ids are unique): its author must not stay in
   // a bar, also while a jump's window does not hold it. Unsent replies to it lose its author and text too.
   const { markOriginalDeleted } = pending;
@@ -240,10 +242,11 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     },
     [clearActivity],
   );
-  const channelNames = useMemo(() => channels.channels.map((channel) => channel.name), [channels.channels]);
+  const namesKey = channels.channels.map((channel) => channel.name).join('\u0000');
+  const channelNames = useMemo(() => (namesKey === '' ? [] : namesKey.split('\u0000')), [namesKey]);
   const otherNames = useMemo(
-    () => channels.channels.filter((channel) => channel.id !== selectedId).map((channel) => channel.name),
-    [channels.channels, selectedId],
+    () => channelNames.filter((_, index) => channelIds[index] !== selectedId),
+    [channelNames, channelIds, selectedId],
   );
 
   return (
@@ -853,12 +856,24 @@ function ChannelView({
       ? confirmed.findLast((message) => message.authorAccountId === ownAccountId)
       : undefined;
   const conversationKind = info?.kind ?? channel.kind;
+  // The count of a channel is read again only while the message is on screen (contract: "while the message is visible").
+  const seenSeq = useRef<number>(undefined);
+  seenSeq.current = seenTarget?.seq;
+  const [seenOnScreen, setSeenOnScreen] = useState(false);
+  const viewed = useCallback(
+    (highest: number, lowest: number) => {
+      reportViewed(highest);
+      const target = seenSeq.current;
+      setSeenOnScreen(target !== undefined && lowest > 0 && lowest <= target && target <= highest);
+    },
+    [reportViewed],
+  );
   const seen = useSeen(
     api,
     orgId,
     channel.id,
     seenTarget && !seenTarget.deletedAt ? seenTarget.id : undefined,
-    conversationKind !== 'dm' && conversationKind !== 'group_dm',
+    conversationKind !== 'dm' && conversationKind !== 'group_dm' && seenOnScreen,
   );
   const seenLine = useMemo(() => {
     const data = seen.data;
@@ -1115,7 +1130,7 @@ function ChannelView({
             onReply={replyEnabled ? startReply : undefined}
             reacting={reacting}
             pinning={pinning}
-            onViewed={readOn ? reportViewed : undefined}
+            onViewed={readOn ? viewed : undefined}
             newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
             onMarkUnread={readOn ? markUnread : undefined}
             seenLine={seenLine}

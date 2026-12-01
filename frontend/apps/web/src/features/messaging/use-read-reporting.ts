@@ -118,15 +118,19 @@ export function useReadReporting({
       window.removeEventListener('focus', check);
     };
   }, [enabled, schedule]);
+  // Leaving the conversation: what was shown while the page was in front is still reported (it was really shown).
   useEffect(
     () => () => {
       clearTimeout(timer.current);
+      void send();
     },
-    [],
+    [send],
   );
 
   return useCallback(
     (seq: number) => {
+      // Nothing in view (or the list closing) takes nothing back: what was shown stays shown.
+      if (seq === 0) return;
       shown.current = seq;
       if (seq > reported.current && latest.current.enabled) schedule();
     },

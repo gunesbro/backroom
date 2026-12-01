@@ -153,10 +153,10 @@ export function MessageList({
   /** Pinning (Phase 2 step 10); absent without it or without the right: no pin button in the action bar. */
   pinning?: MessagePinning | undefined;
   /**
-   * Read state (Phase 2 step 11): told the highest `seq` among the messages that are on screen (half of the row or
-   * more in view), whenever it changes; 0 when none is. Absent: nothing is observed.
+   * Read state (Phase 2 step 11): told the highest and the lowest `seq` among the messages that are on screen (half
+   * of the row or more in view), whenever either changes; 0 and 0 when none is. Absent: nothing is observed.
    */
-  onViewed?: ((seq: number) => void) | undefined;
+  onViewed?: ((highest: number, lowest: number) => void) | undefined;
   /** The message the "Yeni" line goes above (the first one unread when the conversation was opened). */
   newFromId?: string | undefined;
   /** Marks the conversation unread from a message on (Alt+click, and the message menu); absent without read state. */
@@ -326,11 +326,14 @@ export function MessageList({
     const inView = new Map<Element, number>();
     const watched = new Set<Element>();
     let told = 0;
+    let toldLowest = 0;
     const tell = () => {
       const highest = Math.max(0, ...inView.values());
-      if (highest === told) return;
+      const lowest = inView.size === 0 ? 0 : Math.min(...inView.values());
+      if (highest === told && lowest === toldLowest) return;
       told = highest;
-      onViewedRef.current?.(highest);
+      toldLowest = lowest;
+      onViewedRef.current?.(highest, lowest);
     };
     const observer = new IntersectionObserver(
       (entries) => {
@@ -368,7 +371,7 @@ export function MessageList({
     return () => {
       mutations.disconnect();
       observer.disconnect();
-      if (told !== 0) onViewedRef.current?.(0);
+      if (told !== 0) onViewedRef.current?.(0, 0);
     };
   }, [observing]);
 
@@ -1143,6 +1146,8 @@ const MessageRow = memo(function MessageRow({
       }}
       onKeyDownCapture={(event) => {
         if (event.key !== 'Escape') return;
+        // Closing the bar that a tap opened is this Escape's use: it must not also mark the channel read.
+        if (tapped) event.preventDefault();
         setTapped(false);
         // From inside the action bar back to the row; Escape elsewhere is left alone.
         // The open menu closes itself first (and returns to its button); the next Escape returns to the row.

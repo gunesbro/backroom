@@ -302,9 +302,11 @@ beforeAll(async () => {
 afterEach(() => {
   // Unmount first: the workspace must not outlive the fakes it reads.
   cleanup();
+  vi.useRealTimers();
 });
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   flags.readState = true;
   flags.reply = false;
   documentVisible = true;
@@ -356,7 +358,8 @@ const rowOf = (log: HTMLElement, text: string) =>
 /** Lets what an event or a request started finish, so a negative check cannot pass just because it ran early. */
 const settle = (ms = 20) =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
+    // Fake timers (they also follow the real clock): the wait is exact, not a guess of how long a machine needs.
+    await vi.advanceTimersByTimeAsync(ms);
   });
 
 /** Past the wait that gathers a scroll's changes into one automatic read. */
@@ -364,7 +367,7 @@ const pastReportDelay = () => settle(REPORT_DELAY_MS + 100);
 
 const sidebarItem = (name: string) =>
   within(screen.getByRole('navigation', { name: 'Acme' })).getByRole('button', {
-    name: new RegExp(`^${name}`, 'u'),
+    name: (accessibleName) => accessibleName.startsWith(name),
   });
 
 const NO_CONTRAST = { 'color-contrast': { enabled: false }, region: { enabled: false } };
@@ -776,6 +779,40 @@ describe('Automatic reads', () => {
   });
 });
 
+describe('Leaving a channel', () => {
+  it('Read_WhenTheChannelIsLeftBeforeTheSettleDelay_IsStillSentIfThePageIsInFront', async () => {
+    const api = fakeApi(FOUR);
+    const view = renderWorkspace(api);
+    await openLog();
+
+    FakeIntersectionObserver.current()?.show(1, 2, 3, 4);
+    expect(api.putReadState).not.toHaveBeenCalled();
+    view.unmount();
+
+    await waitFor(() => {
+      expect(api.putReadState).toHaveBeenCalledWith(ORG, GENERAL.id, {
+        mode: 'auto',
+        epoch: EPOCH,
+        lastReadSeq: 4,
+        version: 3,
+      });
+    });
+  });
+
+  it('Read_WhenTheChannelIsLeftWhileTheTabIsHidden_IsNotSent', async () => {
+    const api = fakeApi(FOUR);
+    const view = renderWorkspace(api);
+    await openLog();
+    documentVisible = false;
+
+    FakeIntersectionObserver.current()?.show(1, 2, 3, 4);
+    view.unmount();
+    await settle();
+
+    expect(api.putReadState).not.toHaveBeenCalled();
+  });
+});
+
 describe('Marking by hand', () => {
   const press = (init: KeyboardEventInit, target: Element = document.body) => {
     act(() => {
@@ -869,6 +906,27 @@ describe('Marking by hand', () => {
     expect(screen.queryByText(/Replying to/u)).toBeNull();
   });
 
+  it('Escape_ThatClosesTheActionBarOfATap_MarksNothing', async () => {
+    const api = fakeApi(FOUR);
+    renderWorkspace(api);
+    const log = await openLog();
+    const row = rowOf(log, 'message 3');
+
+    // A tap shows the bar; Escape on the row closes it and is used up by that.
+    fireEvent.pointerUp(row, { pointerType: 'touch' });
+    await within(row).findByRole('button', { name: 'More' });
+    press({}, row);
+    await settle();
+
+    expect(within(row).queryByRole('button', { name: 'More' })).toBeNull();
+    expect(api.putReadState).not.toHaveBeenCalled();
+    // The next Escape is nobody's and marks the channel read.
+    press({}, row);
+    await waitFor(() => {
+      expect(api.putReadState).toHaveBeenCalled();
+    });
+  });
+
   it('Escape_WithAModifier_IsLeftAlone', async () => {
     const api = fakeApi(FOUR);
     renderWorkspace(api);
@@ -897,6 +955,22 @@ describe('Marking by hand', () => {
       expect(sidebarItem('random')).not.toHaveClass('bm-item--unread');
     });
     expect(screen.queryByText('99+')).toBeNull();
+  });
+
+  it('ShiftEscape_WithTheEchoOfTheServer_ReadsTheListOnce', async () => {
+    const realtime = fakeRealtime();
+    const api = fakeApi(FOUR);
+    renderWorkspace(api, realtime.client);
+    await openLog();
+
+    press({ shiftKey: true });
+    await waitFor(() => {
+      expect(api.markAllRead).toHaveBeenCalled();
+    });
+    realtime.emit('ReadStatesReset', { orgId: ORG, accountId: OWN_ID, epoch: EPOCH });
+    await settle(1500);
+
+    expect(api.listConversations).toHaveBeenCalledTimes(2);
   });
 
   it('ShiftEscape_WhenTheServerRefuses_ChangesNothing', async () => {
@@ -1070,6 +1144,7 @@ describe('Live read state', () => {
     expect(api.listConversations).toHaveBeenCalledTimes(1);
 
     realtime.emit('ReadStatesReset', { orgId: ORG, accountId: OWN_ID, epoch: EPOCH });
+    await settle(1100);
 
     await waitFor(() => {
       expect(api.listConversations).toHaveBeenCalledTimes(2);
@@ -1145,6 +1220,24 @@ describe('Seen', () => {
     const log = await openLog();
 
     expect(await within(log).findByText('Seen')).toBeInTheDocument();
+  });
+
+  it('Seen_InAChannel_IsReadAgainEveryHalfMinuteOnlyWhileTheMessageIsOnScreen', async () => {
+    const api = fakeApi(FOUR);
+    renderWorkspace(api);
+    const log = await openLog();
+    await within(log).findByText('Seen · 24');
+    expect(api.getSeen).toHaveBeenCalledTimes(1);
+
+    // Scrolled away from the message: no poll.
+    FakeIntersectionObserver.current()?.show(1, 2);
+    await settle(65_000);
+    expect(api.getSeen).toHaveBeenCalledTimes(1);
+
+    // The message is in view: the count is read again every 30 seconds.
+    FakeIntersectionObserver.current()?.show(3, 4);
+    await settle(31_000);
+    expect(api.getSeen).toHaveBeenCalledTimes(2);
   });
 
   it('Seen_WhenNobodyHas_ShowsNothing', async () => {
