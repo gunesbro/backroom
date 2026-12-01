@@ -312,12 +312,16 @@ public static class MessagingEndpoints
     private static ReactionResponse[]? ToReactions(IReadOnlyList<ReactionSummary>? reactions) =>
         reactions is null ? null : [.. reactions.Select(reaction => new ReactionResponse(reaction.Emoji, reaction.Count, reaction.ReactedByMe, reaction.Sample))];
 
+    // Absent while the pins flag is off, null for an unpinned message and a tombstone, otherwise who pinned it and when.
+    private static PinResponse? ToPin(PinState? state) =>
+        state is null ? null : state.Pin is { } pin ? new PinResponse(pin.By, pin.At) : PinResponse.NotPinned;
+
     // A tombstone answers with its numbers and times only (docs/adr/0011): no author, no client id, no content.
     private static MessageResponse ToResponse(MessageEntry message) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions))
-        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null);
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned))
+        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, Pinned: ToPin(message.Pinned));
 
     private static SentMessageResponse ToResponse(MessageEntry message, string epoch) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions))
-        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, epoch);
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned))
+        : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, epoch, Pinned: ToPin(message.Pinned));
 }

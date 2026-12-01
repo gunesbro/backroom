@@ -37,7 +37,10 @@ public sealed class MessagePinTests(PostgresDatabase database, KeycloakRealm key
         (await QuerySingleAsync("SELECT version_seq, seq FROM messaging.messages WHERE id = $1", messageId)).Should().Equal(2L, 1L);
         (await QuerySingleAsync("SELECT change_seq, last_message_seq FROM messaging.conversations WHERE id = $1", channelId)).Should().Equal(2L, 1L);
         var live = Publisher.Pins.Should().ContainSingle().Which;
-        live.Should().Be(new Backroom.Modules.Realtime.Contracts.PinChangedPayload(organizationId, channelId, messageId, 2, 2, s_epoch));
+        live.Should().BeEquivalentTo(new Backroom.Modules.Realtime.Contracts.PinChangedPayload(organizationId, channelId, messageId, 2, 2, live.Pinned, s_epoch));
+        live.Pinned.Should().NotBeNull();
+        live.Pinned!.By.Should().Be(alice);
+        DateTimeOffset.Parse(live.Pinned.At, CultureInfo.InvariantCulture).Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
         (await OutboxAsync(organizationId)).Should().NotContain(entry => entry.Type.Contains("pin", StringComparison.Ordinal), "the contract lists no integration event for pins");
     }
 
@@ -75,6 +78,7 @@ public sealed class MessagePinTests(PostgresDatabase database, KeycloakRealm key
         (await QuerySingleAsync("SELECT version_seq FROM messaging.messages WHERE id = $1", messageId)).Should().Equal(3L);
         (await QuerySingleAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channelId)).Should().Equal(3L);
         Publisher.Pins.Select(pin => pin.ChangeSeq).Should().Equal(2L, 3L);
+        Publisher.Pins.Select(pin => pin.Pinned is null).Should().Equal(false, true);
     }
 
     [Fact]

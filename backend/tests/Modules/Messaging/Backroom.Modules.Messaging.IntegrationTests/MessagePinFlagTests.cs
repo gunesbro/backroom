@@ -32,4 +32,23 @@ public sealed class MessagePinFlagTests(PostgresDatabase database, KeycloakRealm
         (await QuerySingleAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channelId)).Should().Equal(1L);
         Publisher.Pins.Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task Read_WhenTheFlagIsOff_CarriesNoPinEvenForAStoredOneAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var channelId = await CreateChannelAsync(organizationId, Alice, "General");
+        var sent = await SendMessageAsync(organizationId, channelId, Alice, "has a stored pin");
+        var messageId = sent["id"]!.GetValue<Guid>();
+        await ExecuteAsync(
+            "INSERT INTO messaging.pins (org_id, conversation_id, message_id, pinned_by, pinned_at) VALUES ($1, $2, $3, $4, now())",
+            organizationId, channelId, messageId, await AccountAsync(Alice));
+
+        using var page = await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages", Alice);
+        using var around = await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages?around={messageId}", Alice);
+
+        (await page.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain("pinned");
+        (await around.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain("pinned");
+        sent.AsObject().ContainsKey("pinned").Should().BeFalse("the send answer carries none either");
+    }
 }
