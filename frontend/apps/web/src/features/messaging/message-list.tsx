@@ -113,6 +113,10 @@ export function MessageList({
   onReply,
   reacting,
   pinning,
+  onViewed,
+  newFromId,
+  onMarkUnread,
+  seenLine,
   detached = false,
   onJumpToLatest,
   onJumpUnloaded,
@@ -148,6 +152,17 @@ export function MessageList({
   reacting?: MessageReacting | undefined;
   /** Pinning (Phase 2 step 10); absent without it or without the right: no pin button in the action bar. */
   pinning?: MessagePinning | undefined;
+  /**
+   * Read state (Phase 2 step 11): told the highest and the lowest `seq` among the messages that are on screen (half
+   * of the row or more in view), whenever either changes; 0 and 0 when none is. Absent: nothing is observed.
+   */
+  onViewed?: ((highest: number, lowest: number) => void) | undefined;
+  /** The message the "Yeni" line goes above (the first one unread when the conversation was opened). */
+  newFromId?: string | undefined;
+  /** Marks the conversation unread from a message on (Alt+click, and the message menu); absent without read state. */
+  onMarkUnread?: ((message: Message) => void) | undefined;
+  /** Who has seen the person's own message (a count, or names): the text under that one message. */
+  seenLine?: { messageId: string; text: string } | undefined;
   /**
    * The rows are a window in the history, not the newest messages (after a jump, or after reading far back): the list
    * does not follow new messages, and offers to go back to the newest ones (`onJumpToLatest`).
@@ -298,6 +313,67 @@ export function MessageList({
     // New messages below a view that stays where it is move it away from the end without a scroll event.
     updateFar(element);
   }, [rows, total, updateFar, virtualizer, anchorAt, detached]);
+
+  // Which messages are on screen, for automatic reads (Phase 2 step 11): one observer for the log, which watches the
+  // rows that are drawn (they come and go with the scroll). It tells the owner the highest seq in view when that changes.
+  const onViewedRef = useRef(onViewed);
+  onViewedRef.current = onViewed;
+  const observing = onViewed !== undefined;
+  useEffect(() => {
+    const root = scrollRef.current;
+    const list = root?.querySelector('ol');
+    if (!observing || !root || !list || typeof IntersectionObserver === 'undefined') return;
+    const inView = new Map<Element, number>();
+    const watched = new Set<Element>();
+    let told = 0;
+    let toldLowest = 0;
+    const tell = () => {
+      const highest = Math.max(0, ...inView.values());
+      const lowest = inView.size === 0 ? 0 : Math.min(...inView.values());
+      if (highest === told && lowest === toldLowest) return;
+      told = highest;
+      toldLowest = lowest;
+      onViewedRef.current?.(highest, lowest);
+    };
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const seq = Number((entry.target as HTMLElement).dataset['seq']);
+          const half = entry.rootBounds ? entry.rootBounds.height / 2 : Number.POSITIVE_INFINITY;
+          // A row taller than half the log counts when half the log is filled by it.
+          const shown =
+            entry.isIntersecting && (entry.intersectionRatio >= 0.5 || entry.intersectionRect.height >= half);
+          if (shown && Number.isFinite(seq)) inView.set(entry.target, seq);
+          else inView.delete(entry.target);
+        }
+        tell();
+      },
+      { root, threshold: [0, 0.25, 0.5, 0.75, 1] },
+    );
+    const sync = () => {
+      for (const row of list.querySelectorAll<HTMLElement>('li[data-seq]')) {
+        if (watched.has(row)) continue;
+        watched.add(row);
+        observer.observe(row);
+      }
+      for (const row of watched) {
+        if (row.isConnected) continue;
+        watched.delete(row);
+        observer.unobserve(row);
+        inView.delete(row);
+      }
+      tell();
+    };
+    sync();
+    // Only the rows entering and leaving the page matter; scrolling alone changes nothing here.
+    const mutations = new MutationObserver(sync);
+    mutations.observe(list, { childList: true });
+    return () => {
+      mutations.disconnect();
+      observer.disconnect();
+      if (told !== 0) onViewedRef.current?.(0, 0);
+    };
+  }, [observing]);
 
   const items = virtualizer.getVirtualItems();
   // Day keys and texts are formatted once per message time and language, not on every scroll; today and yesterday
@@ -591,12 +667,18 @@ export function MessageList({
                 role="none"
                 ref={virtualizer.measureElement}
                 data-index={item.index}
+                data-seq={row.message?.seq}
                 className="bm-row"
                 style={{ transform: `translateY(${String(item.start)}px)` }}
               >
                 {newDay && (
                   <p className="bm-day">
                     <span>{dayLabel}</span>
+                  </p>
+                )}
+                {newFromId !== undefined && row.message?.id === newFromId && (
+                  <p className="bm-newline">
+                    <span>{t('newLine')}</span>
                   </p>
                 )}
                 <MessageRow
@@ -616,6 +698,12 @@ export function MessageList({
                   onReply={onReply}
                   reacting={reacting}
                   pinning={pinning}
+                  onMarkUnread={onMarkUnread}
+                  seenText={
+                    seenLine !== undefined && row.message?.id === seenLine.messageId
+                      ? seenLine.text
+                      : undefined
+                  }
                   onJump={jump}
                   quoteReachable={
                     row.message?.replyTo !== undefined &&
@@ -727,6 +815,7 @@ function MessageActions({
   onReply,
   onReact,
   onPin,
+  onMarkUnread,
 }: {
   message: Message | undefined;
   editing: MessageEditing | undefined;
@@ -736,6 +825,8 @@ function MessageActions({
   onReact: ((emoji: string) => void) | undefined;
   /** Pins this message, or takes its pin away (`pinned`: it is pinned now): the pin button is drawn. */
   onPin: { pinned: boolean; toggle: () => void } | undefined;
+  /** Marks the conversation unread from this message on: the menu's first item. */
+  onMarkUnread: (() => void) | undefined;
 }) {
   const t = useTranslate(messages);
   const [picking, setPicking] = useState(false);
@@ -745,6 +836,16 @@ function MessageActions({
     if (returnFocus) reactRef.current?.focus();
   }, []);
   const entries: MenuEntry[] = [];
+  if (onMarkUnread) {
+    entries.push({
+      kind: 'item',
+      id: 'markUnread',
+      label: t('markUnread'),
+      shortcut: t('markUnreadShortcut'),
+      onSelect: onMarkUnread,
+    });
+  }
+
   if (editing && message) {
     if (editableBlocks(message.blocks, message.text) !== null) {
       entries.push({
@@ -860,6 +961,8 @@ const MessageRow = memo(function MessageRow({
   onReply,
   reacting,
   pinning,
+  onMarkUnread,
+  seenText,
   onJump,
   quoteReachable,
   flash,
@@ -884,6 +987,9 @@ const MessageRow = memo(function MessageRow({
   onReply: ((message: Message) => void) | undefined;
   reacting: MessageReacting | undefined;
   pinning: MessagePinning | undefined;
+  onMarkUnread: ((message: Message) => void) | undefined;
+  /** Who has seen this message (the person's own newest one), when it is known. */
+  seenText: string | undefined;
   onJump: (messageId: string, keyboard: boolean) => void;
   /** The original of this row's quote is in the list, or can be brought into it. */
   quoteReachable: boolean;
@@ -1032,8 +1138,16 @@ const MessageRow = memo(function MessageRow({
           return;
         setTapped((value) => !value);
       }}
+      // Alt+click on a message marks the conversation unread from it (docs/contracts/phase-2.md, flow 3).
+      onClick={(event) => {
+        if (!event.altKey || !onMarkUnread || !message || pending || deleted || row.overlay) return;
+        event.preventDefault();
+        onMarkUnread(message);
+      }}
       onKeyDownCapture={(event) => {
         if (event.key !== 'Escape') return;
+        // Closing the bar that a tap opened is this Escape's use: it must not also mark the channel read.
+        if (tapped) event.preventDefault();
         setTapped(false);
         // From inside the action bar back to the row; Escape elsewhere is left alone.
         // The open menu closes itself first (and returns to its button); the next Escape returns to the row.
@@ -1072,6 +1186,13 @@ const MessageRow = memo(function MessageRow({
             replyTarget && onReply
               ? () => {
                   onReply(replyTarget);
+                }
+              : undefined
+          }
+          onMarkUnread={
+            onMarkUnread && message && !row.overlay
+              ? () => {
+                  onMarkUnread(message);
                 }
               : undefined
           }
@@ -1117,6 +1238,7 @@ const MessageRow = memo(function MessageRow({
           <p className={pending?.status === 'sending' ? 'bm-text bm-text--sending' : 'bm-text'}>{text}</p>
         )}
         {message && !pending && <ReactionChips message={message} nameOf={nameOf} reacting={reacting} />}
+        {seenText && <p className="bm-seen">{seenText}</p>}
         {pending?.status === 'sending' && <p className="bm-message__state ph-muted">{t('sending')}</p>}
         {pending?.status === 'failed' && (
           <p className="bm-message__state bm-message__error">

@@ -125,6 +125,9 @@ function fakeApi(
     listConversationMembers: () => Promise.resolve({ members: [], next: null }),
     addConversationMembers: vi.fn(),
     transferOwnership: vi.fn(),
+    putReadState: vi.fn(),
+    markAllRead: vi.fn(),
+    getSeen: vi.fn(),
     listMyPermissions: () => Promise.resolve([]),
     listMessages: vi.fn((_org: string, conversationId: string) =>
       Promise.resolve({

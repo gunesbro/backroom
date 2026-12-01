@@ -769,6 +769,15 @@ body {
   color: var(--ph-muted);
 }
 
+.ph-menu__kbd {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline-start: var(--ph-space-10);
+  font: inherit;
+  font-size: 11px;
+  color: var(--ph-muted);
+}
+
 .ph-menu__check {
   display: inline-flex;
   color: var(--ph-accent-strong);

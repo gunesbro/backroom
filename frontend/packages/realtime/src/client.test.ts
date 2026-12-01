@@ -642,6 +642,39 @@ describe('RealtimeClient typing', () => {
     }
   });
 
+  it('ReadStateEvents_OfTheAccountGroup_AreDeliveredWithoutAConversationSubscription', async () => {
+    const { client, hubs } = await joined();
+    const seen: string[] = [];
+    client.on('ReadStateChanged', (event) => {
+      seen.push(`read:${event.conversationId}:${String(event.lastReadSeq)}:${String(event.version)}`);
+    });
+    client.on('SeenChanged', (event) => {
+      seen.push(`seen:${event.conversationId}:${String(event.seenUpToSeq)}`);
+    });
+    client.on('ReadStatesReset', (event) => {
+      seen.push(`reset:${event.orgId}`);
+    });
+
+    hubs[0]?.emit('ReadStateChanged', {
+      orgId: 'o1',
+      conversationId: 'other',
+      accountId: 'a1',
+      lastReadSeq: 5,
+      version: 2,
+      epoch: 'e1',
+    });
+    hubs[0]?.emit('SeenChanged', {
+      orgId: 'o1',
+      conversationId: 'other',
+      accountId: 'a2',
+      seenUpToSeq: 7,
+      epoch: 'e1',
+    });
+    hubs[0]?.emit('ReadStatesReset', { orgId: 'o1', accountId: 'a1', epoch: 'e1' });
+
+    expect(seen).toEqual(['read:other:5:2', 'seen:other:7', 'reset:o1']);
+  });
+
   it('UserTyping_ForAConversationTheClientNoLongerWants_IsNotDelivered', async () => {
     const { client, hubs } = await joined();
     const seen: string[] = [];

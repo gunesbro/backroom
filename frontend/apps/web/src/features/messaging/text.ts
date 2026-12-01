@@ -53,3 +53,34 @@ export function truncateQuote(text: string): string {
 
   return text.slice(0, end);
 }
+
+/** The ending a number's last spoken word takes after "'" in Turkish ("-den"), by the digit it ends with. */
+const ABLATIVE_BY_DIGIT = ['dan', 'den', 'den', 'ten', 'ten', 'ten', 'dan', 'den', 'den', 'dan'] as const;
+/** The same for the round tens of a minute: on, yirmi, otuz, kırk, elli. */
+const ABLATIVE_BY_TENS = ['dan', 'dan', 'den', 'dan', 'tan', 'den'] as const;
+
+/**
+ * "10:12'den beri": the Turkish ablative ending depends on how the last number is spoken ("on iki" takes -den, "on
+ * üç" -ten, "on altı" -dan), so it is worked out from the time that ends the text (a minute, or the hour when the
+ * minutes are 00; texts without such a time take -den).
+ */
+export function turkishSince(time: string): string {
+  const match = /(\d{1,2})[:.](\d{2})$/u.exec(time);
+  let ending = 'den';
+  if (match) {
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (minute !== 0) {
+      ending =
+        minute % 10 === 0
+          ? (ABLATIVE_BY_TENS[minute / 10] ?? 'den')
+          : (ABLATIVE_BY_DIGIT[minute % 10] ?? 'den');
+    } else if (hour % 10 === 0) {
+      ending = hour === 20 ? 'den' : 'dan';
+    } else {
+      ending = ABLATIVE_BY_DIGIT[hour % 10] ?? 'den';
+    }
+  }
+
+  return `${time}'${ending} beri`;
+}

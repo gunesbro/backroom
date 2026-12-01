@@ -9,6 +9,8 @@ export class ApiError extends Error {
     readonly retryAfterSeconds?: number,
     /** The problem's fixed `reason` token (never text from the request), when the server names one. */
     readonly reason?: string,
+    /** The problem's small scalar extension members (numbers and short strings), such as a stale answer's state. */
+    readonly extensions?: Readonly<Record<string, number | string>>,
   ) {
     super(`HTTP ${String(status)} ${code}`);
     this.name = 'ApiError';
@@ -119,6 +121,7 @@ async function requestOnce<T>(
       problemCode(text, response.status),
       retryAfter(response.headers),
       problemReason(text),
+      problemExtensions(text),
     );
   }
 
@@ -143,6 +146,26 @@ function problemReason(text: string): string | undefined {
   }
 
   return undefined;
+}
+
+const MAX_EXTENSIONS = 16;
+
+/** The problem's top-level numbers and short strings (a stale read state carries its current one this way). */
+function problemExtensions(text: string): Record<string, number | string> | undefined {
+  try {
+    const problem: unknown = JSON.parse(text);
+    if (typeof problem !== 'object' || problem === null) return undefined;
+    const scalars = Object.entries(problem)
+      .filter(
+        (entry): entry is [string, number | string] =>
+          (typeof entry[1] === 'number' && Number.isFinite(entry[1])) ||
+          (typeof entry[1] === 'string' && entry[1].length <= 64),
+      )
+      .slice(0, MAX_EXTENSIONS);
+    return Object.fromEntries(scalars);
+  } catch {
+    return undefined;
+  }
 }
 
 function problemCode(text: string, status: number): string {

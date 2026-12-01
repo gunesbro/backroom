@@ -198,6 +198,20 @@ type Key =
   | 'cancelReply'
   | 'repliedMessage'
   | 'jumpToLatest'
+  | 'newLine'
+  | 'unreadBanner'
+  | 'unreadBannerOne'
+  | 'unreadSince'
+  | 'markRead'
+  | 'goToFirstUnread'
+  | 'markUnread'
+  | 'markUnreadShortcut'
+  | 'unreadMessagesOne'
+  | 'unreadMessagesMany'
+  | 'unreadMessagesMore'
+  | 'seen'
+  | 'seenCount'
+  | 'seenBy'
   | 'repliedMessageName'
   | 'messageUnavailable'
   | 'replyGone'
@@ -409,6 +423,20 @@ export const messages: Messages<Key> = {
     cancelReply: 'Cancel reply',
     repliedMessage: 'Replied message: {name}: {text}',
     jumpToLatest: 'Jump to latest',
+    newLine: 'New',
+    unreadBanner: '{count} new messages',
+    unreadBannerOne: '1 new message',
+    unreadSince: 'since {time}',
+    markRead: 'Mark as read',
+    goToFirstUnread: 'Go to first unread',
+    markUnread: 'Mark as unread',
+    markUnreadShortcut: 'Alt+click',
+    unreadMessagesOne: '1 unread message',
+    unreadMessagesMany: '{count} unread messages',
+    unreadMessagesMore: 'More than 99 unread messages',
+    seen: 'Seen',
+    seenCount: 'Seen · {count}',
+    seenBy: 'Seen · {names}',
     repliedMessageName: 'Replied message: {name}',
     messageUnavailable: 'This message can no longer be shown.',
     replyGone: 'The message you replied to was deleted or no longer exists. Your message was not sent.',
@@ -617,6 +645,21 @@ export const messages: Messages<Key> = {
     cancelReply: 'Yanıtı iptal et',
     repliedMessage: 'Yanıtlanan mesaj: {name}: {text}',
     jumpToLatest: 'Son mesajlara dön',
+    newLine: 'Yeni',
+    unreadBanner: '{count} yeni mesaj',
+    unreadBannerOne: '1 yeni mesaj',
+    // Not used by the Turkish text: the suffix depends on the time (see turkishSince in text.ts).
+    unreadSince: "{time}'den beri",
+    markRead: 'Okundu say',
+    goToFirstUnread: 'İlk okunmamışa git',
+    markUnread: 'Okunmadı olarak işaretle',
+    markUnreadShortcut: 'Alt+tık',
+    unreadMessagesOne: '1 okunmamış mesaj',
+    unreadMessagesMany: '{count} okunmamış mesaj',
+    unreadMessagesMore: "99'dan fazla okunmamış mesaj",
+    seen: 'Görüldü',
+    seenCount: 'Görüldü · {count}',
+    seenBy: 'Görüldü · {names}',
     repliedMessageName: 'Yanıtlanan mesaj: {name}',
     messageUnavailable: 'Bu mesaj artık görüntülenemiyor.',
     replyGone: 'Yanıt verdiğin mesaj silindi ya da artık yok. Mesajın gönderilmedi.',

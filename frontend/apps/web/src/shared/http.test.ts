@@ -137,3 +137,36 @@ describe('requestJson reason', () => {
     await expect(requestJson('/api', token)).rejects.toMatchObject({ reason: undefined });
   });
 });
+
+describe('requestJson extensions', () => {
+  it('Request_WhenAProblemCarriesScalarMembers_ThrowsThemAndNothingElse', async () => {
+    respond(
+      JSON.stringify({
+        code: 'messaging.read_state_stale',
+        lastReadSeq: 10,
+        version: 7,
+        epoch: 'e1',
+        nested: { a: 1 },
+        long: 'x'.repeat(65),
+        list: [1],
+      }),
+      { status: 409 },
+    );
+
+    const error = await requestJson('/api', token).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).extensions).toEqual({
+      code: 'messaging.read_state_stale',
+      lastReadSeq: 10,
+      version: 7,
+      epoch: 'e1',
+    });
+  });
+
+  it('Request_WhenTheBodyIsNotAProblem_ThrowsNoExtensions', async () => {
+    respond('<html>bad gateway</html>', { status: 502 });
+
+    await expect(requestJson('/api', token)).rejects.toMatchObject({ extensions: undefined });
+  });
+});

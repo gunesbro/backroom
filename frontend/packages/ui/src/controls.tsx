@@ -189,6 +189,8 @@ export type MenuEntry =
       /** Shown and described, but cannot be chosen (an automatic state, for example); its detail says why. */
       disabled?: boolean;
       onSelect?: () => void;
+      /** The shortcut that does the same, shown at the end of the row (not part of the item's name). */
+      shortcut?: string;
       /** Danger style (sign out, leave). */
       danger?: boolean;
     }
@@ -358,6 +360,11 @@ export function MenuButton({
             {entry.label}
             {entry.detail && <small>{entry.detail}</small>}
           </span>
+          {entry.shortcut && (
+            <kbd className="ph-menu__kbd" aria-hidden="true">
+              {entry.shortcut}
+            </kbd>
+          )}
           {entry.soon && (
             <span id={soonId} className="ph-menu__soon" aria-hidden="true">
               {entry.soon}

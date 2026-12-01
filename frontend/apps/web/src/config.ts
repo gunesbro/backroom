@@ -70,6 +70,11 @@ export const config = {
    * no line is shown. On in development.
    */
   typingEnabled: import.meta.env.VITE_TYPING_ENABLED === 'true',
+  /**
+   * Feature flag: read state (Phase 2 step 11), with the cells' `Features:ReadState`. Off: no unread counts, "Yeni"
+   * line, banner, automatic reads, Esc shortcuts or seen line, whatever the server sends. On in development.
+   */
+  readStateEnabled: import.meta.env.VITE_READ_STATE_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

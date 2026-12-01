@@ -27,6 +27,12 @@ export const messagesKey = (orgId: string, conversationId: string) =>
 export const pinsKey = (orgId: string, conversationId: string) =>
   ['orgs', orgId, 'conversations', conversationId, 'pins'] as const;
 
+/** Who has seen the person's own message (under the conversation's scope, so leaving it drops them). */
+export const seenKey = (orgId: string, conversationId: string, messageId: string) =>
+  ['orgs', orgId, 'conversations', conversationId, 'seen', messageId] as const;
+export const seenScopeKey = (orgId: string, conversationId: string) =>
+  ['orgs', orgId, 'conversations', conversationId, 'seen'] as const;
+
 export type ConversationPages = InfiniteData<ConversationPage, string | undefined>;
 
 /** At most this many pages of the organization's members (100 each) are held, for names and for choosing people. */
@@ -315,5 +321,31 @@ export function usePins(api: MessagingApi, orgId: string, conversationId: string
     getNextPageParam: (last) => last.next ?? undefined,
     // The panel is opened now and then; a list read a moment ago is good enough, and live events keep it current.
     staleTime: 30_000,
+  });
+}
+
+/** Channels count the people who have seen a message again this often while it is on screen (a live hint comes in DMs only). */
+export const SEEN_REFRESH_MS = 30_000;
+
+/**
+ * Who has seen one of the person's own messages (docs/contracts/phase-2.md, flow 3, "Seen"): read lazily for the one
+ * message the view shows it for; `SeenChanged` (DMs, group DMs) invalidates it, and a channel's count is read again
+ * every 30 seconds while the page is in front. A refusal (read state off, not the author) is not retried.
+ */
+export function useSeen(
+  api: MessagingApi,
+  orgId: string,
+  conversationId: string,
+  messageId: string | undefined,
+  poll: boolean,
+) {
+  return useQuery({
+    queryKey: seenKey(orgId, conversationId, messageId ?? ''),
+    queryFn: ({ signal }) => api.getSeen(orgId, messageId ?? '', signal),
+    enabled: messageId !== undefined,
+    staleTime: 10_000,
+    retry: false,
+    refetchInterval: poll ? SEEN_REFRESH_MS : false,
+    refetchIntervalInBackground: false,
   });
 }
