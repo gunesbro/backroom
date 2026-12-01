@@ -28,7 +28,7 @@
     "@tanstack/react-virtual": "3.14.26",
     "@tauri-apps/api": "2.12.5",
     "lexical": "0.53.0",
-    "livekit-client": "2.24.1",
+    "livekit-client": "2.25.0",
     "oidc-client-ts": "3.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
