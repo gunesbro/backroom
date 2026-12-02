@@ -1,6 +1,6 @@
 # Backroom
 
-Backroom: privacy-first team workspace. Team messaging, a virtual office and drop-in voice and video rooms in one app. Web and desktop (Tauri) first; mobile later. Code and commands still use the code name "Backroom" for now.
+Backroom: privacy-first team workspace. Team messaging, a virtual office and drop-in voice and video rooms in one app. Web and desktop (Tauri) first; mobile later.
 
 Backroom is source-available under PolyForm Noncommercial 1.0.0. It is not open source; see [License](#license).
 
@@ -13,7 +13,19 @@ Backroom is source-available under PolyForm Noncommercial 1.0.0. It is not open 
 
 ## Status
 
-Phase 0 (preparation): repository skeleton, local orchestration, CI and the Tauri desktop spike. See the roadmap in the requirements.
+Not released yet. Phases 0 (preparation) and 1 (identity, organizations and a first messaging slice over the control plane and two cells) are done. Phase 2 (messaging core) is in progress. See the roadmap in the requirements and the contract in [docs/contracts/phase-2.md](docs/contracts/phase-2.md).
+
+Working so far, on the web and desktop apps:
+
+- Sign-in through Keycloak (the desktop app through the system browser), organizations and email invitations
+- Public and private channels with members and management, archiving
+- Rich text messages with mentions and links; edit and delete; reply with a quote; reactions; pins
+- Threads: the side panel, "also send to channel", following and the followed threads view
+- Read state, unread counts and "seen"; live updates over SignalR with catch-up after reconnecting
+- Account status and presence, typing indicators, in-app notifications
+- File uploads with malware scanning (server side; attachments in messages come later)
+
+Still to come in Phase 2 include DMs and group DMs, attachments, search, forwarding, polls, scheduled messages and reminders. Unfinished features stay behind feature flags (`Features:*` on the server, `VITE_*_ENABLED` in the web app); the local AppHost and `frontend/apps/web/.env.development` turn on everything that is ready to try.
 
 ## Development setup (Windows)
 
