@@ -13,6 +13,8 @@ import {
   type FollowedThread,
   type FollowedThreadPage,
   type Message,
+  type MessageCursor,
+  type MessagePage,
   type MessagingApi,
   type SentReply,
 } from './api';
@@ -1426,7 +1428,13 @@ describe('Followed threads', () => {
         threads: options.unread ? all.filter(onlyUnread) : all,
         next: null,
       });
-  const entry = () => screen.findByRole('button', { name: /^Threads/ });
+  // The entry is a button once the server has answered; until then it is the placeholder (disabled).
+  const entry = () =>
+    waitFor(() => {
+      const button = screen.getByRole('button', { name: /^Threads/ });
+      expect(button).not.toHaveAttribute('aria-disabled');
+      return button;
+    });
   const openView = async () => {
     fireEvent.click(await entry());
     return screen.findByRole('region', { name: /Threads/ });
@@ -1657,6 +1665,260 @@ describe('Followed threads', () => {
       },
       { timeout: 3000 },
     );
+  });
+
+  const lateRoots = (extra: Partial<MessagingApi> = {}) => fakeApi(extra);
+
+  it('Entry_BeforeTheFirstAnswer_IsThePlaceholder', async () => {
+    renderWorkspace(
+      fakeApi({ listFollowedThreads: vi.fn(() => new Promise<FollowedThreadPage>(() => undefined)) }),
+    );
+    await openLog();
+    await settle();
+
+    expect(screen.getByRole('button', { name: 'Threads' })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('Entry_AfterThreadsAreOff_IsNeverReadAgainByLiveEvents', async () => {
+    const realtime = fakeRealtime();
+    const list = vi.fn(() => Promise.reject(new ApiError(404, 'messaging.threads_unavailable')));
+    renderWorkspace(fakeApi({ listFollowedThreads: list }), realtime.client);
+    await openLog();
+    await settle();
+
+    realtime.emit('ThreadSummaryChanged', live.summary(3, 30));
+    realtime.emit('MessagePosted.v2', live.postedReply('r-3', 3, 'one more'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, THREADS_REFRESH_DELAY_MS + 300));
+    });
+
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('Marker_ABurstOfTwentyEvents_MakesOneRead', async () => {
+    const realtime = fakeRealtime();
+    const list = vi.fn(answers([followed(THREAD, {}, 0)]));
+    renderWorkspace(fakeApi({ listFollowedThreads: list }), realtime.client);
+    await openLog();
+    await entry();
+
+    for (let at = 0; at < 10; at += 1) {
+      realtime.emit('ThreadSummaryChanged', live.summary(3 + at, 30 + at));
+      realtime.emit('MessagePosted.v2', live.postedReply(`r-${String(at + 10)}`, at + 10, 'x'));
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, THREADS_REFRESH_DELAY_MS + 300));
+    });
+
+    expect(list.mock.calls.filter(([, options]) => options.limit === 1)).toHaveLength(2);
+  });
+
+  it('Marker_ForAThreadTheRootSaysIsNotFollowed_IsNotReadAgain', async () => {
+    const realtime = fakeRealtime();
+    const list = vi.fn(answers([]));
+    renderWorkspace(
+      fakeApi({ listFollowedThreads: list }, [
+        message(1),
+        message(3, { thread: { ...THREAD_SUMMARY, following: false } }),
+      ]),
+      realtime.client,
+    );
+    await openLog();
+    await entry();
+
+    realtime.emit('ThreadSummaryChanged', live.summary(3, 30));
+    realtime.emit('MessagePosted.v2', live.postedReply('r-3', 3, 'one more'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, THREADS_REFRESH_DELAY_MS + 300));
+    });
+
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('Item_PreviewOfARoot_FollowsItsLiveEditAndDelete', async () => {
+    const realtime = fakeRealtime();
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD)])) }), realtime.client);
+    await openLog();
+    const view = await openView();
+    await within(view).findByText('message 3');
+
+    realtime.emit('MessageEdited', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      messageId: 'm-3',
+      versionSeq: 50,
+      changeSeq: 50,
+      blocks: paragraph('rewritten root'),
+      text: 'rewritten root',
+      editedAt: '2026-11-22T11:00:00Z',
+      epoch: 'e1',
+    });
+    expect(await within(view).findByText('rewritten root')).toBeInTheDocument();
+
+    realtime.emit('MessageDeleted', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      messageId: 'm-3',
+      versionSeq: 60,
+      changeSeq: 60,
+      epoch: 'e1',
+    });
+    expect(await within(view).findByText('This message was deleted')).toBeInTheDocument();
+    expect(within(view).queryByText('rewritten root')).toBeNull();
+  });
+
+  it('View_WhenTheConversationIsLost_DropsItsThreads', async () => {
+    const realtime = fakeRealtime();
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD)])) }), realtime.client);
+    await openLog();
+    const view = await openView();
+    await within(view).findByText('message 3');
+
+    realtime.emit('MembershipChanged', { orgId: ORG, conversationId: GENERAL.id, change: 'removed' });
+
+    expect(await within(view).findByText("You aren't following any threads yet.")).toBeInTheDocument();
+    expect(within(view).queryByText('message 3')).toBeNull();
+  });
+
+  it('View_RootsFromOtherConversations_AreReadThreeAtATime', async () => {
+    let running = 0;
+    let most = 0;
+    const releases: (() => void)[] = [];
+    const base = lateRoots();
+    const api = lateRoots({
+      listFollowedThreads: vi.fn(
+        answers(
+          [1, 2, 3, 4, 5].map((at) =>
+            followed(`t-${String(at)}`, { conversationId: 'c-other', rootMessageId: `x-${String(at)}` }),
+          ),
+        ),
+      ),
+      listMessages: vi.fn(
+        (org: string, conversationId: string, cursor: MessageCursor, signal?: AbortSignal) => {
+          if (conversationId !== 'c-other' || cursor === undefined || !('around' in cursor)) {
+            return base.listMessages(org, conversationId, cursor, signal);
+          }
+
+          const id = cursor.around;
+          running += 1;
+          most = Math.max(most, running);
+          return new Promise<MessagePage>((resolve) => {
+            releases.push(() => {
+              running -= 1;
+              resolve({
+                messages: [message(1, { id, text: `root ${id}`, blocks: paragraph(`root ${id}`) })],
+                next: null,
+              });
+            });
+          });
+        },
+      ),
+    });
+    renderWorkspace(api);
+    await openLog();
+    const view = await openView();
+
+    await waitFor(() => {
+      expect(releases).toHaveLength(3);
+    });
+    await settle();
+    expect(releases).toHaveLength(3);
+    act(() => {
+      releases[0]?.();
+    });
+    await waitFor(() => {
+      expect(releases).toHaveLength(4);
+    });
+    act(() => {
+      for (const release of releases.slice(1)) release();
+    });
+    await waitFor(() => {
+      expect(releases).toHaveLength(5);
+    });
+    act(() => {
+      releases[4]?.();
+    });
+    expect(await within(view).findByText('root x-5')).toBeInTheDocument();
+    expect(most).toBe(3);
+  });
+
+  it('View_WhenTheNextPageFails_OffersToTryAgain', async () => {
+    const list = vi
+      .fn<MessagingApi['listFollowedThreads']>()
+      .mockResolvedValueOnce({ threads: [], next: null })
+      .mockResolvedValueOnce({ threads: [followed('t-a', { rootMessageId: 'm-3' })], next: 'cursor-1' })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ threads: [followed('t-b', { rootMessageId: 'm-1' })], next: null });
+    renderWorkspace(fakeApi({ listFollowedThreads: list }));
+    await openLog();
+    const view = await openView();
+
+    expect(await within(view).findByText("Couldn't load your threads.")).toBeInTheDocument();
+    expect(within(view).getByText('message 3')).toBeInTheDocument();
+    fireEvent.click(within(view).getByRole('button', { name: 'Try again' }));
+
+    expect(await within(view).findByText('message 1')).toBeInTheDocument();
+  });
+
+  it('View_Items_SayWhereTheyAreInTheList', async () => {
+    renderWorkspace(
+      fakeApi({
+        listFollowedThreads: vi.fn(answers([followed('t-a'), followed('t-b', { rootMessageId: 'm-1' })])),
+      }),
+    );
+    await openLog();
+    const view = await openView();
+
+    const items = await within(view).findAllByRole('listitem');
+    expect(items[0]).toHaveAttribute('aria-posinset', '1');
+    expect(items[1]).toHaveAttribute('aria-posinset', '2');
+    expect(items[0]).toHaveAttribute('aria-setsize', '2');
+  });
+
+  it('Item_OfAConversationTheSidebarDoesNotList_IsNamedThreadWithoutAHash', async () => {
+    renderWorkspace(
+      fakeApi({
+        listFollowedThreads: vi.fn(answers([followed(THREAD, { conversationId: 'c-other' })])),
+      }),
+    );
+    await openLog();
+    const view = await openView();
+
+    const item = await within(view).findByRole('button', { name: /message 3/ });
+    expect(item).toHaveTextContent('Thread');
+    expect(item).not.toHaveTextContent('#');
+  });
+
+  it('Item_OfAConversationTheSidebarDoesNotList_OpensItWithTheFocusInThePanel', async () => {
+    renderWorkspace(
+      fakeApi({
+        listFollowedThreads: vi.fn(answers([followed(THREAD, { conversationId: 'c-other' })])),
+      }),
+    );
+    await openLog();
+    const view = await openView();
+
+    fireEvent.click(await within(view).findByRole('button', { name: /message 3/ }));
+
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+    await within(panel).findByText('reply 2');
+    expect(within(panel).getByRole('button', { name: 'Close thread' })).toHaveFocus();
+  });
+
+  it('Panel_OpenedFromTheList_ReturnsTheFocusToTheRootsSummaryWhenClosed', async () => {
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD)])) }));
+    await openLog();
+    const view = await openView();
+    fireEvent.click(await within(view).findByRole('button', { name: /message 3/ }));
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+    await within(panel).findByText('reply 2');
+
+    fireEvent.keyDown(within(panel).getByRole('button', { name: 'Close thread' }), { key: 'Escape' });
+
+    const log = await openLog();
+    await waitFor(() => {
+      expect(within(rowOf(log, 'message 3')).getByRole('button', { name: /2 replies/ })).toHaveFocus();
+    });
   });
 
   it('Entry_InTurkish_UsesTheDesignTexts', async () => {

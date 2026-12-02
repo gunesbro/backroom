@@ -13,6 +13,7 @@ import {
   type PinPages,
 } from './queries';
 import { lastSeenSeq, rememberSeq } from './seq-memory';
+import { forgetConversationThreads, threadRootKey } from './threads-list';
 import type {
   ConversationUpdated,
   MessageDeleted,
@@ -255,6 +256,10 @@ export function applyMessageEdited(queryClient: QueryClient, event: MessageEdite
         }
       : undefined;
   changeMessage(queryClient, event.orgId, conversationId, event.messageId, edit);
+  // The followed threads' preview of a root follows its edits.
+  queryClient.setQueryData<Message>(threadRootKey(event.orgId, event.messageId), (root) =>
+    root ? (edit(root) ?? root) : root,
+  );
   changePinned(queryClient, event.orgId, conversationId, event.messageId, edit);
 }
 
@@ -273,6 +278,12 @@ export function applyMessageDeleted(
     event.versionSeq > versionOf(current)
       ? tombstoneOf(current, event.versionSeq, now().toISOString())
       : undefined,
+  );
+  // ...and its delete: the preview shows the tombstone at once.
+  queryClient.setQueryData<Message>(threadRootKey(event.orgId, event.messageId), (root) =>
+    root && event.versionSeq > versionOf(root)
+      ? tombstoneOf(root, event.versionSeq, now().toISOString())
+      : root,
   );
 }
 
@@ -657,6 +668,7 @@ export function noteChannelCreated(queryClient: QueryClient, orgId: string): voi
  * of archived channels, and everything cached about it (details, members, messages) is dropped (docs/contracts/phase-2.md, "Removal").
  */
 export function forgetConversation(queryClient: QueryClient, orgId: string, conversationId: string): void {
+  forgetConversationThreads(queryClient, orgId, conversationId);
   queryClient.setQueryData<ConversationPages>(conversationsKey(orgId), (data) => {
     if (!data?.pages.some((page) => page.conversations.some(({ id }) => id === conversationId))) return data;
     return {

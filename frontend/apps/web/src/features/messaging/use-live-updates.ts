@@ -27,14 +27,8 @@ import {
 } from './live-cache';
 import { config } from '@/config';
 import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } from './queries';
-import {
-  advanceOwnPosition,
-  applyPosition,
-  noteIncoming,
-  readStateOf,
-  scheduleListRefresh,
-} from './read-state';
-import { scheduleThreadsRefresh } from './threads-list';
+import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
+import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './threads-list';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 
@@ -242,7 +236,12 @@ export function useLiveUpdates({
         // its unread count nor its activity mark (a reference row, which does, comes as an event of its own).
         applyLiveMessage(queryClient, eventOrg, replyThread, message);
         // A reply may be unread in a followed thread.
-        if (config.threadsEnabled) scheduleThreadsRefresh(queryClient, eventOrg);
+        if (
+          config.threadsEnabled &&
+          !isKnownUnfollowed(queryClient, eventOrg, channelId, { threadId: replyThread })
+        ) {
+          scheduleThreadsRefresh(queryClient, eventOrg);
+        }
         return;
       }
       // Every cached channel is kept current (nothing happens for one that is not cached).
@@ -273,7 +272,12 @@ export function useLiveUpdates({
       client.on('ThreadSummaryChanged', (event) => {
         if (event.orgId !== latest.current.orgId) return;
         applyThreadSummaryChanged(queryClient, event);
-        if (config.threadsEnabled) scheduleThreadsRefresh(queryClient, event.orgId);
+        if (
+          config.threadsEnabled &&
+          !isKnownUnfollowed(queryClient, event.orgId, event.conversationId, { rootId: event.rootMessageId })
+        ) {
+          scheduleThreadsRefresh(queryClient, event.orgId);
+        }
       }),
       client.on('MessageEdited', (event) => {
         if (event.orgId === latest.current.orgId) applyMessageEdited(queryClient, event);
@@ -294,8 +298,8 @@ export function useLiveUpdates({
         const current = latest.current;
         if (!config.readStateEnabled || event.orgId !== current.orgId) return;
         applyPosition(queryClient, event.orgId, event.conversationId, event, current.ownAccountId);
-        // A conversation the list does not know is a thread: the followed threads and the marker follow it.
-        if (config.threadsEnabled && !readStateOf(queryClient, event.orgId, event.conversationId)) {
+        // The position of a thread the client knows: the followed threads and the marker follow it.
+        if (config.threadsEnabled && isKnownThread(queryClient, event.orgId, event.conversationId)) {
           scheduleThreadsRefresh(queryClient, event.orgId);
         }
       }),

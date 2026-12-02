@@ -4,7 +4,8 @@ import { formatMessageTime, type Locale } from '@backroom/i18n';
 import { Alert, Button, Icon, Spinner, Status } from '@backroom/ui';
 import { EmojiText } from '@/features/emoji';
 import { useTranslate } from '@/shared/locale';
-import type { FollowedThread, MessagingApi } from './api';
+import type { Channel, FollowedThread, MessagingApi } from './api';
+import { ChannelMark } from './channel-mark';
 import { messages } from './messages';
 import { MAX_UNREAD } from './read-state';
 import { formatCount } from './reply-count';
@@ -23,15 +24,15 @@ const LOAD_AHEAD = 4;
 export function ThreadsView({
   api,
   orgId,
-  conversationName,
+  conversation,
   authorName,
   locale,
   onOpen,
 }: {
   api: MessagingApi;
   orgId: string;
-  /** The name of a conversation if the client knows it. */
-  conversationName: (conversationId: string) => string | undefined;
+  /** The conversation as the sidebar lists it, if the client knows it. */
+  conversation: (conversationId: string) => Channel | undefined;
   authorName: (accountId: string) => string;
   locale: Locale;
   onOpen: (thread: FollowedThread) => void;
@@ -53,10 +54,13 @@ export function ThreadsView({
   });
   const virtualItems = virtualizer.getVirtualItems();
   const lastIndex = virtualItems.at(-1)?.index ?? -1;
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
   useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage && lastIndex >= items.length - LOAD_AHEAD) void fetchNextPage();
-  }, [hasNextPage, isFetchingNextPage, lastIndex, items.length, fetchNextPage]);
+    // A page that failed is asked for again by the person (the button below), not in a loop.
+    if (hasNextPage && !isFetchingNextPage && !isError && lastIndex >= items.length - LOAD_AHEAD) {
+      void fetchNextPage();
+    }
+  }, [hasNextPage, isFetchingNextPage, isError, lastIndex, items.length, fetchNextPage]);
 
   return (
     <section className="bm-threads" aria-labelledby={headingId}>
@@ -118,13 +122,15 @@ export function ThreadsView({
                   ref={virtualizer.measureElement}
                   data-index={virtual.index}
                   className="bm-threads__item"
+                  aria-posinset={virtual.index + 1}
+                  aria-setsize={hasNextPage ? -1 : items.length}
                   style={{ transform: `translateY(${String(virtual.start)}px)` }}
                 >
                   <ThreadItem
                     api={api}
                     orgId={orgId}
                     thread={thread}
-                    channel={conversationName(thread.conversationId)}
+                    conversation={conversation(thread.conversationId)}
                     authorName={authorName}
                     locale={locale}
                     onOpen={onOpen}
@@ -133,6 +139,18 @@ export function ThreadsView({
               );
             })}
           </ul>
+          {isError && (
+            <div className="bm-stack">
+              <Alert>{t('threadsLoadFailed')}</Alert>
+              <Button
+                onClick={() => {
+                  void fetchNextPage();
+                }}
+              >
+                {t('tryAgain')}
+              </Button>
+            </div>
+          )}
           {isFetchingNextPage && (
             <Status>
               <Spinner />
@@ -150,7 +168,7 @@ const ThreadItem = memo(function ThreadItem({
   api,
   orgId,
   thread,
-  channel,
+  conversation,
   authorName,
   locale,
   onOpen,
@@ -158,7 +176,7 @@ const ThreadItem = memo(function ThreadItem({
   api: MessagingApi;
   orgId: string;
   thread: FollowedThread;
-  channel: string | undefined;
+  conversation: Channel | undefined;
   authorName: (accountId: string) => string;
   locale: Locale;
   onOpen: (thread: FollowedThread) => void;
@@ -179,7 +197,22 @@ const ThreadItem = memo(function ThreadItem({
         onOpen(thread);
       }}
     >
-      <span className="bm-threads__where ph-muted"># {channel ?? t('thread')}</span>
+      <span className="bm-threads__where ph-muted">
+        {conversation ? (
+          <>
+            {conversation.kind !== 'dm' && conversation.kind !== 'group_dm' && (
+              <ChannelMark
+                isPrivate={conversation.kind === 'private_channel'}
+                label={t('privateChannel')}
+                size={12}
+              />
+            )}{' '}
+            {conversation.name}
+          </>
+        ) : (
+          t('thread')
+        )}
+      </span>
       {rootMessage?.deletedAt ? (
         <span className="bm-threads__text ph-muted">{t('messageDeleted')}</span>
       ) : rootMessage ? (

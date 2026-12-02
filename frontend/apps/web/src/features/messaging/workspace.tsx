@@ -289,11 +289,11 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     },
     [clearActivity],
   );
-  const conversationNames = useMemo(
-    () => new Map(channels.channels.map((channel) => [channel.id, channel.name])),
+  const conversationsById = useMemo(
+    () => new Map(channels.channels.map((channel) => [channel.id, channel])),
     [channels.channels],
   );
-  const conversationName = useCallback((id: string) => conversationNames.get(id), [conversationNames]);
+  const conversationOf = useCallback((id: string) => conversationsById.get(id), [conversationsById]);
   const memberNames = useMemo(
     () =>
       new Map(
@@ -399,7 +399,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               <ThreadsView
                 api={api}
                 orgId={orgId}
-                conversationName={conversationName}
+                conversation={conversationOf}
                 authorName={threadAuthorName}
                 locale={locale}
                 onOpen={openFollowedThread}
