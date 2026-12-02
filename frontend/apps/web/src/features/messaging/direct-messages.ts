@@ -28,8 +28,13 @@ export function participantNames(
  * What a DM or group DM is called: the person for a DM, the names joined for a group. `limit` shortens a long group to
  * its first names and "+N"; a conversation with nobody else left (everyone else left a group) is "Group message".
  */
-export function directTitle(names: readonly string[], t: Translate, limit?: number): string {
-  if (names.length === 0) return t('groupMessage');
+export function directTitle(
+  names: readonly string[],
+  t: Translate,
+  limit?: number,
+  kind: 'dm' | 'group_dm' = 'group_dm',
+): string {
+  if (names.length === 0) return kind === 'dm' ? t('member') : t('groupMessage');
   if (limit === undefined || names.length <= limit) return names.join(', ');
   return `${names.slice(0, limit).join(', ')} +${String(names.length - limit)}`;
 }

@@ -710,11 +710,14 @@ export function applyConversationUpdated(
   refetch: boolean,
 ): void {
   const { orgId, conversationId, name, description, archivedAt, memberCount } = event;
-  const found = { listed: false };
+  const found = { listed: false, direct: false };
   queryClient.setQueryData<ConversationPages>(conversationsKey(orgId), (data) => {
     const current = data?.pages.flatMap((page) => page.conversations).find(({ id }) => id === conversationId);
     if (!data || !current) return data;
     found.listed = true;
+    // A direct message that got a name was converted into a private channel (by another member): its kind and its
+    // place in the sidebar change, which the event does not carry, so both are read again below.
+    found.direct = current.kind === 'dm' || current.kind === 'group_dm';
     if (archivedAt === null && (name === null || name === current.name)) return data;
     return {
       ...data,
@@ -729,6 +732,10 @@ export function applyConversationUpdated(
       })),
     };
   });
+  if (found.direct && name !== null) {
+    void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
+    void queryClient.invalidateQueries({ queryKey: conversationKey(orgId, conversationId) });
+  }
   if (!found.listed && archivedAt === null) {
     void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
   }

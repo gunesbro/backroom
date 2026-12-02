@@ -35,7 +35,7 @@ export function NewMessageDialog({
   const t = useTranslate(messages);
   const locale = useLocale();
   const [people, setPeople] = useState<readonly PickedMember[]>([]);
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const keptIds = keep?.accountIds;
   const room = MAX_DM_PEOPLE - (keptIds?.length ?? 0);
   const excluded = useMemo(
@@ -72,11 +72,11 @@ export function NewMessageDialog({
       title={keep ? t('addPeople') : t('newMessage')}
       closeLabel={t('close')}
       onClose={onClose}
-      initialFocus={bodyRef}
+      initialFocus={searchRef}
       wide
     >
       <form className="ph-dialog__form" onSubmit={submit} noValidate aria-busy={mutation.isPending}>
-        <div className="ph-dialog__body" ref={bodyRef} tabIndex={-1}>
+        <div className="ph-dialog__body">
           {keep && (
             <>
               <p>{t('addToGroupKept', { names: keep.names.join(', ') })}</p>
@@ -86,6 +86,7 @@ export function NewMessageDialog({
           <MemberPicker
             api={api}
             orgId={orgId}
+            searchRef={searchRef}
             label={keep ? t('addPeople') : t('newMessageTo')}
             selected={people}
             onChange={(next) => {
@@ -94,7 +95,7 @@ export function NewMessageDialog({
             }}
             excluded={excluded}
             max={room}
-            limitText={t('dmLimit', { count: MAX_DM_PEOPLE })}
+            limitText={keep ? t('addToGroupLimit', { count: room }) : t('dmLimit', { count: MAX_DM_PEOPLE })}
             disabled={mutation.isPending}
           />
           {!keep && people.length > 1 && <Note>{t('newGroupNote')}</Note>}

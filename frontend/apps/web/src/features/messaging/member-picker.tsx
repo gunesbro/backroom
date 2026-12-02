@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type RefObject } from 'react';
 import { Alert, Avatar, Icon, Spinner, Status } from '@backroom/ui';
 import { useLocale, useTranslate } from '@/shared/locale';
 import { MAX_ADDED_MEMBERS, type MessagingApi } from './api';
@@ -28,6 +28,7 @@ export function MemberPicker({
   disabled = false,
   max = MAX_ADDED_MEMBERS,
   limitText,
+  searchRef,
 }: {
   api: MessagingApi;
   orgId: string;
@@ -41,6 +42,8 @@ export function MemberPicker({
   max?: number;
   /** Said when the limit is reached, when it is not the channel's ("up to 50 at a time"). */
   limitText?: string;
+  /** The search field, for a dialog that puts the focus there when it opens. */
+  searchRef?: RefObject<HTMLInputElement | null>;
 }) {
   const t = useTranslate(messages);
   const locale = useLocale();
@@ -105,6 +108,7 @@ export function MemberPicker({
         </ul>
       )}
       <input
+        ref={searchRef}
         type="search"
         className="ph-input"
         value={search}

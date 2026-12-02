@@ -16,7 +16,7 @@ import { Workspace } from './workspace';
 // DMs and group DMs (Phase 2, step 8): the sidebar section, the new message dialog, adding people to a group (a new
 // group), converting a group into a private channel and leaving one, against a cell served by MSW.
 
-const flags = vi.hoisted(() => ({ dms: true, readState: false }));
+const flags = vi.hoisted(() => ({ dms: true, readState: false, threads: false }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
@@ -25,6 +25,9 @@ vi.mock('@/config', async (importOriginal) => {
       ...original.config,
       get dmsEnabled() {
         return flags.dms;
+      },
+      get threadsEnabled() {
+        return flags.threads;
       },
       get readStateEnabled() {
         return flags.readState;
@@ -148,6 +151,21 @@ const server = setupServer(
         })
       : problem(404, 'messaging.conversation_not_found'),
   ),
+  http.get(`${BASE}/threads`, () =>
+    HttpResponse.json({
+      items: [
+        {
+          threadId: 't-1',
+          conversationId: 'c-veli',
+          rootMessageId: 'm-root',
+          replyCount: 2,
+          lastReplyAt: CREATED_AT,
+          readState: { lastReadSeq: 0, version: 0, unreadCount: 0 },
+        },
+      ],
+      next: null,
+    }),
+  ),
   http.get(`${BASE}/messages/:id/seen`, () => HttpResponse.json({ accounts: seenAccounts })),
   http.post(`${BASE}/dms`, async ({ request }) => {
     const body = (await request.json()) as { accountIds: string[] };
@@ -204,18 +222,25 @@ beforeAll(async () => {
   // jsdom has no layout: the message log is 400 px tall and a row 40 px.
   const tops = new WeakMap<Element, number>();
   Object.defineProperties(HTMLElement.prototype, {
-    offsetHeight: { configurable: true, get: () => 40 },
+    offsetHeight: {
+      configurable: true,
+      get: function (this: HTMLElement) {
+        return this.classList.contains('bm-threads__scroll') ? 400 : 40;
+      },
+    },
     offsetWidth: { configurable: true, get: () => 600 },
     clientHeight: {
       configurable: true,
       get: function (this: HTMLElement) {
-        return this.getAttribute('role') === 'feed' ? 400 : 0;
+        return this.getAttribute('role') === 'feed' || this.classList.contains('bm-threads__scroll')
+          ? 400
+          : 0;
       },
     },
     scrollHeight: {
       configurable: true,
       get: function (this: HTMLElement) {
-        return Number.parseInt(this.querySelector('ol')?.style.height ?? '0', 10);
+        return Number.parseInt(this.querySelector<HTMLElement>('ol, ul')?.style.height ?? '0', 10);
       },
     },
     scrollTo: {
@@ -239,6 +264,7 @@ beforeAll(async () => {
 beforeEach(() => {
   flags.dms = true;
   flags.readState = false;
+  flags.threads = false;
   conversations = [general(), dmWithVeli(), groupOfThree()];
   sent = [];
   permissions = ['channels.create-private', 'channels.create-public'];
@@ -310,6 +336,14 @@ async function pick(dialog: HTMLElement, ...names: string[]) {
   }
 }
 
+/** Opens the followed threads once the sidebar entry is a real one (not the placeholder). */
+async function openThreads() {
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: /^Threads/ })).not.toHaveAttribute('aria-disabled');
+  });
+  fireEvent.click(screen.getByRole('button', { name: /^Threads/ }));
+}
+
 /** Opens the group message from the sidebar and waits for its header. */
 async function openGroup() {
   fireEvent.click(await screen.findByRole('button', { name: /Veli Yılmaz, Ayşe Demir/ }));
@@ -360,7 +394,6 @@ describe('The direct messages section', () => {
 
     await screen.findByRole('button', { name: 'general' });
     expect(screen.queryByRole('button', { name: /Veli/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add to Direct messages' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'New message' })).not.toBeInTheDocument();
     // The placeholder shown before this step.
     expect(screen.getByRole('button', { name: 'All DMs' })).toHaveAttribute('aria-disabled', 'true');
@@ -692,5 +725,92 @@ describe('A group message', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     expect(sent).toEqual([]);
+  });
+});
+
+describe('Followed threads', () => {
+  it('ThreadsView_ForAThreadInADm_NamesThePersonAsTheWhere', async () => {
+    flags.threads = true;
+    renderWorkspace();
+
+    await openThreads();
+
+    const open = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('.bm-threads__open');
+      if (!found) throw new Error('No thread yet');
+      return found;
+    });
+    expect(within(open).getByText('Veli Yılmaz')).toBeVisible();
+  });
+});
+
+describe('With the flag off', () => {
+  beforeEach(() => {
+    flags.dms = false;
+    // The server lists the DM first: it must not be the conversation that opens.
+    conversations = [dmWithVeli(), groupOfThree(), general()];
+  });
+
+  it('Workspace_WhenTheServerListsDms_NeverListsOrOpensThem', async () => {
+    renderWorkspace();
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'general' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Veli|Group message/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 2, name: /Veli/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New message' })).not.toBeInTheDocument();
+    // The placeholder's plus button does not open a dialog.
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Direct messages' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('ThreadsView_ForAThreadInADm_DoesNotNameIt', async () => {
+    flags.threads = true;
+    renderWorkspace();
+
+    await openThreads();
+
+    const open = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('.bm-threads__open');
+      if (!found) throw new Error('No thread yet');
+      return found;
+    });
+    expect(within(open).queryByText('Veli Yılmaz')).not.toBeInTheDocument();
+  });
+});
+
+describe('Details', () => {
+  it('Dialog_WhenOpened_PutsTheFocusInTheSearchField', async () => {
+    renderWorkspace();
+    const dialog = await openNewMessage();
+
+    expect(within(dialog).getByRole('searchbox')).toHaveFocus();
+  });
+
+  it('AddPeople_InAGroupWithRoomForOne_SaysHowManyMoreMayBeAdded', async () => {
+    people = Array.from({ length: 8 }, (_, index) => ({
+      accountId: `p-${String(index)}`,
+      displayName: `Person ${String(index)}`,
+    }));
+    conversations[2] = {
+      ...groupOfThree(),
+      others: Array.from({ length: 7 }, (_, index) => `p-${String(index)}`),
+    };
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: /^Group message, 8 people/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Group options' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add people' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add people' });
+
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Person 7' }));
+    expect(within(dialog).getByText('You can add up to 1 more.')).toBeVisible();
+  });
+
+  it('Title_OfADmWithNobodyElse_IsNotCalledAGroup', async () => {
+    conversations[1] = { ...dmWithVeli(), others: [] };
+    renderWorkspace();
+
+    const row = await screen.findByRole('button', { name: 'Member' });
+    expect(row).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^Group message$/ })).not.toBeInTheDocument();
   });
 });

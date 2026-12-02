@@ -196,8 +196,14 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   // channel does), so its banner and its info can still be reached.
   if (!chosen && first) setChosen(first);
   // The list's copy is the newer one (a group message converted into a private channel changes its kind there).
-  const selected =
-    (chosen && channels.channels.find((channel) => channel.id === chosen.id)) ?? chosen ?? first;
+  // Its object changes only with what the view shows of it (id, kind, name, people), not with every read state.
+  const listed = chosen && channels.channels.find((channel) => channel.id === chosen.id);
+  const listedPeople = listed?.participantAccountIds?.join(',');
+  const selected = useMemo(
+    () => listed ?? chosen ?? first,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [listed?.id, listed?.kind, listed?.name, listedPeople, chosen, first],
+  );
   const selectedId = selected?.id;
   // The open channel's read state comes from the list (it changes with every read), not from the chosen object.
   const selectedReadState = useMemo(
@@ -335,6 +341,19 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     () => ({ ...channels, channels: channelList }),
     [channels, channelList],
   );
+  /** What a conversation is called where it is named alone (the followed threads): a DM by its person. */
+  const conversationTitle = useCallback(
+    (conversation: Channel) =>
+      isDirectKind(conversation.kind)
+        ? directTitle(
+            participantNames(conversation.participantAccountIds, (id) => memberNames.get(id), t),
+            t,
+            SIDEBAR_NAMES,
+            conversation.kind === 'dm' ? 'dm' : 'group_dm',
+          )
+        : conversation.name,
+    [memberNames, t],
+  );
   const nameOfMember = useCallback((accountId: string) => memberNames.get(accountId), [memberNames]);
   const directMessages = useMemo<DirectMessagesSection | undefined>(
     () =>
@@ -345,7 +364,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               const names = participantNames(conversation.participantAccountIds, nameOfMember, t);
               return conversation.kind === 'group_dm'
                 ? { title: directTitle(names, t, SIDEBAR_NAMES), people: names.length + 1 }
-                : { title: directTitle(names, t), people: undefined };
+                : { title: directTitle(names, t, undefined, 'dm'), people: undefined };
             },
             onNew: () => {
               setMessageDialog({ addTo: undefined });
@@ -476,6 +495,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
                 api={api}
                 orgId={orgId}
                 conversation={conversationOf}
+                titleOf={conversationTitle}
                 authorName={threadAuthorName}
                 locale={locale}
                 onOpen={openFollowedThread}
@@ -717,6 +737,8 @@ function ChannelView({
     ? directTitle(
         participantNames(participants, (accountId) => names.get(accountId), t),
         t,
+        undefined,
+        kind === 'dm' ? 'dm' : 'group_dm',
       )
     : (info?.name ?? channel.name);
   const mentionName = useCallback((accountId: string) => names.get(accountId), [names]);

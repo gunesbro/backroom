@@ -245,6 +245,7 @@ type Key =
   | 'newMessageTo'
   | 'startConversation'
   | 'dmLimit'
+  | 'addToGroupLimit'
   | 'newGroupNote'
   | 'dmInvalidSelf'
   | 'dmInvalidCount'
@@ -522,6 +523,7 @@ export const messages: Messages<Key> = {
     newMessageTo: 'To',
     startConversation: 'Start conversation',
     dmLimit: 'You can message up to {count} people at a time.',
+    addToGroupLimit: 'You can add up to {count} more.',
     newGroupNote:
       'With more than one person this is a group message. The same people always open the same group.',
     dmInvalidSelf: 'You cannot start a conversation with only yourself.',
@@ -801,6 +803,7 @@ export const messages: Messages<Key> = {
     newMessageTo: 'Kime',
     startConversation: 'Konuşmayı başlat',
     dmLimit: 'Bir seferde en fazla {count} kişiye mesaj yazabilirsin.',
+    addToGroupLimit: 'En fazla {count} kişi daha ekleyebilirsin.',
     newGroupNote: 'Birden fazla kişiyle bu bir grup mesajı olur. Aynı kişiler her zaman aynı grubu açar.',
     dmInvalidSelf: 'Yalnızca kendinle konuşma başlatamazsın.',
     dmInvalidCount: '1 ile 8 kişi arasında seç.',
@@ -825,8 +828,8 @@ export const messages: Messages<Key> = {
     cannotLeaveDm: 'Doğrudan mesajdan ayrılamazsın.',
     groupMessage: 'Grup mesajı',
     groupMessageLabel: 'Grup mesajı, {count} kişi:',
-    dmComposerLabel: '{name} için mesaj yaz',
-    dmPlaceholder: '{name} için mesaj yaz…',
-    emptyDm: 'Henüz mesaj yok. Bir merhaba de.',
+    dmComposerLabel: 'Mesaj yaz: {name}',
+    dmPlaceholder: 'Mesaj yaz: {name}…',
+    emptyDm: 'Henüz mesaj yok. Merhaba de!',
   },
 };
