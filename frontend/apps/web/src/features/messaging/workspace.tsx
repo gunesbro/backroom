@@ -33,6 +33,7 @@ import { CreateChannelDialog } from './create-channel-dialog';
 import { DeleteMessageDialog } from './delete-message-dialog';
 import {
   applyMessageChange,
+  setThreadFollowing,
   deleteMessageOptimistically,
   dropPinOptimistically,
   pinOptimistically,
@@ -682,10 +683,16 @@ function ChannelView({
   /** The message the delete dialog was opened for: its row takes the focus when the dialog closes. */
   const refocusId = useRef<string>(undefined);
   const listRef = useRef<MessageListHandle>(null);
-  const askToDelete = useCallback((messageId: string) => {
-    refocusId.current = messageId;
-    setDeleting(messageId);
-  }, []);
+  /** The conversation whose cache holds the message being deleted: the channel, or a thread. */
+  const deleteIn = useRef<string>(channel.id);
+  const askToDelete = useCallback(
+    (messageId: string, cacheId: string = channel.id) => {
+      refocusId.current = messageId;
+      deleteIn.current = cacheId;
+      setDeleting(messageId);
+    },
+    [channel.id],
+  );
   useEffect(() => {
     if (deleting !== undefined) return;
     const id = refocusId.current;
@@ -698,13 +705,13 @@ function ChannelView({
     setEditingId(undefined);
   }, []);
   const saveEdit = useCallback(
-    async (messageId: string, blocks: Block[]): Promise<string | undefined> => {
+    async (messageId: string, blocks: Block[], cacheId: string = channel.id): Promise<string | undefined> => {
       saving.current = true;
       try {
         const edited = await api.editMessage(orgId, messageId, blocks);
         // A fetch that started before the answer could return the old content and overwrite it.
-        await queryClient.cancelQueries({ queryKey: messagesKey(orgId, channel.id) });
-        applyMessageChange(queryClient, orgId, channel.id, edited);
+        await queryClient.cancelQueries({ queryKey: messagesKey(orgId, cacheId) });
+        applyMessageChange(queryClient, orgId, cacheId, edited);
         // Only this message's editor closes: another may have been opened while the answer was on its way.
         setEditingId((current) => (current === messageId ? undefined : current));
         setChangeError('');
@@ -712,7 +719,7 @@ function ChannelView({
       } catch (error) {
         if (isMessageDeleted(error)) {
           // Deleted meanwhile (a live event may not have come yet): there is nothing left to edit.
-          deleteMessageOptimistically(queryClient, orgId, channel.id, messageId);
+          deleteMessageOptimistically(queryClient, orgId, cacheId, messageId);
           setEditingId((current) => (current === messageId ? undefined : current));
           return undefined;
         }
@@ -727,26 +734,27 @@ function ChannelView({
   const confirmDelete = useCallback(
     async (messageId: string) => {
       setDeleting(undefined);
+      const cacheId = deleteIn.current;
       setChangeError('');
-      await queryClient.cancelQueries({ queryKey: messagesKey(orgId, channel.id) });
+      await queryClient.cancelQueries({ queryKey: messagesKey(orgId, cacheId) });
       // Shown as deleted at once; put back if the server refuses.
-      const original = deleteMessageOptimistically(queryClient, orgId, channel.id, messageId);
+      const original = deleteMessageOptimistically(queryClient, orgId, cacheId, messageId);
       try {
         await api.deleteMessage(orgId, messageId);
         // A read that finished in between may have brought the message back: it is deleted.
-        await queryClient.cancelQueries({ queryKey: messagesKey(orgId, channel.id) });
-        deleteMessageOptimistically(queryClient, orgId, channel.id, messageId);
+        await queryClient.cancelQueries({ queryKey: messagesKey(orgId, cacheId) });
+        deleteMessageOptimistically(queryClient, orgId, cacheId, messageId);
         // Unsent and just-sent replies to it must not keep its author and text either.
         markOriginalDeleted(messageId);
       } catch (error) {
         if (isMessageDeleted(error)) return;
-        if (original) restoreMessage(queryClient, orgId, channel.id, original);
+        if (original) restoreMessage(queryClient, orgId, cacheId, original);
         // What was put back is the copy from before; read the channel again for the real one.
-        void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, channel.id) });
+        void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, cacheId) });
         setChangeError(messageChangeErrorText(error, t, locale));
       }
     },
-    [api, orgId, channel.id, queryClient, t, locale, markOriginalDeleted],
+    [api, orgId, queryClient, t, locale, markOriginalDeleted],
   );
   const editing = useMemo<MessageEditing | undefined>(
     () =>
@@ -755,7 +763,9 @@ function ChannelView({
             start: startEdit,
             cancel: cancelEdit,
             save: saveEdit,
-            remove: askToDelete,
+            remove: (messageId) => {
+              askToDelete(messageId);
+            },
             takeFocus,
           }
         : undefined,
@@ -766,17 +776,17 @@ function ChannelView({
   // sent when the first request is done, so add and undo in a quick row end undone.
   const reactionsBusy = useRef(new Map<string, { want: boolean }>());
   const toggleReaction = useCallback(
-    async (target: Message, emoji: string) => {
+    async (target: Message, emoji: string, cacheId: string = channel.id) => {
       if (ownAccountId === undefined || target.deletedAt || !target.reactions) return;
       const key = `${target.id}/${emoji}`;
       const busy = reactionsBusy.current.get(key);
       // What the cache shows is what the person last asked for.
       const current =
-        reactionStateOf(queryClient, orgId, channel.id, target.id, emoji) ??
+        reactionStateOf(queryClient, orgId, cacheId, target.id, emoji) ??
         target.reactions.some((reaction) => reaction.emoji === emoji && reaction.reactedByMe);
       const on = !current;
       setChangeError('');
-      reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, on, ownAccountId);
+      reactOptimistically(queryClient, orgId, cacheId, target.id, emoji, on, ownAccountId);
       if (busy) {
         busy.want = on;
         return;
@@ -794,15 +804,15 @@ function ChannelView({
       } catch (error) {
         if (error instanceof ApiError) {
           // Put back by the opposite change, not by a copy: a live change may have come in meanwhile.
-          reactOptimistically(queryClient, orgId, channel.id, target.id, emoji, !sent, ownAccountId);
+          reactOptimistically(queryClient, orgId, cacheId, target.id, emoji, !sent, ownAccountId);
           if (isMessageDeleted(error)) {
-            deleteMessageOptimistically(queryClient, orgId, channel.id, target.id);
+            deleteMessageOptimistically(queryClient, orgId, cacheId, target.id);
           } else {
             setChangeError(messageChangeErrorText(error, t, locale));
           }
         } else {
           // No answer (network, timeout): the request may or may not have been done, so read the truth again.
-          void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, channel.id) });
+          void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, cacheId) });
           setChangeError(messageChangeErrorText(error, t, locale));
         }
       } finally {
@@ -917,7 +927,7 @@ function ChannelView({
   const canPin = permissions.data?.includes(PIN_PERMISSION) === true;
   const pinsBusy = useRef(new Set<string>());
   const togglePin = useCallback(
-    async (target: Message) => {
+    async (target: Message, cacheId: string = channel.id) => {
       if (ownAccountId === undefined || target.deletedAt || target.pinned === undefined) return;
       if (pinsBusy.current.has(target.id)) return;
       const on = target.pinned === null;
@@ -925,26 +935,26 @@ function ChannelView({
       const undo = pinOptimistically(
         queryClient,
         orgId,
-        channel.id,
+        cacheId,
         target.id,
         on ? { by: ownAccountId, at: new Date().toISOString() } : null,
       );
       // Unpinned from the panel: the item leaves the list at once.
-      if (!on) dropPinOptimistically(queryClient, orgId, channel.id, target.id);
+      if (!on) dropPinOptimistically(queryClient, orgId, cacheId, target.id);
       pinsBusy.current.add(target.id);
       try {
         await (on ? api.pinMessage : api.unpinMessage)(orgId, target.id);
         // The list shows the change from the live event; this covers an event that does not come.
-        void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, channel.id) });
+        void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, cacheId) });
       } catch (error) {
         if (error instanceof ApiError) {
-          if (undo) undoPin(queryClient, orgId, channel.id, target.id, undo);
-          void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, channel.id) });
+          if (undo) undoPin(queryClient, orgId, cacheId, target.id, undo);
+          void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, cacheId) });
           setChangeError(messageChangeErrorText(error, t, locale));
         } else {
           // No answer (network, timeout): the request may or may not have been done, so read the truth again.
-          void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, channel.id) });
-          void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, channel.id) });
+          void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, cacheId) });
+          void queryClient.invalidateQueries({ queryKey: pinsKey(orgId, cacheId) });
           setChangeError(messageChangeErrorText(error, t, locale));
         }
       } finally {
@@ -1065,12 +1075,18 @@ function ChannelView({
     });
   }, []);
   const openThreadById = useCallback(
-    (openId: string, fromMessageId: string) => {
+    (openId: string, fromMessageId: string, rootMessageId?: string) => {
       threadOpener.current = fromMessageId;
       setPinsOpen(false);
-      // The reference row names the thread, not its root: the root is known only if it is loaded.
-      const root = confirmed.find((message) => message.thread?.threadId === openId);
-      setThread({ threadId: openId, ...(root ? { rootId: root.id, root } : {}) });
+      // The reference row names the thread and (on a server that sends it) its root; a root that is not loaded is read
+      // below. Without the root's id it is known only if it is among the loaded messages.
+      const root = confirmed.find((message) =>
+        rootMessageId === undefined ? message.thread?.threadId === openId : message.id === rootMessageId,
+      );
+      setThread({
+        threadId: openId,
+        ...(root ? { rootId: root.id, root } : rootMessageId === undefined ? {} : { rootId: rootMessageId }),
+      });
     },
     [confirmed],
   );
@@ -1087,6 +1103,23 @@ function ChannelView({
     ) ??
       thread.root);
   const threadId = threadRoot?.thread?.threadId ?? thread?.threadId;
+  // A root that is not loaded (a reference row far from it) is read with the window around it, once.
+  const missingRootId = thread && !threadRoot ? thread.rootId : undefined;
+  useEffect(() => {
+    if (missingRootId === undefined) return;
+    const controller = new AbortController();
+    api
+      .listMessages(orgId, channel.id, { around: missingRootId }, controller.signal)
+      .then((page) => {
+        const found = page.messages.find((message) => message.id === missingRootId);
+        if (found)
+          setThread((current) => (current?.rootId === missingRootId ? { ...current, root: found } : current));
+      })
+      .catch(() => undefined);
+    return () => {
+      controller.abort();
+    };
+  }, [missingRootId, api, orgId, channel.id]);
   const shownThread = threadsAvailable && thread !== undefined ? thread : undefined;
   // The workspace catches the open thread up with the channel after a reconnect.
   useEffect(() => {
@@ -1101,20 +1134,67 @@ function ChannelView({
     if (returnFocus && opener !== undefined) listRef.current?.focusThread(opener);
   }, []);
   const [followChoices, setFollowChoices] = useState<Readonly<Record<string, boolean>>>({});
+  const rootIdNow = threadRoot?.id;
+  // The choice shows on the root at once (in the list's cache, and in the copy the panel holds of a root that is not
+  // loaded); a refusal puts it back.
+  const showFollowing = useCallback(
+    (follow: boolean) => {
+      if (rootIdNow !== undefined) setThreadFollowing(queryClient, orgId, channel.id, rootIdNow, follow);
+      setThread((current) =>
+        current?.root?.thread
+          ? { ...current, root: { ...current.root, thread: { ...current.root.thread, following: follow } } }
+          : current,
+      );
+    },
+    [queryClient, orgId, channel.id, rootIdNow],
+  );
   const changeFollowing = useCallback(
     async (follow: boolean): Promise<boolean> => {
       if (threadId === undefined) return false;
       const id = threadId;
       setFollowChoices((current) => ({ ...current, [id]: follow }));
+      showFollowing(follow);
       try {
         await (follow ? api.followThread : api.unfollowThread)(orgId, id);
         return true;
       } catch {
         setFollowChoices((current) => ({ ...current, [id]: !follow }));
+        showFollowing(!follow);
         return false;
       }
     },
-    [api, orgId, threadId],
+    [api, orgId, threadId, showFollowing],
+  );
+  // The replies get the same actions as the channel's messages (edit, delete, react, pin): the same requests, with the
+  // changes shown in the thread's cache.
+  const threadEditing = useMemo<MessageEditing | undefined>(
+    () =>
+      editEnabled && threadId !== undefined
+        ? {
+            start: startEdit,
+            cancel: cancelEdit,
+            save: (messageId, blocks) => saveEdit(messageId, blocks, threadId),
+            remove: (messageId) => {
+              askToDelete(messageId, threadId);
+            },
+            takeFocus,
+          }
+        : undefined,
+    [editEnabled, threadId, startEdit, cancelEdit, saveEdit, askToDelete, takeFocus],
+  );
+  const threadReacting = useMemo<MessageReacting | undefined>(
+    () =>
+      config.messageReactionsEnabled && threadId !== undefined
+        ? { toggle: (target, emoji) => void toggleReaction(target, emoji, threadId) }
+        : undefined,
+    [threadId, toggleReaction],
+  );
+  const threadPinning = useMemo<MessagePinning | undefined>(
+    () =>
+      config.messagePinsEnabled && canPin && threadId !== undefined
+        ? { toggle: (target) => void togglePin(target, threadId) }
+        : undefined,
+    [canPin, threadId, togglePin],
   );
 
   return (
@@ -1169,7 +1249,7 @@ function ChannelView({
       {shownThread && (
         <Suspense fallback={null}>
           <ThreadPanel
-            key={threadRoot?.id ?? shownThread.threadId}
+            key={shownThread.rootId ?? shownThread.threadId}
             api={api}
             orgId={orgId}
             conversationId={channel.id}
@@ -1186,6 +1266,10 @@ function ChannelView({
             canReply={composerShown}
             followOverride={threadId === undefined ? undefined : followChoices[threadId]}
             onFollowingChange={changeFollowing}
+            editing={threadEditing}
+            editingId={activeEditingId}
+            reacting={threadReacting}
+            pinning={threadPinning}
             onClose={closeThread}
           />
         </Suspense>

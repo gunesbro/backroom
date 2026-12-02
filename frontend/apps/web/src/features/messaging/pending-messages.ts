@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/shared/http';
-import { applyLiveMessage, catchUpChannel, noteThreadStarted } from './live-cache';
+import { applyLiveMessage, cachedVersion, catchUpChannel, noteReplyPosted } from './live-cache';
 import { advanceOwnPosition } from './read-state';
 import { messagesKey } from './queries';
 import type { Message, MessageQuote, MessagingApi } from './api';
@@ -97,6 +97,7 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
       try {
         if (pending.thread) {
           const { conversationId, rootId, alsoSendToChannel } = pending.thread;
+          const versionBefore = cachedVersion(queryClient, orgId, conversationId, rootId);
           const sent = await api.reply(orgId, conversationId, rootId, {
             clientMessageId: pending.clientMessageId,
             text: pending.text,
@@ -106,14 +107,18 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
           const threadKey = messagesKey(orgId, sent.threadId);
           await queryClient.cancelQueries({ queryKey: threadKey });
           applyLiveMessage(queryClient, orgId, sent.threadId, sent.message);
-          noteThreadStarted(
-            queryClient,
-            orgId,
-            conversationId,
-            rootId,
-            sent.threadId,
-            sent.message.createdAt,
-          );
+          // A repeat (200) of a reply already counted changes nothing on the root.
+          if (sent.created) {
+            noteReplyPosted(
+              queryClient,
+              orgId,
+              conversationId,
+              rootId,
+              sent.threadId,
+              sent.message.createdAt,
+              versionBefore,
+            );
+          }
           // Sent before the thread's first page arrived (or before it was known): it is read when the panel needs it.
           if (!queryClient.getQueryData(threadKey))
             void queryClient.invalidateQueries({ queryKey: threadKey });

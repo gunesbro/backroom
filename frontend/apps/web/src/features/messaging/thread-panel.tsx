@@ -5,7 +5,9 @@ import { config } from '@/config';
 import { useTranslate } from '@/shared/locale';
 import type { Message, MessagingApi } from './api';
 import { Composer } from './composer';
-import { MessageList, type Row } from './message-list';
+import { MessageList, type MessageEditing, type Row } from './message-list';
+import type { MessagePinning } from './message-pins';
+import type { MessageReacting } from './message-reactions';
 import { messages } from './messages';
 import type { usePendingMessages } from './pending-messages';
 import { oldestFirst, useChannelMessages } from './queries';
@@ -37,6 +39,10 @@ export function ThreadPanel({
   canReply,
   followOverride,
   onFollowingChange,
+  editing,
+  editingId,
+  reacting,
+  pinning,
   onClose,
 }: {
   api: MessagingApi;
@@ -65,6 +71,11 @@ export function ThreadPanel({
    */
   followOverride: boolean | undefined;
   onFollowingChange: (follow: boolean) => Promise<boolean>;
+  /** The replies can be edited, deleted, reacted to and pinned as the channel's messages (absent: they cannot). */
+  editing?: MessageEditing | undefined;
+  editingId?: string | undefined;
+  reacting?: MessageReacting | undefined;
+  pinning?: MessagePinning | undefined;
   /** `returnFocus`: closed from the keyboard, so the summary that opened the panel takes the focus back. */
   onClose: (returnFocus: boolean) => void;
 }) {
@@ -163,6 +174,7 @@ export function ThreadPanel({
   const [followBusy, setFollowBusy] = useState(false);
 
   const following =
+    root?.thread?.following ??
     followOverride ??
     (ownAccountId !== undefined &&
       (root?.authorAccountId === ownAccountId ||
@@ -277,6 +289,10 @@ export function ThreadPanel({
           onJoin={noJoin}
           onViewed={readOn && threadId !== undefined ? viewed : undefined}
           detached={query.detached}
+          editing={editing}
+          editingId={editingId}
+          reacting={reacting}
+          pinning={pinning}
         />
       )}
       {(threadId === undefined || query.data) && rows.length === 0 && <div className="bm-thread__spacer" />}

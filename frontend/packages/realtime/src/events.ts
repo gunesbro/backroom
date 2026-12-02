@@ -10,7 +10,11 @@ export type LiveQuote = {
 };
 
 /** What a reference row ("also send to channel") shows: the reply it stands for and that reply's thread. */
-export type LiveBroadcast = { messageId: string; threadId: string };
+export type LiveBroadcast = {
+  messageId: string;
+  threadId: string;
+  rootMessageId?: string | null | undefined;
+};
 
 export type LiveMessage = {
   id: string;

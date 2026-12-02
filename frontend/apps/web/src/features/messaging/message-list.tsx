@@ -54,7 +54,7 @@ export type MessageThreading = {
   /** Opens a message's thread in the side panel (the first reply starts it). */
   open: (message: Message) => void;
   /** Opens the thread of a reply that a reference row ("also send to channel") shows; the row takes the focus back. */
-  openThread: (threadId: string, fromMessageId: string) => void;
+  openThread: (threadId: string, fromMessageId: string, rootMessageId?: string) => void;
 };
 
 /** What the owner of the list can ask of it. */
@@ -1037,10 +1037,12 @@ function ThreadSummaryButton({
 function ThreadLabel({
   messageId,
   threadId,
+  rootMessageId,
   threading,
 }: {
   messageId: string;
   threadId: string;
+  rootMessageId: string | undefined;
   threading: MessageThreading;
 }) {
   const t = useTranslate(messages);
@@ -1049,7 +1051,7 @@ function ThreadLabel({
       type="button"
       className="bm-thread-label"
       onClick={() => {
-        threading.openThread(threadId, messageId);
+        threading.openThread(threadId, messageId, rootMessageId);
       }}
     >
       <Icon name="thread" size={12} /> {t('threadBroadcast')}
@@ -1339,7 +1341,12 @@ const MessageRow = memo(function MessageRow({
       <Avatar name={name} toneKey={authorId} shape="square" size="lg" />
       <div className="bm-message__body">
         {message?.kind === 'thread_broadcast' && message.broadcastOf && threading && (
-          <ThreadLabel messageId={message.id} threadId={message.broadcastOf.threadId} threading={threading} />
+          <ThreadLabel
+            messageId={message.id}
+            threadId={message.broadcastOf.threadId}
+            rootMessageId={message.broadcastOf.rootMessageId ?? undefined}
+            threading={threading}
+          />
         )}
         {quote && (
           <QuoteLine

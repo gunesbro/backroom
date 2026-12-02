@@ -112,13 +112,29 @@ export type Message = {
 };
 
 /** A root message's thread: its id (a conversation id), the number of replies posted and the latest reply's time. */
-export type ThreadSummary = { threadId: string; replyCount: number; lastReplyAt: string | null };
+export type ThreadSummary = {
+  threadId: string;
+  replyCount: number;
+  lastReplyAt: string | null;
+  /** Whether the reader follows the thread (their own state); missing when the server does not say. */
+  following?: boolean | undefined;
+};
 
 /** What a reference row shows: the reply and the thread it is in. */
-export type BroadcastOf = { messageId: string; threadId: string };
+export type BroadcastOf = {
+  messageId: string;
+  threadId: string;
+  /** The thread's root message; missing on a server that does not send it. */
+  rootMessageId?: string | null | undefined;
+};
 
 /** The answer to a reply: the reply, and the thread it is in (created by the first reply). */
-export type SentReply = { message: Message; threadId: string };
+export type SentReply = {
+  message: Message;
+  threadId: string;
+  /** A new reply (201); false for a repeat of one already stored (200), which changes nothing. */
+  created: boolean;
+};
 
 /** The pin of a message: the pinner's account id (not a name) and the time (ISO 8601). */
 export type MessagePin = { by: string; at: string };
@@ -480,12 +496,19 @@ export function createMessagingApi(
         }),
       ),
     reply: async (orgId, conversationId, rootId, input) => {
+      let created = true;
       const raw = await requestJson<{ message: WireMessage; threadId: string }>(
         `${conversation(orgId, conversationId)}/messages/${encodeURIComponent(rootId)}/replies`,
         getAccessToken,
-        { method: 'POST', body: input },
+        {
+          method: 'POST',
+          body: input,
+          onStatus: (status) => {
+            created = status === 201;
+          },
+        },
       );
-      return { message: readMessage(raw.message), threadId: raw.threadId };
+      return { message: readMessage(raw.message), threadId: raw.threadId, created };
     },
     followThread: (orgId, threadId) =>
       requestJson(`${org(orgId)}/threads/${encodeURIComponent(threadId)}/follow`, getAccessToken, {

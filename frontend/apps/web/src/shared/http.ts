@@ -37,6 +37,8 @@ type RequestOptions = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal | undefined;
+  /** Told the status of a successful answer (a 201 and a 200 can mean different things). */
+  onStatus?: ((status: number) => void) | undefined;
 };
 
 export async function requestJson<T>(
@@ -125,6 +127,7 @@ async function requestOnce<T>(
     );
   }
 
+  init.onStatus?.(response.status);
   // A 204 has no body.
   return (text === '' ? undefined : JSON.parse(text)) as T;
 }

@@ -15,7 +15,7 @@ import { $writeBlocks } from './rich-text/lexical-blocks';
 import { forgetSeqs } from './seq-memory';
 import { Workspace } from './workspace';
 
-const flags = vi.hoisted(() => ({ threads: true, readState: false }));
+const flags = vi.hoisted(() => ({ threads: true, readState: false, actions: false }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
@@ -23,8 +23,15 @@ vi.mock('@/config', async (importOriginal) => {
     config: {
       ...original.config,
       richTextEnabled: true,
-      messageReactionsEnabled: false,
-      messagePinsEnabled: false,
+      get messageReactionsEnabled() {
+        return flags.actions;
+      },
+      get messagePinsEnabled() {
+        return flags.actions;
+      },
+      get messageEditEnabled() {
+        return flags.actions;
+      },
       get threadsEnabled() {
         return flags.threads;
       },
@@ -282,6 +289,7 @@ afterEach(() => {
 beforeEach(() => {
   flags.threads = true;
   flags.readState = false;
+  flags.actions = false;
   FakeIntersectionObserver.instances = [];
 });
 
@@ -360,6 +368,7 @@ const settle = () =>
 
 const sentReply = (id: string, seq: number, text: string, clientMessageId: string): SentReply => ({
   threadId: THREAD,
+  created: true,
   message: reply(seq, { id, text, blocks: paragraph(text), clientMessageId, authorAccountId: OWN_ID }),
 });
 
@@ -629,6 +638,7 @@ describe('Replying in a thread', () => {
         sent = true;
         return Promise.resolve({
           threadId: 't-new',
+          created: true,
           message: reply(1, {
             id: 'r-new',
             text: 'first',
@@ -935,5 +945,261 @@ describe('Turkish texts', () => {
     const log = await openLog('#general kanalındaki mesajlar', '#general kanalına mesaj yaz');
 
     expect(await hover(rowOf(log, 'message 1')).findByRole('button', { name: 'Thread başlat' })).toBeTruthy();
+  });
+});
+
+describe('Following from the summary', () => {
+  const rootWith = (following: boolean): Message[] => [
+    message(1),
+    message(3, { thread: { ...THREAD_SUMMARY, following } }),
+  ];
+
+  it('Follow_WhenTheSummaryHasFollowing_ItWinsOverWhatTheClientGuesses', async () => {
+    // The person replied in the thread (the guess would be "following"), but the server says they do not follow.
+    renderWorkspace(fakeApi({}, rootWith(false)));
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    expect(within(panel).getByRole('button', { name: 'Follow thread' })).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: 'Unfollow thread' })).toBeNull();
+  });
+
+  it('Follow_WhenPressed_ShowsAtOnceAndKeepsTheRootsSummaryInStep', async () => {
+    const api = fakeApi({}, rootWith(false));
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Follow thread' }));
+
+    await waitFor(() => {
+      expect(api.followThread).toHaveBeenCalledWith(ORG, THREAD);
+    });
+    expect(await within(panel).findByRole('button', { name: 'Unfollow thread' })).toBeInTheDocument();
+    // Closed and opened again: the cached root remembers it.
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close thread' }));
+    const again = await openThread(log);
+    expect(within(again).getByRole('button', { name: 'Unfollow thread' })).toBeInTheDocument();
+  });
+
+  it('Follow_WhenRefused_PutsTheSummaryBack', async () => {
+    const api = fakeApi({ unfollowThread: vi.fn(() => Promise.reject(new Error('no'))) }, rootWith(true));
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Unfollow thread' }));
+
+    expect(
+      await within(panel).findByText("Couldn't change whether you follow this thread."),
+    ).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Unfollow thread' })).toBeInTheDocument();
+  });
+
+  it('ThreadSummaryChanged_KeepsWhatTheRootSaidAboutFollowing', async () => {
+    const realtime = fakeRealtime();
+    renderWorkspace(fakeApi({}, rootWith(true)), realtime.client);
+    const log = await openLog();
+
+    realtime.emit('ThreadSummaryChanged', live.summary(3, 30));
+    await within(rowOf(log, 'message 3')).findByRole('button', { name: /3 replies/ });
+    fireEvent.click(within(rowOf(log, 'message 3')).getByRole('button', { name: /3 replies/ }));
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+
+    expect(within(panel).getByRole('button', { name: 'Unfollow thread' })).toBeInTheDocument();
+  });
+});
+
+describe('Opening a thread from a reference row with the root named', () => {
+  const reference = message(5, {
+    id: 'ref-1',
+    text: 'reply 1',
+    blocks: paragraph('reply 1'),
+    kind: 'thread_broadcast',
+    broadcastOf: { messageId: 'r-1', threadId: THREAD, rootMessageId: 'm-3' },
+  });
+  const apiWithFarRoot = () =>
+    fakeApi({
+      listMessages: vi.fn((_org: string, conversationId: string, cursor: unknown) =>
+        Promise.resolve({
+          messages:
+            conversationId === THREAD
+              ? threadReplies().toReversed()
+              : cursor !== undefined && typeof cursor === 'object' && cursor !== null && 'around' in cursor
+                ? channelMessages().toReversed()
+                : [reference],
+          next: null,
+        }),
+      ),
+    });
+
+  it('ReferenceRow_WhenTheRootIsNotLoaded_ReadsItAroundItsIdAndOffersTheComposer', async () => {
+    const api = apiWithFarRoot();
+    renderWorkspace(api);
+    const log = await openLog();
+
+    fireEvent.click(within(rowOf(log, 'reply 1')).getByRole('button', { name: 'Reply in a thread' }));
+
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+    expect(await within(panel).findByText('message 3')).toBeInTheDocument();
+    expect(await within(panel).findByRole('textbox', { name: 'Reply in the thread' })).toBeInTheDocument();
+    expect(api.listMessages).toHaveBeenCalledWith(ORG, GENERAL.id, { around: 'm-3' }, expect.anything());
+  });
+});
+
+describe('Counting an own reply at once', () => {
+  it('Reply_Created201_CountsOneMoreOnTheRootAndMovesTheLastReplyTime', async () => {
+    const api = fakeApi({ reply: vi.fn(() => Promise.resolve(sentReply('r-3', 3, 'one more', 'x'))) });
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    typeIn(panel, 'one more');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Send' }));
+
+    expect(
+      await within(rowOf(log, 'message 3')).findByRole('button', { name: /3 replies/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('Reply_RepeatAnswered200_ChangesNothingOnTheRoot', async () => {
+    const api = fakeApi({
+      reply: vi.fn(() => Promise.resolve({ ...sentReply('r-3', 3, 'again', 'x'), created: false })),
+    });
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    typeIn(panel, 'again');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(api.reply).toHaveBeenCalled();
+    });
+    await settle();
+
+    expect(within(rowOf(log, 'message 3')).getByRole('button', { name: /2 replies/ })).toBeInTheDocument();
+  });
+
+  it('ThreadSummaryChanged_AfterTheOwnReplyWasCounted_SetsTheExactCountWithoutCountingTwice', async () => {
+    const realtime = fakeRealtime();
+    const api = fakeApi({ reply: vi.fn(() => Promise.resolve(sentReply('r-3', 3, 'one more', 'x'))) });
+    renderWorkspace(api, realtime.client);
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    typeIn(panel, 'one more');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Send' }));
+    await within(rowOf(log, 'message 3')).findByRole('button', { name: /3 replies/ });
+    realtime.emit('ThreadSummaryChanged', live.summary(3, 30));
+    await settle();
+
+    expect(within(rowOf(log, 'message 3')).getByRole('button', { name: /3 replies/ })).toBeInTheDocument();
+  });
+
+  it('ThreadSummaryChanged_BeforeTheAnswer_IsNotCountedAgainByTheAnswer', async () => {
+    const realtime = fakeRealtime();
+    let answer: (value: SentReply) => void = () => undefined;
+    const api = fakeApi({
+      reply: vi.fn(
+        () =>
+          new Promise<SentReply>((resolve) => {
+            answer = resolve;
+          }),
+      ),
+    });
+    renderWorkspace(api, realtime.client);
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    typeIn(panel, 'one more');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(api.reply).toHaveBeenCalled();
+    });
+    realtime.emit('ThreadSummaryChanged', live.summary(3, 30));
+    await within(rowOf(log, 'message 3')).findByRole('button', { name: /3 replies/ });
+    await act(async () => {
+      answer(sentReply('r-3', 3, 'one more', 'x'));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(within(rowOf(log, 'message 3')).getByRole('button', { name: /3 replies/ })).toBeInTheDocument();
+  });
+});
+
+describe('Actions on replies', () => {
+  const CAN_PIN = { listMyPermissions: () => Promise.resolve(['messages.pin']) };
+  const withActions = (): Message[] => [
+    reply(1, {
+      pinned: null,
+      reactions: [{ emoji: '👍', count: 1, reactedByMe: false, sample: [OTHER_ID] }],
+    }),
+    reply(2, { pinned: null, reactions: [] }),
+  ];
+
+  it('React_OnAReply_SendsTheReactionForTheReplyAndShowsItInThePanel', async () => {
+    flags.actions = true;
+    const api = fakeApi(CAN_PIN, channelMessages(), withActions());
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+
+    fireEvent.click(await within(panel).findByRole('button', { name: /👍/ }));
+
+    await waitFor(() => {
+      expect(api.addReaction).toHaveBeenCalledWith(ORG, 'r-1', '👍');
+    });
+    expect(within(log).queryByRole('button', { name: /👍/ })).toBeNull();
+  });
+
+  it('Pin_OnAReply_PinsThatReplyAndMarksItInThePanel', async () => {
+    flags.actions = true;
+    const api = fakeApi(CAN_PIN, channelMessages(), withActions());
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+    const row = within(panel).getByText('reply 1').closest<HTMLElement>('[role="article"]') as HTMLElement;
+
+    fireEvent.click(await hover(row).findByRole('button', { name: 'Pin' }));
+
+    await waitFor(() => {
+      expect(api.pinMessage).toHaveBeenCalledWith(ORG, 'r-1');
+    });
+    expect(await within(row).findByText('Pinned')).toBeInTheDocument();
+  });
+
+  it('Delete_OnOwnReply_DeletesThatReplyAndLeavesATombstoneInThePanel', async () => {
+    flags.actions = true;
+    const api = fakeApi(CAN_PIN, channelMessages(), withActions());
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+    const row = within(panel).getByText('reply 2').closest<HTMLElement>('[role="article"]') as HTMLElement;
+
+    fireEvent.click(await hover(row).findByRole('button', { name: 'More' }));
+    fireEvent.click(await within(row).findByRole('menuitem', { name: 'Delete message' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(api.deleteMessage).toHaveBeenCalledExactlyOnceWith(ORG, 'r-2');
+    });
+    await waitFor(() => {
+      expect(within(threadLog(panel)).getByText('This message was deleted')).toBeInTheDocument();
+    });
+    expect(within(log).getByText('message 3')).toBeInTheDocument();
+  });
+
+  it('Edit_OnOwnReply_OffersTheEditorInThePanel', async () => {
+    flags.actions = true;
+    const api = fakeApi(CAN_PIN, channelMessages(), withActions());
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+    const row = within(panel).getByText('reply 2').closest<HTMLElement>('[role="article"]') as HTMLElement;
+
+    fireEvent.click(await hover(row).findByRole('button', { name: 'More' }));
+
+    expect(await within(row).findByRole('menuitem', { name: 'Edit message' })).toBeInTheDocument();
   });
 });

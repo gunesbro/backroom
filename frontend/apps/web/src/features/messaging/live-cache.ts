@@ -541,27 +541,77 @@ export function applyThreadSummaryChanged(queryClient: QueryClient, event: Threa
       ? {
           ...current,
           versionSeq: event.versionSeq,
-          thread: { threadId: event.threadId, replyCount: event.replyCount, lastReplyAt: event.lastReplyAt },
+          // The event does not say whether the reader follows: that stays as it was.
+          thread: {
+            ...current.thread,
+            threadId: event.threadId,
+            replyCount: event.replyCount,
+            lastReplyAt: event.lastReplyAt,
+          },
         }
       : undefined,
   );
 }
 
+/** The change number the cache holds for a message (0 when it is not loaded): read before a request that may change it. */
+export function cachedVersion(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+): number {
+  const found = findMessage(queryClient, orgId, conversationId, messageId);
+  return found ? versionOf(found) : 0;
+}
+
 /**
- * The person's own first reply created the thread: the root shows it at once, before its live event comes. A thread
- * that already exists is left to `ThreadSummaryChanged` (counting here too could count a reply twice); the root's
- * version stays, so that event still applies.
+ * The person's own new reply (a 201) shows on its root at once: the thread appears with one reply, or an existing one
+ * counts one more and moves its latest reply time, and the person follows it (a reply follows again after an unfollow).
+ * The root's version stays, so `ThreadSummaryChanged` still applies and sets the exact values; and when that event
+ * came first (the root's version is not `versionBefore` any more) the count is left alone, so it never counts twice or
+ * goes back.
  */
-export function noteThreadStarted(
+export function noteReplyPosted(
   queryClient: QueryClient,
   orgId: string,
   conversationId: string,
   rootId: string,
   threadId: string,
   lastReplyAt: string,
+  versionBefore: number,
+): void {
+  changeMessage(queryClient, orgId, conversationId, rootId, (current) => {
+    const thread = current.thread;
+    if (!thread) {
+      return { ...current, thread: { threadId, replyCount: 1, lastReplyAt, following: true } };
+    }
+
+    const counted = versionOf(current) === versionBefore;
+    const follows = thread.following === undefined ? {} : { following: true };
+    if (!counted && thread.following !== false) return undefined;
+    return {
+      ...current,
+      thread: {
+        ...thread,
+        ...(counted ? { replyCount: thread.replyCount + 1, lastReplyAt } : {}),
+        ...follows,
+      },
+    };
+  });
+}
+
+/** The person's choice to follow a thread or not shows on its root at once (a refusal puts it back). */
+export function setThreadFollowing(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  rootId: string,
+  following: boolean,
 ): void {
   changeMessage(queryClient, orgId, conversationId, rootId, (current) =>
-    current.thread ? undefined : { ...current, thread: { threadId, replyCount: 1, lastReplyAt } },
+    current.thread && current.thread.following !== following
+      ? { ...current, thread: { ...current.thread, following } }
+      : undefined,
   );
 }
 
