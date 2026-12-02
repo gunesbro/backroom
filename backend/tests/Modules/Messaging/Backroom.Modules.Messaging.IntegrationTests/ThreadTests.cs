@@ -254,6 +254,8 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
         rowEvent.ThreadId.Should().BeNull();
         rowEvent.Message.Kind.Should().Be("thread_broadcast");
         rowEvent.Message.Text.Should().Be("for everyone");
+        var wire = System.Text.Json.Nodes.JsonNode.Parse(MessagePack.MessagePackSerializer.ConvertToJson(MessagePack.MessagePackSerializer.Serialize(rowEvent.Message.BroadcastOf!, cancellationToken: CancellationToken), cancellationToken: CancellationToken));
+        wire!["rootMessageId"]!.GetValue<Guid>().Should().Be(rootId, "the key is on the wire");
         rowEvent.Message.BroadcastOf.Should().Be(new LiveBroadcast(replyId, threadId, rootId), "the live row names the thread root");
 
         var row = await ChannelItemAsync(organizationId, channelId, rowId);
@@ -392,6 +394,22 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
 
         (await FollowingAsync(path, rootId, Alice)).Should().BeFalse("after an unfollow");
         (await FollowingAsync(path, rootId, Bob)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ThreadFollowing_RepeatedSendOfTheRoot_CarriesTheSendersOwnStateAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        var clientId = Guid.NewGuid();
+        var path = $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages";
+        using var first = await PostAsync(path, Alice, new { clientMessageId = clientId, text = "root" });
+        var rootId = (await ReadJsonAsync(first))["id"]!.GetValue<Guid>();
+        await ThreadOfAsync(organizationId, channelId, rootId, Alice);
+
+        using var again = await PostAsync(path, Alice, new { clientMessageId = clientId, text = "root" });
+
+        again.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadJsonAsync(again))["thread"]!["following"]!.GetValue<bool>().Should().BeTrue();
     }
 
     [Fact]

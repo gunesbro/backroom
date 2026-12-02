@@ -710,6 +710,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
             deletedAt is not null || reader.IsDBNull(16) ? PinState.NotPinned : new PinState(new MessagePin(reader.GetGuid(16), reader.GetFieldValue<DateTimeOffset>(17))),
             reader.GetString(18),
             reader.IsDBNull(19) ? null : new ThreadSummary(reader.GetGuid(19), reader.GetInt32(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<DateTimeOffset>(21), reader.GetBoolean(24)),
+            // A reference row whose thread row is missing (impossible under the foreign key) loses broadcastOf.
             deletedAt is null && !reader.IsDBNull(22) && !reader.IsDBNull(23) && !reader.IsDBNull(25) ? new BroadcastReference(reader.GetGuid(22), reader.GetGuid(23), reader.GetGuid(25)) : null);
     }
 }
