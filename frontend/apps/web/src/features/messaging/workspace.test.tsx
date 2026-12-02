@@ -537,6 +537,27 @@ describe('Composer', () => {
     expect(within(log).getAllByText('will fail once')).toHaveLength(1);
   });
 
+  it('Send_WhenRateLimited_SaysTooOftenAndOffersRetry', async () => {
+    serveCell();
+    servePost(() =>
+      HttpResponse.json(
+        { code: 'messaging.rate_limited', traceId: 't' },
+        { status: 429, headers: { 'Retry-After': '10' } },
+      ),
+    );
+    renderWorkspace();
+    const log = await openLog();
+
+    fireEvent.change(composer(), { target: { value: 'too fast' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(
+      await within(log).findByText('You have done this too often. Try again later.', { exact: false }),
+    ).toBeInTheDocument();
+    expect(within(log).queryByText("Couldn't send.", { exact: false })).not.toBeInTheDocument();
+    expect(within(log).getByRole('button', { name: 'Try again' })).toBeVisible();
+  });
+
   it('Send_FailedMessage_CanBeDiscarded', async () => {
     serveCell();
     servePost(() => HttpResponse.json({ code: 'server.unexpected', traceId: 't' }, { status: 500 }));

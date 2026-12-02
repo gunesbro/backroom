@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Backroom.BuildingBlocks.Application.Accounts;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.BuildingBlocks.Presentation.Errors;
@@ -45,14 +46,17 @@ public static class MessagingEndpoints
             .WithMetadata(new RequestSizeLimitAttribute(MaxCreateChannelRequestBytes));
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/conversations", ListConversationsAsync).InOrganization();
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/messages", ListMessagesAsync).InOrganization();
+        // Sends and thread replies share one limit (20 per 10 seconds per account and organization), checked before the request is read.
         endpoints.MapPost("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/messages", SendMessageAsync)
             .PublishLiveEventsAfterCommit()
             .InOrganization()
+            .RequireRateLimiting(SendRateLimitPolicy.Name)
             .WithMetadata(new RequestSizeLimitAttribute(MaxSendMessageRequestBytes));
         // Threads (behind Features:Threads): a reply creates the thread on the first reply; followed threads and follow are personal.
         endpoints.MapPost("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/messages/{rootId:guid}/replies", ReplyAsync)
             .PublishLiveEventsAfterCommit()
             .InOrganization()
+            .RequireRateLimiting(SendRateLimitPolicy.Name)
             .WithMetadata(new RequestSizeLimitAttribute(MaxSendMessageRequestBytes));
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/threads", ListThreadsAsync).InOrganization();
         endpoints.MapPut("/api/v1/orgs/{orgId:guid}/threads/{threadId:guid}/follow", FollowThreadAsync).InOrganization();
@@ -136,16 +140,23 @@ public static class MessagingEndpoints
         return endpoints;
     }
 
-    /// <summary>The rate limits of edit and delete; the host also calls <c>UseRateLimiter</c>.</summary>
-    public static IServiceCollection AddMessagingEndpoints(this IServiceCollection services) =>
-        services.AddRateLimiter(options =>
+    /// <summary>The rate limits of the messaging routes; the host also calls <c>UseRateLimiter</c>.</summary>
+    public static IServiceCollection AddMessagingEndpoints(this IServiceCollection services)
+    {
+        services.AddOptions<SendRateLimitOptions>()
+            .BindConfiguration(SendRateLimitOptions.SectionName)
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<SendRateLimitOptions>, SendRateLimitOptionsValidator>();
+        return services.AddRateLimiter(options =>
         {
+            options.AddPolicy<string, SendRateLimitPolicy>(SendRateLimitPolicy.Name);
             options.AddPolicy<string, MessageEditRateLimitPolicy>(MessageEditRateLimitPolicy.Name);
             options.AddPolicy<string, MessageDeleteRateLimitPolicy>(MessageDeleteRateLimitPolicy.Name);
             options.AddPolicy<string, ReactionRateLimitPolicy>(ReactionRateLimitPolicy.Name);
             options.AddPolicy<string, MessagePinRateLimitPolicy>(MessagePinRateLimitPolicy.Name);
             options.AddPolicy<string, MarkAllReadRateLimitPolicy>(MarkAllReadRateLimitPolicy.Name);
         });
+    }
 
     private static async Task<IResult> EditMessageAsync(
         Guid messageId, EditMessageRequest request, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken)

@@ -1250,7 +1250,9 @@ const MessageRow = memo(function MessageRow({
                   ? t('notAMember')
                   : pending.code === 'messaging.conversation_archived'
                     ? t('sendArchived')
-                    : t('sendFailed')}{' '}
+                    : pending.code === 'messaging.rate_limited'
+                      ? t('rateLimited')
+                      : t('sendFailed')}{' '}
             {pending.code === 'messaging.not_a_member' && (
               <button
                 type="button"
