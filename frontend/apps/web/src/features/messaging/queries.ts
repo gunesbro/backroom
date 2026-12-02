@@ -108,7 +108,13 @@ export function isResyncRequired(error: unknown): boolean {
  * `MAX_MESSAGE_PAGES` and every change to cached messages (live edits and deletes, quotes) reaches whichever view is
  * shown.
  */
-export function useChannelMessages(api: MessagingApi, orgId: string, channelId: string) {
+export function useChannelMessages(
+  api: MessagingApi,
+  orgId: string,
+  channelId: string,
+  /** False: nothing is read (a thread that has no reply yet has no id to read). */
+  enabled = true,
+) {
   const queryClient = useQueryClient();
   const query = useInfiniteQuery({
     queryKey: messagesKey(orgId, channelId),
@@ -127,6 +133,7 @@ export function useChannelMessages(api: MessagingApi, orgId: string, channelId: 
       return firstParam === undefined || !newest ? undefined : withEpoch({ after: newest.seq }, first);
     },
     maxPages: MAX_MESSAGE_PAGES,
+    enabled,
   });
 
   /**

@@ -317,6 +317,42 @@ describe('RealtimeClient conversation events after leaving', () => {
     expect(received).toEqual(['c1']);
   });
 
+  it('MessagePostedV2AndThreadSummaryChanged_AreDeliveredOnlyForAWantedConversation', async () => {
+    const { client, hubs } = setup();
+    const received: string[] = [];
+    client.on('MessagePosted.v2', (payload) => received.push(`posted:${payload.conversationId}`));
+    client.on('ThreadSummaryChanged', (payload) => received.push(`summary:${payload.conversationId}`));
+    client.subscribeConversation('o1', 'c1');
+    client.start();
+    await flush();
+    const posted = (conversationId: string) => ({
+      orgId: 'o1',
+      conversationId,
+      threadId: 't1',
+      changeSeq: 1,
+      epoch: 'e',
+      message: { id: 'r1', seq: 1, clientMessageId: 'x', authorAccountId: 'a', text: 'hi', createdAt: 'now' },
+    });
+    const summary = (conversationId: string) => ({
+      orgId: 'o1',
+      conversationId,
+      rootMessageId: 'm1',
+      threadId: 't1',
+      replyCount: 1,
+      lastReplyAt: 'now',
+      versionSeq: 2,
+      changeSeq: 2,
+      epoch: 'e',
+    });
+
+    hubs[0]?.emit('MessagePosted.v2', posted('c1'));
+    hubs[0]?.emit('ThreadSummaryChanged', summary('c1'));
+    hubs[0]?.emit('MessagePosted.v2', posted('never-joined'));
+    hubs[0]?.emit('ThreadSummaryChanged', summary('never-joined'));
+
+    expect(received).toEqual(['posted:c1', 'summary:c1']);
+  });
+
   it('ConversationUpdated_ForAConversationNotWanted_IsNotDelivered', async () => {
     const { client, hubs } = setup();
     const received: string[] = [];

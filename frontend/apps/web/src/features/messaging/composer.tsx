@@ -103,9 +103,23 @@ export function Composer({
   reply,
   onCancelReply,
   onTyping,
+  compact = false,
+  label,
+  placeholder,
+  extra,
   ref,
 }: {
   channelName: string;
+  /**
+   * The smaller composer of a thread: the formatting toolbar starts closed and the "Aa" button opens and closes it
+   * (docs/contracts/phase-2.md, "Rich text").
+   */
+  compact?: boolean;
+  /** The field's accessible name and placeholder, when they are not the channel's. */
+  label?: string | undefined;
+  placeholder?: string | undefined;
+  /** Something between the field and the bar of tools (the thread's "send to the channel too" box). */
+  extra?: ReactNode;
   /** Takes keyboard focus when it appears: it replaces the control that had it (the bar that offers to join). */
   focusOnMount?: boolean;
   /** Gets the normalized text and, with the rich text editor, the blocks. */
@@ -136,6 +150,7 @@ export function Composer({
     },
   }));
   const rich = config.richTextEnabled;
+  const [formatOpen, setFormatOpen] = useState(!compact);
   const [value, setValue] = useState('');
   const [blocks, setBlocks] = useState<Block[]>([]);
   // The rich field reports selection changes too: only a change of the text counts as typing.
@@ -196,7 +211,7 @@ export function Composer({
   );
   return (
     <form
-      className="bm-composer"
+      className={compact ? 'bm-composer bm-composer--compact' : 'bm-composer'}
       onSubmit={(event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
         submit();
@@ -229,10 +244,11 @@ export function Composer({
         <Suspense fallback={<RichFieldPlaceholder />}>
           <RichField
             ref={richRef}
-            label={t('composerLabel', { name: channelName })}
-            placeholder={t('composerPlaceholder', { name: channelName })}
+            label={label ?? t('composerLabel', { name: channelName })}
+            placeholder={placeholder ?? t('composerPlaceholder', { name: channelName })}
             describedBy={describedBy}
             invalid={over}
+            toolbar={formatOpen}
             onChange={(next: RichValue) => {
               setBlocks(next.blocks);
               const nextText = blocksToText(next.blocks);
@@ -247,32 +263,34 @@ export function Composer({
         </Suspense>
       ) : (
         <>
-          <Toolbar label={t('formatting')} className="bm-format">
-            {FORMATS.map((group, index) => (
-              <span key={group[0]?.key} className="bm-format__group">
-                {index > 0 && <span className="bm-format__sep" aria-hidden="true" />}
-                {group.map((item) =>
-                  passive(
-                    item.key,
-                    item.icon ? (
-                      <Icon name={item.icon} size={16} />
-                    ) : (
-                      <span className={`bm-format__${item.key}`} aria-hidden="true">
-                        {item.text}
-                      </span>
+          {formatOpen && (
+            <Toolbar label={t('formatting')} className="bm-format">
+              {FORMATS.map((group, index) => (
+                <span key={group[0]?.key} className="bm-format__group">
+                  {index > 0 && <span className="bm-format__sep" aria-hidden="true" />}
+                  {group.map((item) =>
+                    passive(
+                      item.key,
+                      item.icon ? (
+                        <Icon name={item.icon} size={16} />
+                      ) : (
+                        <span className={`bm-format__${item.key}`} aria-hidden="true">
+                          {item.text}
+                        </span>
+                      ),
                     ),
-                  ),
-                )}
-              </span>
-            ))}
-          </Toolbar>
+                  )}
+                </span>
+              ))}
+            </Toolbar>
+          )}
           <textarea
             ref={inputRef}
             className="bm-composer__input"
-            aria-label={t('composerLabel', { name: channelName })}
+            aria-label={label ?? t('composerLabel', { name: channelName })}
             aria-describedby={describedBy}
             aria-invalid={over ? true : undefined}
-            placeholder={t('composerPlaceholder', { name: channelName })}
+            placeholder={placeholder ?? t('composerPlaceholder', { name: channelName })}
             rows={1}
             value={value}
             onChange={(event) => {
@@ -289,14 +307,32 @@ export function Composer({
           />
         </>
       )}
+      {extra}
       <div className="bm-composer__bar">
         <Toolbar label={t('messageTools')} className="bm-composer__tools">
           {passive('addMenu', <Icon name="plus" />, 'bm-composer__plus')}
-          {passive(
-            'toggleFormatting',
-            <span className="bm-composer__aa" aria-hidden="true">
-              Aa
-            </span>,
+          {compact ? (
+            <button
+              type="button"
+              className="bm-composer__toggle"
+              aria-label={t('toggleFormatting')}
+              title={t('toggleFormatting')}
+              aria-pressed={formatOpen}
+              onClick={() => {
+                setFormatOpen((open) => !open);
+              }}
+            >
+              <span className="bm-composer__aa" aria-hidden="true">
+                Aa
+              </span>
+            </button>
+          ) : (
+            passive(
+              'toggleFormatting',
+              <span className="bm-composer__aa" aria-hidden="true">
+                Aa
+              </span>,
+            )
           )}
           {passive('emoji', <Icon name="smile" />)}
           {passive('mention', <Icon name="mention" />)}

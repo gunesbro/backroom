@@ -43,7 +43,13 @@ import {
   restoreMessage,
 } from './live-cache';
 import { isMessageDeleted, messageChangeErrorText } from './message-errors';
-import { MessageList, type MessageEditing, type MessageListHandle, type Row } from './message-list';
+import {
+  MessageList,
+  type MessageEditing,
+  type MessageListHandle,
+  type MessageThreading,
+  type Row,
+} from './message-list';
 import type { MessagePinning } from './message-pins';
 import type { MessageReacting } from './message-reactions';
 import { editableBlocks, type Block } from './rich-text/blocks';
@@ -84,6 +90,11 @@ import './channels.css';
 
 /** The pinned messages panel: loaded when it is first opened. */
 const PinsPanel = lazy(() => import('./pins-panel').then(({ PinsPanel: panel }) => ({ default: panel })));
+
+/** The thread side panel: loaded when a thread is first opened. */
+const ThreadPanel = lazy(() =>
+  import('./thread-panel').then(({ ThreadPanel: panel }) => ({ default: panel })),
+);
 
 /** The permission to pin and unpin messages (docs/contracts/phase-2.md, "Pins"); the server checks it again. */
 const PIN_PERMISSION = 'messages.pin';
@@ -133,6 +144,8 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   const [notice, setNotice] = useState('');
   /** The conversation the person last lost: not opened by default while the list still has it. */
   const [dropped, setDropped] = useState<string | undefined>();
+  /** The thread open in the side panel (its conversation id), told by the channel view: it is caught up with the channel. */
+  const [openThreadId, setOpenThreadId] = useState<string | undefined>();
   const first = channels.channels.find((channel) => channel.id !== dropped);
   // The open channel is chosen once, not derived from the list: it stays open when it leaves the list (an archived
   // channel does), so its banner and its info can still be reached.
@@ -228,6 +241,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     orgId,
     channelIds,
     selectedId,
+    threadId: openThreadId,
     ownAccountId: liveOwnAccountId,
     detailedId: infoFor,
     onRemoved: drop,
@@ -312,6 +326,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               }}
               onGone={gone}
               onLeaving={noteLeaving}
+              onThreadChange={setOpenThreadId}
             />
           ) : (
             !channels.loading && !channels.failed && <p className="ph-muted bm-empty">{t('selectChannel')}</p>
@@ -402,6 +417,7 @@ function ChannelView({
   onInfoOpenChange,
   onGone,
   onLeaving,
+  onThreadChange,
 }: {
   api: MessagingApi;
   orgId: string;
@@ -426,6 +442,8 @@ function ChannelView({
   onGone: (conversationId: string) => void;
   /** The person is about to leave the channel themself (`started`), or that leave failed. */
   onLeaving: (conversationId: string, started: boolean) => void;
+  /** The thread open in the side panel changed (undefined: none, or its first reply is not sent yet). */
+  onThreadChange: (threadId: string | undefined) => void;
 }) {
   const t = useTranslate(messages);
   const { user } = useAuth();
@@ -1031,6 +1049,74 @@ function ChannelView({
     text: truncateQuote(activeReply.text),
   };
 
+  // Threads (Phase 2 step 12): offered once a message of the channel carries `kind` (the server has threads on). A thread
+  // opens in a side panel, only when the person asks for it; its root stays as it was when opened if it is not loaded.
+  const threadsAvailable = config.threadsEnabled && confirmed.some((message) => message.kind !== undefined);
+  const [thread, setThread] = useState<{ rootId?: string; threadId?: string; root?: Message }>();
+  /** The message whose summary (or row) takes the focus back when the panel closes. */
+  const threadOpener = useRef<string>(undefined);
+  const openThread = useCallback((message: Message) => {
+    threadOpener.current = message.id;
+    setPinsOpen(false);
+    setThread({
+      rootId: message.id,
+      ...(message.thread ? { threadId: message.thread.threadId } : {}),
+      root: message,
+    });
+  }, []);
+  const openThreadById = useCallback(
+    (openId: string, fromMessageId: string) => {
+      threadOpener.current = fromMessageId;
+      setPinsOpen(false);
+      // The reference row names the thread, not its root: the root is known only if it is loaded.
+      const root = confirmed.find((message) => message.thread?.threadId === openId);
+      setThread({ threadId: openId, ...(root ? { rootId: root.id, root } : {}) });
+    },
+    [confirmed],
+  );
+  const threading = useMemo<MessageThreading | undefined>(
+    () => (threadsAvailable ? { open: openThread, openThread: openThreadById } : undefined),
+    [threadsAvailable, openThread, openThreadById],
+  );
+  const threadRoot =
+    thread &&
+    (confirmed.find((message) =>
+      thread.rootId !== undefined
+        ? message.id === thread.rootId
+        : message.thread?.threadId === thread.threadId,
+    ) ??
+      thread.root);
+  const threadId = threadRoot?.thread?.threadId ?? thread?.threadId;
+  const shownThread = threadsAvailable && thread !== undefined ? thread : undefined;
+  // The workspace catches the open thread up with the channel after a reconnect.
+  useEffect(() => {
+    onThreadChange(shownThread ? threadId : undefined);
+    return () => {
+      onThreadChange(undefined);
+    };
+  }, [shownThread, threadId, onThreadChange]);
+  const closeThread = useCallback((returnFocus: boolean) => {
+    const opener = threadOpener.current;
+    setThread(undefined);
+    if (returnFocus && opener !== undefined) listRef.current?.focusThread(opener);
+  }, []);
+  const [followChoices, setFollowChoices] = useState<Readonly<Record<string, boolean>>>({});
+  const changeFollowing = useCallback(
+    async (follow: boolean): Promise<boolean> => {
+      if (threadId === undefined) return false;
+      const id = threadId;
+      setFollowChoices((current) => ({ ...current, [id]: follow }));
+      try {
+        await (follow ? api.followThread : api.unfollowThread)(orgId, id);
+        return true;
+      } catch {
+        setFollowChoices((current) => ({ ...current, [id]: !follow }));
+        return false;
+      }
+    },
+    [api, orgId, threadId],
+  );
+
   return (
     <>
       <header className="bm-header">
@@ -1050,6 +1136,7 @@ function ChannelView({
             aria-expanded={pinsOpen}
             onClick={() => {
               setPinsOpen((open) => !open);
+              setThread(undefined);
             }}
           >
             <Icon name="pin" size={12} /> {t('pins')}
@@ -1076,6 +1163,30 @@ function ChannelView({
             onGoTo={goToPinned}
             onUnpin={pinning ? pinning.toggle : undefined}
             onClose={closePins}
+          />
+        </Suspense>
+      )}
+      {shownThread && (
+        <Suspense fallback={null}>
+          <ThreadPanel
+            key={threadRoot?.id ?? shownThread.threadId}
+            api={api}
+            orgId={orgId}
+            conversationId={channel.id}
+            channelName={name}
+            root={threadRoot}
+            threadId={threadId}
+            pending={pending}
+            authorName={authorName}
+            mentionName={mentionName}
+            ownAccountId={ownAccountId}
+            ownName={user.name}
+            locale={locale}
+            readOn={readOn}
+            canReply={composerShown}
+            followOverride={threadId === undefined ? undefined : followChoices[threadId]}
+            onFollowingChange={changeFollowing}
+            onClose={closeThread}
           />
         </Suspense>
       )}
@@ -1130,6 +1241,7 @@ function ChannelView({
             onReply={replyEnabled ? startReply : undefined}
             reacting={reacting}
             pinning={pinning}
+            threading={threading}
             onViewed={readOn ? viewed : undefined}
             newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
             onMarkUnread={readOn ? markUnread : undefined}

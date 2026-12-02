@@ -75,6 +75,11 @@ export const config = {
    * line, banner, automatic reads, Esc shortcuts or seen line, whatever the server sends. On in development.
    */
   readStateEnabled: import.meta.env.VITE_READ_STATE_ENABLED === 'true',
+  /**
+   * Feature flag: threads (Phase 2 step 12), with the cells' `Features:Threads`. Off: no thread button, summary, label
+   * or panel, whatever the server sends. A cell with threads off sends no `kind`, which also hides them. On in development.
+   */
+  threadsEnabled: import.meta.env.VITE_THREADS_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

@@ -85,6 +85,23 @@ type Key =
   | 'pinLimit'
   | 'reply'
   | 'startThread'
+  | 'thread'
+  | 'closeThread'
+  | 'openThread'
+  | 'replyCountOne'
+  | 'replyCount'
+  | 'threadLastReply'
+  | 'threadReplyLabel'
+  | 'threadReplyPlaceholder'
+  | 'alsoSendToChannel'
+  | 'followThread'
+  | 'unfollowThread'
+  | 'threadBroadcast'
+  | 'threadMessagesLabel'
+  | 'threadInvalid'
+  | 'threadLoadFailed'
+  | 'threadFollowFailed'
+  | 'threadRootUnknown'
   | 'forward'
   | 'save'
   | 'more'
@@ -304,6 +321,23 @@ export const messages: Messages<Key> = {
     pinLimit: 'This channel already has 100 pinned messages. Unpin one to pin another.',
     reply: 'Reply',
     startThread: 'Start thread',
+    thread: 'Thread',
+    closeThread: 'Close thread',
+    openThread: 'Open thread',
+    replyCountOne: '1 reply',
+    replyCount: '{count} replies',
+    threadLastReply: 'Last reply {time}',
+    threadReplyLabel: 'Reply in the thread',
+    threadReplyPlaceholder: 'Reply…',
+    alsoSendToChannel: 'Also send to channel',
+    followThread: 'Follow thread',
+    unfollowThread: 'Unfollow thread',
+    threadBroadcast: 'Reply in a thread',
+    threadMessagesLabel: 'Replies in the thread',
+    threadInvalid: "This message can't be replied to in a thread. Your reply wasn't sent.",
+    threadLoadFailed: "Couldn't load the thread.",
+    threadFollowFailed: "Couldn't change whether you follow this thread.",
+    threadRootUnknown: 'The message this thread started from is not loaded, so replies are not offered here.',
     forward: 'Forward',
     save: 'Save',
     more: 'More',
@@ -526,6 +560,23 @@ export const messages: Messages<Key> = {
     pinLimit: 'Bu kanalda zaten 100 mesaj sabitli. Yenisini sabitlemek için birinin sabitlemesini kaldır.',
     reply: 'Yanıtla',
     startThread: 'Thread başlat',
+    thread: 'Thread',
+    closeThread: "Thread'i kapat",
+    openThread: "Thread'i aç",
+    replyCountOne: '1 yanıt',
+    replyCount: '{count} yanıt',
+    threadLastReply: 'Son yanıt {time}',
+    threadReplyLabel: "Thread'e yanıt yaz",
+    threadReplyPlaceholder: 'Yanıtla…',
+    alsoSendToChannel: 'Kanala da gönder',
+    followThread: "Thread'i takip et",
+    unfollowThread: "Thread'in takibini bırak",
+    threadBroadcast: "Thread'de yanıt",
+    threadMessagesLabel: "Thread'deki yanıtlar",
+    threadInvalid: "Bu mesaja thread'de yanıt verilemez. Yanıtın gönderilmedi.",
+    threadLoadFailed: 'Thread yüklenemedi.',
+    threadFollowFailed: "Thread'i takip etme ayarın değiştirilemedi.",
+    threadRootUnknown: "Thread'in başladığı mesaj yüklü değil, bu yüzden burada yanıt verilemiyor.",
     forward: 'İlet',
     save: 'Kaydet',
     more: 'Diğer',

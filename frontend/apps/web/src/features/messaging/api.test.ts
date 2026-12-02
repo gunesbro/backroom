@@ -240,6 +240,46 @@ describe('createMessagingApi conversation routes', () => {
     };
   };
 
+  it('Reply_PostsToTheRepliesRouteAndReadsTheReplyAndItsThread', async () => {
+    const fetchSpy = answer({ message: { ...message(1), thread: undefined }, threadId: 't-1' });
+
+    const answered = await api.reply('o', 'c', 'm/1', {
+      clientMessageId: 'x',
+      text: 'hi',
+      alsoSendToChannel: true,
+    });
+
+    expect(sent(fetchSpy)).toEqual({
+      url: `${base}/conversations/c/messages/m%2F1/replies`,
+      method: 'POST',
+      body: { clientMessageId: 'x', text: 'hi', alsoSendToChannel: true },
+    });
+    expect(answered.threadId).toBe('t-1');
+    expect(answered.message.id).toBe(message(1).id);
+  });
+
+  it('ListMessages_OfATombstoneWithAThread_KeepsTheThread', async () => {
+    const thread = { threadId: 't-1', replyCount: 2, lastReplyAt: '2026-11-22T10:20:00Z' };
+    answer({ items: [{ ...message(1), deletedAt: '2026-11-22T11:00:00Z', text: null, thread }], next: null });
+
+    const page = await api.listMessages('o', 'c', undefined);
+
+    expect(page.messages[0]?.thread).toEqual(thread);
+    expect(page.messages[0]?.text).toBe('');
+  });
+
+  it.each([
+    ['followThread', 'PUT'],
+    ['unfollowThread', 'DELETE'],
+  ] as const)('%s_Uses%sOnTheFollowRoute', async (method, verb) => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
+
+    await api[method]('o', 't 1');
+
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(`${base}/threads/t%201/follow`);
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe(verb);
+  });
+
   it('CreateChannel_Private_PostsTheDescriptionAndThePeople', async () => {
     const fetchSpy = answer({ id: 'c1', kind: 'private_channel', name: 'plans', description: 'x' });
 

@@ -19,6 +19,7 @@ import {
   applyMessageEdited,
   applyPinChanged,
   applyReactionsChanged,
+  applyThreadSummaryChanged,
   catchUpChannel,
   forgetConversation,
   noteChannelCreated,
@@ -73,6 +74,7 @@ export function useLiveUpdates({
   orgId,
   channelIds,
   selectedId,
+  threadId,
   ownAccountId,
   detailedId,
   onRemoved,
@@ -83,6 +85,8 @@ export function useLiveUpdates({
   orgId: string;
   channelIds: readonly string[];
   selectedId: string | undefined;
+  /** The thread open in the side panel (its conversation id): caught up after a reconnect like the open channel. */
+  threadId?: string | undefined;
   ownAccountId: string | undefined;
   /** The conversation whose owner and members are on screen (its info is open): changes to it are read again. */
   detailedId?: string | undefined;
@@ -109,6 +113,7 @@ export function useLiveUpdates({
     api,
     orgId,
     selectedId,
+    threadId,
     ownAccountId,
     signOut,
     detailedId,
@@ -120,6 +125,7 @@ export function useLiveUpdates({
       api,
       orgId,
       selectedId,
+      threadId,
       ownAccountId,
       signOut,
       detailedId,
@@ -193,6 +199,10 @@ export function useLiveUpdates({
             controller.signal,
           );
         }
+        // The open thread has its own numbers and cache: it catches up on its own.
+        if (current.threadId && !controller.signal.aborted) {
+          await catchUpChannel(current.api, queryClient, current.orgId, current.threadId, controller.signal);
+        }
       } while (shouldRerun());
       running = false;
     };
@@ -212,24 +222,47 @@ export function useLiveUpdates({
       catchUp(false);
     };
 
+    const posted = (
+      eventOrg: string,
+      channelId: string,
+      replyThread: string | undefined,
+      message: Parameters<typeof applyLiveMessage>[3],
+    ) => {
+      const current = latest.current;
+      if (eventOrg !== current.orgId) return;
+      if (replyThread !== undefined) {
+        // A reply belongs to its thread's cache, with the thread's numbers: it touches neither the channel's messages,
+        // its unread count nor its activity mark (a reference row, which does, comes as an event of its own).
+        applyLiveMessage(queryClient, eventOrg, replyThread, message);
+        return;
+      }
+      // Every cached channel is kept current (nothing happens for one that is not cached).
+      applyLiveMessage(queryClient, eventOrg, channelId, message);
+      if (config.readStateEnabled) {
+        // Somebody else's message is one more unread one; the person's own moves their position (no version change).
+        if (message.authorAccountId === current.ownAccountId) {
+          advanceOwnPosition(queryClient, eventOrg, channelId, message.seq, current.ownAccountId);
+        } else {
+          noteIncoming(queryClient, eventOrg, channelId, message);
+        }
+      }
+      if (channelId !== current.selectedId && message.authorAccountId !== current.ownAccountId) {
+        setActivity((previous) => (previous.has(channelId) ? previous : new Set(previous).add(channelId)));
+      }
+    };
+
     let revoked = false;
     const offs = [
       client.on('MessagePosted', ({ orgId: eventOrg, channelId, message }) => {
-        const current = latest.current;
-        if (eventOrg !== current.orgId) return;
-        // Every cached channel is kept current (nothing happens for one that is not cached).
-        applyLiveMessage(queryClient, eventOrg, channelId, message);
-        if (config.readStateEnabled) {
-          // Somebody else's message is one more unread one; the person's own moves their position (no version change).
-          if (message.authorAccountId === current.ownAccountId) {
-            advanceOwnPosition(queryClient, eventOrg, channelId, message.seq, current.ownAccountId);
-          } else {
-            noteIncoming(queryClient, eventOrg, channelId, message);
-          }
-        }
-        if (channelId !== current.selectedId && message.authorAccountId !== current.ownAccountId) {
-          setActivity((previous) => (previous.has(channelId) ? previous : new Set(previous).add(channelId)));
-        }
+        posted(eventOrg, channelId, undefined, message);
+      }),
+      // The same message as v2 (with `Features:MessageSync` on, and always for a reply or a reference row). One server
+      // sends one of the two for a message; the cache takes a message it already has by id, so a repeat adds nothing.
+      client.on('MessagePosted.v2', ({ orgId: eventOrg, conversationId, threadId: replyThread, message }) => {
+        posted(eventOrg, conversationId, replyThread ?? undefined, message);
+      }),
+      client.on('ThreadSummaryChanged', (event) => {
+        if (event.orgId === latest.current.orgId) applyThreadSummaryChanged(queryClient, event);
       }),
       client.on('MessageEdited', (event) => {
         if (event.orgId === latest.current.orgId) applyMessageEdited(queryClient, event);
@@ -319,8 +352,8 @@ export function useLiveUpdates({
 
   // A cached channel may have missed events while it was not open: catch up when it is selected.
   useEffect(() => {
-    if (selectedId) catchUpRef.current?.();
-  }, [selectedId, client]);
+    if (selectedId || threadId) catchUpRef.current?.();
+  }, [selectedId, threadId, client]);
 
   const clearActivity = useCallback((channelId: string) => {
     setActivity((previous) => {

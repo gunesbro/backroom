@@ -1,0 +1,360 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { formatMessageTime, type Locale } from '@backroom/i18n';
+import { Alert, Avatar, Button, Spinner, Status } from '@backroom/ui';
+import { config } from '@/config';
+import { useTranslate } from '@/shared/locale';
+import type { Message, MessagingApi } from './api';
+import { Composer } from './composer';
+import { MessageList, type Row } from './message-list';
+import { messages } from './messages';
+import type { usePendingMessages } from './pending-messages';
+import { oldestFirst, useChannelMessages } from './queries';
+import { mergePosition } from './read-state';
+import { MessageBody } from './rich-text/message-blocks';
+import { rowKey } from './row-key';
+import { useReadReporting, type PositionStore } from './use-read-reporting';
+
+/**
+ * The side panel of a thread (docs/contracts/phase-2.md, flow 1 "Threads"; docs/design: Thread): the root message, the
+ * number of replies, the replies as a virtualized list of the same rows as the channel's, and a small composer whose
+ * formatting toolbar starts closed, with the box that also sends the reply to the channel. Loaded as its own chunk,
+ * when a thread is first opened.
+ */
+export function ThreadPanel({
+  api,
+  orgId,
+  conversationId,
+  channelName,
+  root,
+  threadId,
+  pending,
+  authorName,
+  mentionName,
+  ownAccountId,
+  ownName,
+  locale,
+  readOn,
+  canReply,
+  followOverride,
+  onFollowingChange,
+  onClose,
+}: {
+  api: MessagingApi;
+  orgId: string;
+  /** The conversation the root is in (the thread's parent). */
+  conversationId: string;
+  channelName: string;
+  /** The root as the channel's list has it now; undefined when it is not loaded (a thread opened from a reference row). */
+  root: Message | undefined;
+  /** The thread's conversation id; undefined until its first reply is sent. */
+  threadId: string | undefined;
+  pending: ReturnType<typeof usePendingMessages>;
+  authorName: (accountId: string) => string;
+  mentionName?: ((accountId: string) => string | undefined) | undefined;
+  ownAccountId: string | undefined;
+  ownName: string;
+  locale: Locale;
+  /** The server has read state on: the panel reports how far the replies were shown. */
+  readOn: boolean;
+  /** There is a composer to write in (the conversation is not archived or only previewed). */
+  canReply: boolean;
+  /**
+   * What the person chose in this session, if they did. The server has no read of whether a person follows a thread
+   * yet, so without a choice the panel assumes what the server does by itself: the root's author and anyone who replied
+   * follow it.
+   */
+  followOverride: boolean | undefined;
+  onFollowingChange: (follow: boolean) => Promise<boolean>;
+  /** `returnFocus`: closed from the keyboard, so the summary that opened the panel takes the focus back. */
+  onClose: (returnFocus: boolean) => void;
+}) {
+  const t = useTranslate(messages);
+  const titleId = useId();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // The panel opens with the focus on its close button, so the keyboard reaches it at once.
+  useEffect(() => {
+    closeRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const rootId = root?.id;
+  const query = useChannelMessages(api, orgId, threadId ?? '', threadId !== undefined);
+  const confirmed = useMemo(() => oldestFirst(query.data), [query.data]);
+  const pendingHere = pending.forChannel(rootId ?? '');
+  const { prune } = pending;
+  useEffect(() => {
+    if (rootId !== undefined) prune(rootId, new Set(confirmed.map((message) => message.id)));
+  }, [confirmed, rootId, prune]);
+  const rows = useMemo<Row[]>(() => {
+    const known = new Set(confirmed.map((message) => message.id));
+    const knownClient = new Set(confirmed.map((message) => message.clientMessageId));
+    // Confirmed replies that a fetched page does not have yet are drawn from the pending list.
+    const overlay = pendingHere.flatMap((item) =>
+      item.message && !known.has(item.message.id)
+        ? [{ key: rowKey(item.message), message: item.message, overlay: true }]
+        : [],
+    );
+    const unsent = pendingHere
+      .filter((item) => item.status !== 'confirmed' && !knownClient.has(item.clientMessageId))
+      .map((item) => ({
+        key: rowKey({ authorAccountId: ownAccountId ?? '', clientMessageId: item.clientMessageId, id: '' }),
+        pending: item,
+      }));
+    return [
+      ...confirmed.map((message) => ({ key: rowKey(message) || message.id, message })),
+      ...overlay,
+      ...unsent,
+    ];
+  }, [confirmed, pendingHere, ownAccountId]);
+
+  const { fetchNextPage, fetchNewer } = query;
+  const loadEarlier = useCallback(() => {
+    void fetchNextPage();
+  }, [fetchNextPage]);
+  const loadNewer = useCallback(() => {
+    void fetchNewer();
+  }, [fetchNewer]);
+  const { retry: retryReply, discard: discardReply } = pending;
+  const retry = useCallback(
+    (clientMessageId: string) => {
+      if (rootId !== undefined) retryReply(rootId, clientMessageId);
+    },
+    [retryReply, rootId],
+  );
+  const discard = useCallback(
+    (clientMessageId: string) => {
+      if (rootId !== undefined) discardReply(rootId, clientMessageId);
+    },
+    [discardReply, rootId],
+  );
+  // A reply that could not be sent because the channel needs joining has no thread-specific way out: it can be retried
+  // or discarded, and the join is offered in the channel.
+  const noJoin = useCallback(() => undefined, []);
+
+  // Thread read state: a thread has no row in the conversation list, so the position is kept here (it starts at 0,
+  // version 0, docs/contracts/phase-2.md, "Thread read state"). The newest reply on screen is reported as in a channel.
+  const position = useRef({ lastReadSeq: 0, version: 0 });
+  const store = useMemo<PositionStore>(
+    () => ({
+      get: () => position.current,
+      adopt: (incoming) => {
+        position.current = mergePosition(position.current, incoming);
+      },
+    }),
+    [],
+  );
+  const report = useReadReporting({
+    api,
+    orgId,
+    conversationId: threadId ?? '',
+    enabled: readOn && threadId !== undefined,
+    ownAccountId,
+    store,
+  });
+  const viewed = useCallback(
+    (highest: number) => {
+      report(highest);
+    },
+    [report],
+  );
+
+  const [alsoSend, setAlsoSend] = useState(false);
+  const alsoId = useId();
+  const [followError, setFollowError] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+
+  const following =
+    followOverride ??
+    (ownAccountId !== undefined &&
+      (root?.authorAccountId === ownAccountId ||
+        pendingHere.length > 0 ||
+        confirmed.some((message) => message.authorAccountId === ownAccountId)));
+  const replyCount = root?.thread?.replyCount ?? rows.length;
+  const rootName = root?.authorAccountId ? authorName(root.authorAccountId) : '';
+  const now = new Date();
+
+  return (
+    <aside
+      className="bm-thread"
+      aria-labelledby={titleId}
+      onKeyDown={(event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.stopPropagation();
+        onClose(true);
+      }}
+    >
+      <header className="bm-thread__head">
+        <h3 id={titleId} className="bm-thread__title">
+          {t('thread')}
+        </h3>
+        <span className="ph-muted bm-thread__channel"># {channelName}</span>
+        {threadId !== undefined && (
+          <button
+            type="button"
+            className="bm-thread__follow"
+            disabled={followBusy}
+            onClick={() => {
+              setFollowBusy(true);
+              setFollowError(false);
+              void onFollowingChange(!following)
+                .then((done) => {
+                  setFollowError(!done);
+                })
+                .finally(() => {
+                  setFollowBusy(false);
+                });
+            }}
+          >
+            {following ? t('unfollowThread') : t('followThread')}
+          </button>
+        )}
+        <button
+          ref={closeRef}
+          type="button"
+          className="bm-thread__close"
+          aria-label={t('closeThread')}
+          onClick={() => {
+            onClose(true);
+          }}
+        >
+          {t('close')}
+        </button>
+      </header>
+      {followError && <Alert>{t('threadFollowFailed')}</Alert>}
+      {root ? (
+        <div className="bm-thread__root">
+          <ThreadRoot
+            message={root}
+            name={root.authorAccountId === ownAccountId ? ownName : rootName}
+            mentionName={mentionName}
+            locale={locale}
+            now={now}
+          />
+        </div>
+      ) : (
+        <p className="ph-muted bm-thread__note">{t('threadRootUnknown')}</p>
+      )}
+      {replyCount > 0 && (
+        <p className="bm-thread__count">
+          {replyCount === 1 ? t('replyCountOne') : t('replyCount', { count: replyCount })}
+        </p>
+      )}
+      {threadId !== undefined && query.isPending && (
+        <Status>
+          <Spinner />
+          {t('loading')}
+        </Status>
+      )}
+      {threadId !== undefined && query.isError && !query.data && (
+        <div className="bm-stack">
+          <Alert>{t('threadLoadFailed')}</Alert>
+          <Button
+            onClick={() => {
+              void query.refetch();
+            }}
+          >
+            {t('tryAgain')}
+          </Button>
+        </div>
+      )}
+      {(threadId === undefined || query.data) && rows.length > 0 && (
+        <MessageList
+          channelName={channelName}
+          label={t('threadMessagesLabel')}
+          rows={rows}
+          hasEarlier={query.hasNextPage}
+          loadingEarlier={query.isFetchingNextPage}
+          onLoadEarlier={loadEarlier}
+          hasNewer={query.hasPreviousPage}
+          loadingNewer={query.isFetchingPreviousPage}
+          onLoadNewer={loadNewer}
+          authorName={authorName}
+          mentionName={mentionName}
+          ownAccountId={ownAccountId}
+          ownName={ownName}
+          locale={locale}
+          onRetry={retry}
+          onDiscard={discard}
+          onJoin={noJoin}
+          onViewed={readOn && threadId !== undefined ? viewed : undefined}
+          detached={query.detached}
+        />
+      )}
+      {(threadId === undefined || query.data) && rows.length === 0 && <div className="bm-thread__spacer" />}
+      {canReply && root && (
+        <Composer
+          compact
+          channelName={channelName}
+          label={t('threadReplyLabel')}
+          placeholder={t('threadReplyPlaceholder')}
+          extra={
+            <label className="bm-thread__also" htmlFor={alsoId}>
+              <input
+                id={alsoId}
+                type="checkbox"
+                checked={alsoSend}
+                onChange={(event) => {
+                  setAlsoSend(event.target.checked);
+                }}
+              />
+              {t('alsoSendToChannel')}
+            </label>
+          }
+          onSend={(text, blocks) => {
+            pending.sendReply(conversationId, root.id, text, blocks, alsoSend);
+            setAlsoSend(false);
+          }}
+        />
+      )}
+    </aside>
+  );
+}
+
+/** The root at the top of the panel: author, time and content, or the tombstone of a deleted root. */
+function ThreadRoot({
+  message,
+  name,
+  mentionName,
+  locale,
+  now,
+}: {
+  message: Message;
+  name: string;
+  mentionName: ((accountId: string) => string | undefined) | undefined;
+  locale: Locale;
+  now: Date;
+}) {
+  const t = useTranslate(messages);
+  if (message.deletedAt) {
+    return (
+      <div className="bm-message bm-message--deleted">
+        <p className="bm-tombstone">{t('messageDeleted')}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bm-message bm-thread__rootmessage">
+      <Avatar name={name} toneKey={message.authorAccountId} shape="square" size="lg" />
+      <div className="bm-message__body">
+        <p className="bm-message__head">
+          <b>{name}</b>{' '}
+          <time className="ph-muted" dateTime={message.createdAt}>
+            {formatMessageTime(new Date(message.createdAt), locale, now)}
+          </time>
+          {message.editedAt && <span className="ph-muted"> · {t('edited')}</span>}
+        </p>
+        {/* Plain text or our own blocks, never markup: React escapes both. */}
+        {config.richTextEnabled ? (
+          <MessageBody
+            blocks={message.blocks}
+            text={message.text}
+            sending={false}
+            {...(mentionName ? { mentionName } : {})}
+          />
+        ) : (
+          <p className="bm-text">{message.text}</p>
+        )}
+      </div>
+    </div>
+  );
+}
