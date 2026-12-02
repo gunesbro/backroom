@@ -120,6 +120,7 @@ internal sealed class CellNode : IAsyncDisposable
         builder.Services.AddRealtimeGateway();
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Cells.ICellEpoch, FixedCellEpoch>();
         builder.Services.AddMessaging();
+        builder.Services.AddMessagingEndpoints();
         builder.Services.AddPresence();
         builder.Services.AddPresenceTracking();
         builder.Services.AddPresenceEndpoints();

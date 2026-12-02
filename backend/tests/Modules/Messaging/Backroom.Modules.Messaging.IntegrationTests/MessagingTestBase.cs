@@ -78,6 +78,12 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// <summary><c>Features:Threads</c> for the cell of this test class.</summary>
     protected virtual bool ThreadsEnabled => false;
 
+    /// <summary>
+    /// <c>Messaging:RateLimits:SendsPerWindow</c> for the cell of this test class. Raised by default, because many tests send more than
+    /// the contract's 20 messages in 10 seconds; <c>null</c> keeps the contract's value (<see cref="SendRateLimitTests"/>).
+    /// </summary>
+    protected virtual int? SendsPerWindow => 10_000;
+
     protected PostgresDatabase Database => database;
 
     protected IServiceProvider Services => _cell.Services;
@@ -109,6 +115,11 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Configuration["Features:MessagePins"] = MessagePinsEnabled ? "true" : "false";
         builder.Configuration["Features:ReadState"] = ReadStateEnabled ? "true" : "false";
         builder.Configuration["Features:Threads"] = ThreadsEnabled ? "true" : "false";
+        if (SendsPerWindow is { } sendsPerWindow)
+        {
+            builder.Configuration["Messaging:RateLimits:SendsPerWindow"] = sendsPerWindow.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Identifiers.IIdGenerator>(IdScript);
         builder.Services.AddMessaging();
         builder.Services.AddMessagingEndpoints();
