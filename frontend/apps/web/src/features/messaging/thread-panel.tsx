@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { formatMessageTime, type Locale } from '@backroom/i18n';
 import { Alert, Avatar, Button, Spinner, Status } from '@backroom/ui';
@@ -13,6 +14,7 @@ import { formatCount } from './reply-count';
 import type { usePendingMessages } from './pending-messages';
 import { oldestFirst, useChannelMessages } from './queries';
 import { mergePosition } from './read-state';
+import { scheduleThreadsRefresh } from './threads-list';
 import { MessageBody } from './rich-text/message-blocks';
 import { rowKey } from './row-key';
 import { useReadReporting, type PositionStore } from './use-read-reporting';
@@ -40,6 +42,7 @@ export function ThreadPanel({
   canReply,
   followOverride,
   onFollowingChange,
+  initialPosition,
   editing,
   editingId,
   reacting,
@@ -72,6 +75,8 @@ export function ThreadPanel({
    */
   followOverride: boolean | undefined;
   onFollowingChange: (follow: boolean) => Promise<boolean>;
+  /** The person's position in the thread when the client knows it (from the followed threads); else it starts at 0. */
+  initialPosition?: { lastReadSeq: number; version: number } | undefined;
   /** The replies can be edited, deleted, reacted to and pinned as the channel's messages (absent: they cannot). */
   editing?: MessageEditing | undefined;
   editingId?: string | undefined;
@@ -144,15 +149,18 @@ export function ThreadPanel({
 
   // Thread read state: a thread has no row in the conversation list, so the position is kept here (it starts at 0,
   // version 0, docs/contracts/phase-2.md, "Thread read state"). The newest reply on screen is reported as in a channel.
-  const position = useRef({ lastReadSeq: 0, version: 0 });
+  const queryClient = useQueryClient();
+  const position = useRef(initialPosition ?? { lastReadSeq: 0, version: 0 });
   const store = useMemo<PositionStore>(
     () => ({
       get: () => position.current,
       adopt: (incoming) => {
         position.current = mergePosition(position.current, incoming);
+        // The followed threads and the sidebar's marker show what is unread now.
+        scheduleThreadsRefresh(queryClient, orgId);
       },
     }),
-    [],
+    [queryClient, orgId],
   );
   const report = useReadReporting({
     api,

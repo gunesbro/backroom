@@ -85,6 +85,13 @@ type Key =
   | 'pinLimit'
   | 'reply'
   | 'startThread'
+  | 'threadsUnread'
+  | 'threadsFilter'
+  | 'threadsAll'
+  | 'threadsUnreadOnly'
+  | 'threadsEmpty'
+  | 'threadsEmptyUnread'
+  | 'threadsLoadFailed'
   | 'thread'
   | 'closeThread'
   | 'openThread'
@@ -321,6 +328,13 @@ export const messages: Messages<Key> = {
     pinLimit: 'This channel already has 100 pinned messages. Unpin one to pin another.',
     reply: 'Reply',
     startThread: 'Start thread',
+    threadsUnread: 'Unread threads',
+    threadsFilter: 'Show',
+    threadsAll: 'All',
+    threadsUnreadOnly: 'Unread',
+    threadsEmpty: "You aren't following any threads yet.",
+    threadsEmptyUnread: 'No threads with unread replies.',
+    threadsLoadFailed: "Couldn't load your threads.",
     thread: 'Thread',
     closeThread: 'Close thread',
     openThread: 'Open thread',
@@ -560,6 +574,13 @@ export const messages: Messages<Key> = {
     pinLimit: 'Bu kanalda zaten 100 mesaj sabitli. Yenisini sabitlemek için birinin sabitlemesini kaldır.',
     reply: 'Yanıtla',
     startThread: 'Thread başlat',
+    threadsUnread: "Okunmamış thread'ler var",
+    threadsFilter: 'Göster',
+    threadsAll: 'Tümü',
+    threadsUnreadOnly: 'Okunmamış',
+    threadsEmpty: 'Henüz takip ettiğin bir thread yok.',
+    threadsEmptyUnread: 'Okunmamış yanıtı olan thread yok.',
+    threadsLoadFailed: "Thread'ler yüklenemedi.",
     thread: 'Thread',
     closeThread: "Thread'i kapat",
     openThread: "Thread'i aç",

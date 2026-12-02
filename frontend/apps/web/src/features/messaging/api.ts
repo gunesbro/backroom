@@ -128,6 +128,20 @@ export type BroadcastOf = {
   rootMessageId?: string | null | undefined;
 };
 
+/** One thread the person follows (`GET .../threads`): where its root is, how it stands and the person's read state in it. */
+export type FollowedThread = {
+  threadId: string;
+  conversationId: string;
+  rootMessageId: string;
+  replyCount: number;
+  lastReplyAt: string;
+  /** The person's position in the thread; `unreadCount` stops at 100. */
+  readState: ReadState;
+};
+
+/** One page of followed threads, newest reply first; `next` is an opaque cursor. */
+export type FollowedThreadPage = { threads: FollowedThread[]; next: string | null };
+
 /** The answer to a reply: the reply, and the thread it is in (created by the first reply). */
 export type SentReply = {
   message: Message;
@@ -192,7 +206,10 @@ export function readMessage(raw: WireMessage): Message {
  * of a jump carry the one of its answer, so the server can tell a cursor of another epoch (`409 resync_required`).
  */
 export type MessageCursor =
-  { before: number; epoch?: string } | { after: number; epoch?: string } | { around: string } | undefined;
+  | { before: number; epoch?: string }
+  | { after: number; epoch?: string }
+  | { around: string; limit?: number }
+  | undefined;
 export type MessagePage = {
   messages: Message[];
   next: number | null;
@@ -297,6 +314,12 @@ export interface MessagingApi {
     rootId: string,
     input: { clientMessageId: string; text: string; blocks?: Block[]; alsoSendToChannel?: boolean },
   ) => Promise<SentReply>;
+  /** The threads the person follows, newest reply first (`GET .../threads`); `unread`: only those with unread replies. */
+  listFollowedThreads: (
+    orgId: string,
+    options: { after?: string | undefined; unread?: boolean; limit?: number },
+    signal?: AbortSignal,
+  ) => Promise<FollowedThreadPage>;
   /** Follows a thread (`PUT /threads/{threadId}/follow`); repeating it changes nothing. */
   followThread: (orgId: string, threadId: string) => Promise<void>;
   /** Stops following a thread (`DELETE /threads/{threadId}/follow`); repeating it changes nothing. */
@@ -453,6 +476,8 @@ export function createMessagingApi(
       if (cursor && 'around' in cursor) {
         // It takes no cursor, so no epoch; the answer's epoch goes with the cursors that continue from it.
         query.set('around', cursor.around);
+        // A preview of one message asks for that message alone.
+        if (cursor.limit !== undefined) query.set('limit', String(cursor.limit));
         const raw = await requestJson<{
           items: WireMessage[];
           before: number | null;
@@ -509,6 +534,17 @@ export function createMessagingApi(
         },
       );
       return { message: readMessage(raw.message), threadId: raw.threadId, created };
+    },
+    listFollowedThreads: async (orgId, options, signal) => {
+      const query = new URLSearchParams({ limit: String(options.limit ?? PAGE_SIZE) });
+      if (options.unread) query.set('unread', 'true');
+      if (options.after) query.set('after', options.after);
+      const raw = await requestJson<{ items: FollowedThread[]; next: string | null }>(
+        `${org(orgId)}/threads?${query.toString()}`,
+        getAccessToken,
+        { signal },
+      );
+      return { threads: raw.items, next: raw.next };
     },
     followThread: (orgId, threadId) =>
       requestJson(`${org(orgId)}/threads/${encodeURIComponent(threadId)}/follow`, getAccessToken, {

@@ -44,6 +44,7 @@ export function ChannelSidebar({
   onBrowse,
   activity,
   connection,
+  threads,
 }: {
   organizationName: string;
   state: ChannelsState;
@@ -54,6 +55,8 @@ export function ChannelSidebar({
   /** Channels with new messages since they were last open. */
   activity: ReadonlySet<string>;
   connection: ConnectionStatus;
+  /** The "Thread'ler" entry (Phase 2 step 12); absent while the server has threads off: it stays a placeholder. */
+  threads?: { unread: boolean; current: boolean; onOpen: () => void } | undefined;
 }) {
   const t = useTranslate(messages);
   const channelsHeading = useId();
@@ -74,7 +77,26 @@ export function ChannelSidebar({
       <ul className="bm-shortcuts">
         {SHORTCUTS.map((shortcut) => (
           <li key={shortcut.key}>
-            <SoonItem label={t(shortcut.key)} soon={t('soon')} icon={shortcut.icon} />
+            {shortcut.key === 'threads' && threads ? (
+              <button
+                type="button"
+                className={threads.unread ? 'bm-item bm-item--unread' : 'bm-item'}
+                aria-current={threads.current ? 'true' : undefined}
+                onClick={threads.onOpen}
+              >
+                <span className="bm-item__icon">
+                  <Icon name={shortcut.icon} size={16} />
+                </span>
+                <span className="bm-item__text">{t('threads')}</span>
+                {threads.unread && (
+                  <span className="bm-dot">
+                    <span className="bm-sr-only">{t('threadsUnread')}</span>
+                  </span>
+                )}
+              </button>
+            ) : (
+              <SoonItem label={t(shortcut.key)} soon={t('soon')} icon={shortcut.icon} />
+            )}
           </li>
         ))}
       </ul>
