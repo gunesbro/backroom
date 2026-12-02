@@ -15,6 +15,18 @@ import { $writeBlocks } from './rich-text/lexical-blocks';
 import { forgetSeqs } from './seq-memory';
 import { Workspace } from './workspace';
 
+/** The text of every message body drawn, in order: tells which rows were drawn again. */
+const drawn = vi.hoisted(() => ({ bodies: [] as string[] }));
+
+vi.mock('./rich-text/message-blocks', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./rich-text/message-blocks')>();
+  const MessageBody = (props: Parameters<typeof original.MessageBody>[0]) => {
+    drawn.bodies.push(props.text);
+    return <original.MessageBody {...props} />;
+  };
+  return { ...original, MessageBody };
+});
+
 const flags = vi.hoisted(() => ({ threads: true, readState: false, actions: false }));
 
 vi.mock('@/config', async (importOriginal) => {
@@ -1047,6 +1059,87 @@ describe('Opening a thread from a reference row with the root named', () => {
   });
 });
 
+describe('A root read on its own', () => {
+  it('ThreadSummaryChanged_ForARootOutsideTheChannelCache_UpdatesThePanelsCopy', async () => {
+    const realtime = fakeRealtime();
+    const reference = message(5, {
+      id: 'ref-1',
+      text: 'reply 1',
+      blocks: paragraph('reply 1'),
+      kind: 'thread_broadcast',
+      broadcastOf: { messageId: 'r-1', threadId: THREAD, rootMessageId: 'm-3' },
+    });
+    const api = fakeApi({
+      listMessages: vi.fn((_org: string, conversationId: string, cursor: unknown) =>
+        Promise.resolve({
+          messages:
+            conversationId === THREAD
+              ? threadReplies().toReversed()
+              : typeof cursor === 'object' && cursor !== null && 'around' in cursor
+                ? channelMessages().toReversed()
+                : [reference],
+          next: null,
+        }),
+      ),
+    });
+    renderWorkspace(api, realtime.client);
+    const log = await openLog();
+    fireEvent.click(within(rowOf(log, 'reply 1')).getByRole('button', { name: 'Reply in a thread' }));
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+    await within(panel).findByText('message 3');
+    expect(within(panel).getByText('2 replies')).toBeInTheDocument();
+
+    realtime.emit('ThreadSummaryChanged', live.summary(1234, 30));
+
+    expect(await within(panel).findByText('1,234 replies')).toBeInTheDocument();
+  });
+});
+
+describe('Rows of the channel are not drawn again by thread events', () => {
+  it('ThreadSummaryChanged_OfOneRoot_DrawsOnlyThatRowAgain', async () => {
+    const realtime = fakeRealtime();
+    renderWorkspace(fakeApi(), realtime.client);
+    const log = await openLog();
+    await settle();
+    drawn.bodies.length = 0;
+
+    realtime.emit('ThreadSummaryChanged', live.summary(3, 30));
+    await within(rowOf(log, 'message 3')).findByRole('button', { name: /3 replies/ });
+    await settle();
+
+    expect(drawn.bodies).not.toContain('message 1');
+    expect(drawn.bodies).not.toContain('message 4');
+    expect(drawn.bodies).toContain('message 3');
+  });
+
+  it('MessageEdited_OfAReply_DrawsNoRowOfTheChannelAgain', async () => {
+    const realtime = fakeRealtime();
+    renderWorkspace(fakeApi(), realtime.client);
+    const log = await openLog();
+    const panel = await openThread(log);
+    await settle();
+    drawn.bodies.length = 0;
+
+    realtime.emit('MessageEdited', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      threadId: THREAD,
+      messageId: 'r-1',
+      versionSeq: 20,
+      changeSeq: 20,
+      blocks: paragraph('edited reply'),
+      text: 'edited reply',
+      editedAt: '2026-11-22T10:40:00Z',
+      epoch: 'e1',
+    });
+    await within(threadLog(panel)).findByText('edited reply');
+    await settle();
+
+    expect(drawn.bodies).not.toContain('message 1');
+    expect(drawn.bodies).not.toContain('message 4');
+  });
+});
+
 describe('Counting an own reply at once', () => {
   it('Reply_Created201_CountsOneMoreOnTheRootAndMovesTheLastReplyTime', async () => {
     const api = fakeApi({ reply: vi.fn(() => Promise.resolve(sentReply('r-3', 3, 'one more', 'x'))) });
@@ -1201,5 +1294,104 @@ describe('Actions on replies', () => {
     fireEvent.click(await hover(row).findByRole('button', { name: 'More' }));
 
     expect(await within(row).findByRole('menuitem', { name: 'Edit message' })).toBeInTheDocument();
+  });
+});
+
+describe('Reference rows in the channel', () => {
+  const own = (extra: Partial<Message> = {}): Message =>
+    message(5, {
+      id: 'ref-2',
+      authorAccountId: OWN_ID,
+      text: 'reply 2',
+      blocks: paragraph('reply 2'),
+      kind: 'thread_broadcast',
+      broadcastOf: { messageId: 'r-2', threadId: THREAD },
+      pinned: null,
+      ...extra,
+    });
+
+  it('Edit_OfAReferenceRow_ShowsTheNewTextOnTheRowAndInTheThread', async () => {
+    flags.actions = true;
+    const editMessage = vi.fn((_org: string, _id: string, blocks: Block[]) =>
+      Promise.resolve(
+        reply(2, { text: 'better text', blocks, versionSeq: 20, editedAt: '2026-11-22T10:30:00Z' }),
+      ),
+    );
+    const api = fakeApi({ editMessage }, [...channelMessages(), own()]);
+    renderWorkspace(api);
+    const log = await openLog();
+    // The thread was open once, so its replies are cached.
+    const panel = await openThread(log);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close thread' }));
+
+    const row = rowOf(log, 'reply 2');
+    fireEvent.click(await hover(row).findByRole('button', { name: 'More' }));
+    fireEvent.click(await within(row).findByRole('menuitem', { name: 'Edit message' }));
+    const input = await screen.findByRole<WithEditor>('textbox', { name: 'Edit message' });
+    act(() => {
+      (input.__lexicalEditor as LexicalEditor).update(
+        () => {
+          $writeBlocks(paragraph('better text'));
+        },
+        { discrete: true },
+      );
+    });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(editMessage).toHaveBeenCalledExactlyOnceWith(ORG, 'ref-2', paragraph('better text'));
+    });
+    expect(await within(log).findByText('better text')).toBeInTheDocument();
+    fireEvent.click(within(rowOf(log, 'message 3')).getByRole('button', { name: /2 replies/ }));
+    const again = await screen.findByRole('complementary', { name: 'Thread' });
+    expect(await within(threadLog(again)).findByText('better text')).toBeInTheDocument();
+  });
+
+  it('PinChanged_OfAReferenceRow_MarksTheRowButNotTheChannelsPinsList', async () => {
+    flags.actions = true;
+    const realtime = fakeRealtime();
+    const roots = [...channelMessages().map((item) => ({ ...item, pinned: null })), own()];
+    const api = fakeApi({}, roots);
+    renderWorkspace(api, realtime.client);
+    const log = await openLog();
+    fireEvent.click(screen.getByRole('button', { name: /Pinned/ }));
+    await screen.findByText('Nothing is pinned in this channel yet.');
+    const reads = vi.mocked(api.listPins).mock.calls.length;
+
+    realtime.emit('PinChanged', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      messageId: 'ref-2',
+      versionSeq: 40,
+      changeSeq: 40,
+      pinned: { by: OTHER_ID, at: '2026-11-25T12:00:00Z' },
+      epoch: 'e1',
+    });
+
+    expect(await within(rowOf(log, 'reply 2')).findByText('Pinned')).toBeInTheDocument();
+    await settle();
+    expect(screen.getByText('Nothing is pinned in this channel yet.')).toBeInTheDocument();
+    expect(vi.mocked(api.listPins).mock.calls.length).toBe(reads);
+  });
+});
+
+describe('Escape inside the panel', () => {
+  it('Escape_WhileTheEmojiPickerIsOpen_ClosesOnlyThePicker', async () => {
+    flags.actions = true;
+    renderWorkspace(
+      fakeApi({}, channelMessages(), [reply(1, { reactions: [] }), reply(2, { reactions: [] })]),
+    );
+    const log = await openLog();
+    const panel = await openThread(log);
+    const row = within(panel).getByText('reply 1').closest<HTMLElement>('[role="article"]') as HTMLElement;
+
+    fireEvent.click(await hover(row).findByRole('button', { name: 'Add reaction' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add reaction' });
+    fireEvent.keyDown(await within(dialog).findByRole('group'), { key: 'Escape' });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Add reaction' })).toBeNull();
+    });
+    expect(screen.getByRole('complementary', { name: 'Thread' })).toBeInTheDocument();
   });
 });

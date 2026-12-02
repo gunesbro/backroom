@@ -9,6 +9,7 @@ import { MessageList, type MessageEditing, type Row } from './message-list';
 import type { MessagePinning } from './message-pins';
 import type { MessageReacting } from './message-reactions';
 import { messages } from './messages';
+import { formatCount } from './reply-count';
 import type { usePendingMessages } from './pending-messages';
 import { oldestFirst, useChannelMessages } from './queries';
 import { mergePosition } from './read-state';
@@ -247,7 +248,9 @@ export function ThreadPanel({
       )}
       {replyCount > 0 && (
         <p className="bm-thread__count">
-          {replyCount === 1 ? t('replyCountOne') : t('replyCount', { count: replyCount })}
+          {replyCount === 1
+            ? t('replyCountOne')
+            : t('replyCount', { count: formatCount(replyCount, locale) })}
         </p>
       )}
       {threadId !== undefined && query.isPending && (

@@ -21,6 +21,7 @@ import { config } from '@/config';
 import { useTranslate } from '@/shared/locale';
 import type { Message, ThreadSummary } from './api';
 import { messages } from './messages';
+import { formatCount } from './reply-count';
 import type { PendingMessage } from './pending-messages';
 import { isRefusedContent, refusalKey } from './send-errors';
 import { QuoteLine } from './message-quote';
@@ -1009,7 +1010,10 @@ function ThreadSummaryButton({
   locale: Locale;
 }) {
   const t = useTranslate(messages);
-  const count = thread.replyCount === 1 ? t('replyCountOne') : t('replyCount', { count: thread.replyCount });
+  const count =
+    thread.replyCount === 1
+      ? t('replyCountOne')
+      : t('replyCount', { count: formatCount(thread.replyCount, locale) });
   return (
     <button
       type="button"

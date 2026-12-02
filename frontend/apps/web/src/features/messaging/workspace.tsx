@@ -32,6 +32,7 @@ import { isConversationGone } from './conversation-errors';
 import { CreateChannelDialog } from './create-channel-dialog';
 import { DeleteMessageDialog } from './delete-message-dialog';
 import {
+  applyEditThroughRow,
   applyMessageChange,
   setThreadFollowing,
   deleteMessageOptimistically,
@@ -91,6 +92,22 @@ import './channels.css';
 
 /** The pinned messages panel: loaded when it is first opened. */
 const PinsPanel = lazy(() => import('./pins-panel').then(({ PinsPanel: panel }) => ({ default: panel })));
+
+/**
+ * The row of a loaded message, the same object while the message and its key are the same: a row is drawn again only
+ * when its own props change, so a change to one message does not draw every row of the list.
+ */
+const rowObjects = new WeakMap<Message, Row>();
+function stableRow(message: Message, key: string): Row {
+  const known = rowObjects.get(message);
+  if (known?.key === key) return known;
+  const row = { key, message };
+  rowObjects.set(message, row);
+  return row;
+}
+
+/** Follow choices remembered at once, for threads whose root does not say whether the person follows. */
+const MAX_FOLLOW_CHOICES = 20;
 
 /** The thread side panel: loaded when a thread is first opened. */
 const ThreadPanel = lazy(() =>
@@ -539,10 +556,9 @@ function ChannelView({
         key: rowKey({ authorAccountId: ownAccountId ?? '', clientMessageId: item.clientMessageId, id: '' }),
         pending: item,
       }));
-    const confirmedRows = confirmed.map((message) => {
-      if (message.deletedAt) return { key: keys.get(message.id) ?? message.id, message };
-      return { key: rowKey(message), message };
-    });
+    const confirmedRows = confirmed.map((message) =>
+      stableRow(message, message.deletedAt ? (keys.get(message.id) ?? message.id) : rowKey(message)),
+    );
     return [...confirmedRows, ...overlay, ...unsent];
   }, [confirmed, pendingHere, detached, ownAccountId, rowKeys]);
   // Remember what was committed: only the messages in the list, and only when something changed.
@@ -711,7 +727,10 @@ function ChannelView({
         const edited = await api.editMessage(orgId, messageId, blocks);
         // A fetch that started before the answer could return the old content and overwrite it.
         await queryClient.cancelQueries({ queryKey: messagesKey(orgId, cacheId) });
-        applyMessageChange(queryClient, orgId, cacheId, edited);
+        // The answer to an edit of a reference row is the reply (another id): it goes to the row and to the thread.
+        if (edited.id === messageId || !applyEditThroughRow(queryClient, orgId, cacheId, messageId, edited)) {
+          applyMessageChange(queryClient, orgId, cacheId, edited);
+        }
         // Only this message's editor closes: another may have been opened while the answer was on its way.
         setEditingId((current) => (current === messageId ? undefined : current));
         setChangeError('');
@@ -1074,22 +1093,25 @@ function ChannelView({
       root: message,
     });
   }, []);
-  const openThreadById = useCallback(
-    (openId: string, fromMessageId: string, rootMessageId?: string) => {
-      threadOpener.current = fromMessageId;
-      setPinsOpen(false);
-      // The reference row names the thread and (on a server that sends it) its root; a root that is not loaded is read
-      // below. Without the root's id it is known only if it is among the loaded messages.
-      const root = confirmed.find((message) =>
-        rootMessageId === undefined ? message.thread?.threadId === openId : message.id === rootMessageId,
-      );
-      setThread({
-        threadId: openId,
-        ...(root ? { rootId: root.id, root } : rootMessageId === undefined ? {} : { rootId: rootMessageId }),
-      });
-    },
-    [confirmed],
-  );
+  // Read through a ref, so opening a thread by id does not make a new `threading` (and draw every row again) with
+  // every change of the loaded messages.
+  const confirmedRef = useRef(confirmed);
+  useLayoutEffect(() => {
+    confirmedRef.current = confirmed;
+  });
+  const openThreadById = useCallback((openId: string, fromMessageId: string, rootMessageId?: string) => {
+    threadOpener.current = fromMessageId;
+    setPinsOpen(false);
+    // The reference row names the thread and (on a server that sends it) its root; a root that is not loaded is read
+    // below. Without the root's id it is known only if it is among the loaded messages.
+    const root = confirmedRef.current.find((message) =>
+      rootMessageId === undefined ? message.thread?.threadId === openId : message.id === rootMessageId,
+    );
+    setThread({
+      threadId: openId,
+      ...(root ? { rootId: root.id, root } : rootMessageId === undefined ? {} : { rootId: rootMessageId }),
+    });
+  }, []);
   const threading = useMemo<MessageThreading | undefined>(
     () => (threadsAvailable ? { open: openThread, openThread: openThreadById } : undefined),
     [threadsAvailable, openThread, openThreadById],
@@ -1134,6 +1156,39 @@ function ChannelView({
     if (returnFocus && opener !== undefined) listRef.current?.focusThread(opener);
   }, []);
   const [followChoices, setFollowChoices] = useState<Readonly<Record<string, boolean>>>({});
+  // A root read on its own (not in the channel's cache) is kept up to date by the summary events too.
+  const snapshotId = thread?.root?.id;
+  useEffect(() => {
+    if (!client || snapshotId === undefined) return;
+    return client.on('ThreadSummaryChanged', (event) => {
+      if (event.orgId !== orgId || event.rootMessageId !== snapshotId) return;
+      setThread((current) =>
+        current?.root && event.versionSeq > (current.root.versionSeq ?? 0)
+          ? {
+              ...current,
+              root: {
+                ...current.root,
+                versionSeq: event.versionSeq,
+                thread: {
+                  ...current.root.thread,
+                  threadId: event.threadId,
+                  replyCount: event.replyCount,
+                  lastReplyAt: event.lastReplyAt,
+                },
+              },
+            }
+          : current,
+      );
+    });
+  }, [client, orgId, snapshotId]);
+  // Only a few choices are kept: they matter only while the server does not say (`thread.following`).
+  const rememberChoice = useCallback((id: string, follow: boolean) => {
+    setFollowChoices((current) => {
+      // The newest choices stay (object keys keep the order they were added in).
+      const entries = Object.entries({ ...current, [id]: follow });
+      return Object.fromEntries(entries.slice(-MAX_FOLLOW_CHOICES));
+    });
+  }, []);
   const rootIdNow = threadRoot?.id;
   // The choice shows on the root at once (in the list's cache, and in the copy the panel holds of a root that is not
   // loaded); a refusal puts it back.
@@ -1152,18 +1207,18 @@ function ChannelView({
     async (follow: boolean): Promise<boolean> => {
       if (threadId === undefined) return false;
       const id = threadId;
-      setFollowChoices((current) => ({ ...current, [id]: follow }));
+      rememberChoice(id, follow);
       showFollowing(follow);
       try {
         await (follow ? api.followThread : api.unfollowThread)(orgId, id);
         return true;
       } catch {
-        setFollowChoices((current) => ({ ...current, [id]: !follow }));
+        rememberChoice(id, !follow);
         showFollowing(!follow);
         return false;
       }
     },
-    [api, orgId, threadId, showFollowing],
+    [api, orgId, threadId, showFollowing, rememberChoice],
   );
   // The replies get the same actions as the channel's messages (edit, delete, react, pin): the same requests, with the
   // changes shown in the thread's cache.

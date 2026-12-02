@@ -209,6 +209,32 @@ export function applyMessageChange(
     changeQuotes(queryClient, orgId, conversationId, message.id, editedQuote(message.text));
 }
 
+/**
+ * The answer to an edit of a reference row is the reply's own copy (the server acts on the reply): its content goes to
+ * the row in the channel, which keeps its own change number (the row's numbers are the channel's, the reply's are the
+ * thread's; the row's live event settles the number), and the reply's copy goes to the thread's cache if it is loaded.
+ * Returns whether `messageId` was a reference row that was changed.
+ */
+export function applyEditThroughRow(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  rowId: string,
+  edited: Message,
+): boolean {
+  const row = findMessage(queryClient, orgId, conversationId, rowId);
+  const broadcast = row?.broadcastOf;
+  if (!row || row.deletedAt || !broadcast) return false;
+  changeMessage(queryClient, orgId, conversationId, rowId, (current) => ({
+    ...current,
+    text: edited.text,
+    blocks: edited.blocks,
+    editedAt: edited.editedAt,
+  }));
+  applyMessageChange(queryClient, orgId, broadcast.threadId, edited);
+  return true;
+}
+
 /** A live edit: new content, unless the event is not newer than the version the cache has (or the message is gone). */
 export function applyMessageEdited(queryClient: QueryClient, event: MessageEdited): void {
   const conversationId = cacheOf(event);
@@ -336,6 +362,9 @@ export function applyPinChanged(queryClient: QueryClient, event: PinChanged): vo
   const replaced = changeMessage(queryClient, orgId, conversationId, messageId, (current) =>
     versionSeq > versionOf(current) && !current.deletedAt ? { ...current, pinned, versionSeq } : undefined,
   );
+  // A reference row ("also send to channel") shows the pin of its reply, but pins of a reply are the thread's: the
+  // channel's pins list never takes the row.
+  if (findMessage(queryClient, orgId, conversationId, messageId)?.kind === 'thread_broadcast') return;
   if (pinned === null) {
     removeFromPins(queryClient, orgId, conversationId, messageId, versionSeq);
     return;
