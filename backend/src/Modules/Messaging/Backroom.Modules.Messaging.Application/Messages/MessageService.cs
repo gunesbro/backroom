@@ -338,15 +338,15 @@ internal sealed partial class MessageService(
         IReadOnlyList<MessageEntry> found;
         if (changedAfter is { } changed)
         {
-            found = await messages.ListChangedAfterAsync(conversationId, changed, pageSize + 1, cancellationToken);
+            found = await messages.ListChangedAfterAsync(conversationId, changed, pageSize + 1, accountId, cancellationToken);
             var changedPage = found.Count > pageSize ? [.. found.Take(pageSize)] : found;
             return new MessagePage(
                 await WithReactionsAsync(accountId, changedPage, cancellationToken), found.Count > pageSize ? found[pageSize - 1].VersionSeq : null, current);
         }
 
         found = after is { } forward
-            ? await messages.ListAfterAsync(conversationId, forward, pageSize + 1, cancellationToken)
-            : await messages.ListBeforeAsync(conversationId, before ?? long.MaxValue, pageSize + 1, cancellationToken);
+            ? await messages.ListAfterAsync(conversationId, forward, pageSize + 1, accountId, cancellationToken)
+            : await messages.ListBeforeAsync(conversationId, before ?? long.MaxValue, pageSize + 1, accountId, cancellationToken);
         var page = found.Count > pageSize ? [.. found.Take(pageSize)] : found;
         return new MessagePage(
             await WithReactionsAsync(accountId, page, cancellationToken), found.Count > pageSize ? found[pageSize - 1].Seq : null, current);

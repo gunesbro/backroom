@@ -9,4 +9,5 @@ namespace Backroom.Modules.Realtime.Contracts;
 [MessagePackObject]
 public sealed record LiveBroadcast(
     [property: Key("messageId")] Guid MessageId,
-    [property: Key("threadId")] Guid ThreadId);
+    [property: Key("threadId")] Guid ThreadId,
+    [property: Key("rootMessageId")] Guid RootMessageId);
