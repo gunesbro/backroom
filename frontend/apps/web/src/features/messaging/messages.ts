@@ -240,7 +240,35 @@ type Key =
   | 'messageUnavailable'
   | 'replyGone'
   | 'replyUnavailable'
-  | 'membersWindow';
+  | 'membersWindow'
+  | 'newMessage'
+  | 'newMessageTo'
+  | 'startConversation'
+  | 'dmLimit'
+  | 'newGroupNote'
+  | 'dmInvalidSelf'
+  | 'dmInvalidCount'
+  | 'dmInvalidMember'
+  | 'dmInvalid'
+  | 'dmUnavailable'
+  | 'addToGroupKept'
+  | 'addToGroupNote'
+  | 'startNewGroup'
+  | 'groupOptions'
+  | 'convertTitle'
+  | 'convertBody'
+  | 'convertConfirm'
+  | 'convertForbidden'
+  | 'convertNotGroup'
+  | 'leaveGroup'
+  | 'leaveGroupTitle'
+  | 'leaveGroupBody'
+  | 'cannotLeaveDm'
+  | 'groupMessage'
+  | 'groupMessageLabel'
+  | 'dmComposerLabel'
+  | 'dmPlaceholder'
+  | 'emptyDm';
 
 export type MessageKey = Key;
 
@@ -490,6 +518,38 @@ export const messages: Messages<Key> = {
     replyGone: 'The message you replied to was deleted or no longer exists. Your message was not sent.',
     replyUnavailable: 'Replying to a message is not available yet. Your message was not sent.',
     membersWindow: 'Showing the last {count} members loaded.',
+    newMessage: 'New message',
+    newMessageTo: 'To',
+    startConversation: 'Start conversation',
+    dmLimit: 'You can message up to {count} people at a time.',
+    newGroupNote:
+      'With more than one person this is a group message. The same people always open the same group.',
+    dmInvalidSelf: 'You cannot start a conversation with only yourself.',
+    dmInvalidCount: 'Choose between 1 and 8 people.',
+    dmInvalidMember: 'One of the people you chose cannot be messaged. They may have left the organization.',
+    dmInvalid: 'These people cannot be messaged.',
+    dmUnavailable: 'Direct messages are not available yet.',
+    addToGroupKept: 'In this group: {names}',
+    addToGroupNote:
+      'This starts a new group with these people and the new ones. The new group does not have the messages of this one, which stays as it is.',
+    startNewGroup: 'Start new group',
+    groupOptions: 'Group options',
+    convertTitle: 'Convert to private channel',
+    convertBody:
+      'The group becomes a private channel with the same people and all its messages. You become its owner.',
+    convertConfirm: 'Convert',
+    convertForbidden: "You don't have permission to create private channels.",
+    convertNotGroup: 'This conversation is not a group message any more.',
+    leaveGroup: 'Leave group',
+    leaveGroupTitle: 'Leave this group message?',
+    leaveGroupBody:
+      'You will not get its messages any more and nobody can add you back. The others keep the group.',
+    cannotLeaveDm: 'You cannot leave a direct message.',
+    groupMessage: 'Group message',
+    groupMessageLabel: 'Group message, {count} people:',
+    dmComposerLabel: 'Message {name}',
+    dmPlaceholder: 'Message {name}',
+    emptyDm: 'No messages yet. Say hello.',
   },
   tr: {
     channels: 'Kanallar',
@@ -737,5 +797,36 @@ export const messages: Messages<Key> = {
     replyGone: 'Yanıt verdiğin mesaj silindi ya da artık yok. Mesajın gönderilmedi.',
     replyUnavailable: 'Mesaja yanıt verme henüz kullanılamıyor. Mesajın gönderilmedi.',
     membersWindow: 'Yüklenen son {count} üye gösteriliyor.',
+    newMessage: 'Yeni mesaj',
+    newMessageTo: 'Kime',
+    startConversation: 'Konuşmayı başlat',
+    dmLimit: 'Bir seferde en fazla {count} kişiye mesaj yazabilirsin.',
+    newGroupNote: 'Birden fazla kişiyle bu bir grup mesajı olur. Aynı kişiler her zaman aynı grubu açar.',
+    dmInvalidSelf: 'Yalnızca kendinle konuşma başlatamazsın.',
+    dmInvalidCount: '1 ile 8 kişi arasında seç.',
+    dmInvalidMember: 'Seçtiğin kişilerden birine mesaj yazılamıyor. Kuruluştan ayrılmış olabilir.',
+    dmInvalid: 'Bu kişilere mesaj yazılamıyor.',
+    dmUnavailable: 'Doğrudan mesajlar henüz kullanılamıyor.',
+    addToGroupKept: 'Bu grupta: {names}',
+    addToGroupNote:
+      'Bu kişilerle ve yeni eklediklerinle yeni bir grup başlar. Yeni grupta bu grubun mesajları olmaz; bu grup olduğu gibi kalır.',
+    startNewGroup: 'Yeni grup başlat',
+    groupOptions: 'Grup seçenekleri',
+    convertTitle: 'Özel kanala dönüştür',
+    convertBody:
+      'Grup, aynı kişilerle ve tüm mesajlarıyla özel bir kanala dönüşür. Kanalın sahibi sen olursun.',
+    convertConfirm: 'Dönüştür',
+    convertForbidden: 'Özel kanal oluşturma iznin yok.',
+    convertNotGroup: 'Bu konuşma artık bir grup mesajı değil.',
+    leaveGroup: 'Gruptan ayrıl',
+    leaveGroupTitle: 'Bu grup mesajından ayrılmak istiyor musun?',
+    leaveGroupBody:
+      'Grubun mesajlarını artık almazsın ve kimse seni geri ekleyemez. Diğerleri grubu kullanmaya devam eder.',
+    cannotLeaveDm: 'Doğrudan mesajdan ayrılamazsın.',
+    groupMessage: 'Grup mesajı',
+    groupMessageLabel: 'Grup mesajı, {count} kişi:',
+    dmComposerLabel: '{name} için mesaj yaz',
+    dmPlaceholder: '{name} için mesaj yaz…',
+    emptyDm: 'Henüz mesaj yok. Bir merhaba de.',
   },
 };
