@@ -217,7 +217,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
 
     // One conversation as the list shows it, for the opener of a DM: the caller's open membership, the read state (the position where the
     // membership started without a row) and the capped unread count only with the flag ($4), the participants for a DM kind.
-    private const string GetEntrySql = """
+    private const string GetEntryBody = """
         SELECT q.id, q.kind, q.name, q.created_at, COALESCE(q.last_message_at, q.created_at) AS sort_at,
             rs.last_read_seq, rs.version, unread.n, parts.ids
         FROM messaging.conversations q
@@ -233,10 +233,12 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
             WHERE $4 AND q.last_message_seq > rs.last_read_seq) AS unread
         """ + ParticipantsLateral + """
 
-        WHERE q.org_id = $1 AND q.id = $3
         """;
 
-    private const string FindByPairKeySql = "SELECT id FROM messaging.conversations WHERE org_id = $1 AND pair_key = $2";
+    private const string GetEntrySql = GetEntryBody + " WHERE q.org_id = $1 AND q.id = $3";
+
+    // The same by the pair key, in the one statement that also checks the caller's open membership: a leave that commits meanwhile finds nothing.
+    private const string GetEntryByPairKeySql = GetEntryBody + " WHERE q.org_id = $1 AND q.pair_key = $3";
 
     // The conflict target is the partial unique index conversations_pair_key_idx. A request that races another waits for its commit and
     // inserts nothing; the caller then reads the winner in a new statement.
@@ -272,7 +274,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         SET kind = 'private_channel', name = $3, name_key = $4, owner_account_id = $5, pair_key = NULL, change_seq = c.change_seq + 1
         FROM promoted
         WHERE c.org_id = $1 AND c.id = $2 AND c.kind = 'group_dm'
-        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
         """;
 
     // The newest rows of conversations_dm_creator_idx, at most the cap.
@@ -461,14 +463,6 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
             ? (reader.IsDBNull(ordinal) ? [] : reader.GetFieldValue<Guid[]>(ordinal))
             : null;
 
-    public async Task<Guid?> FindByPairKeyAsync(Guid organizationId, string pairKey, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand(FindByPairKeySql, session.Connection, session.Transaction);
-        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = pairKey });
-        return await command.ExecuteScalarAsync(cancellationToken) is Guid id ? id : null;
-    }
-
     public async Task<bool> AddDirectAsync(NewDirectConversation conversation, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(AddDirectSql, session.Connection, session.Transaction);
@@ -492,13 +486,23 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<ConversationEntry?> GetEntryAsync(
-        Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+    public Task<ConversationEntry?> GetEntryAsync(
+        Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken) =>
+        ReadEntryAsync(GetEntrySql, organizationId, conversationId, accountId, withReadState, withParticipants, cancellationToken);
+
+    public Task<ConversationEntry?> GetEntryByPairKeyAsync(
+        Guid organizationId, string pairKey, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken) =>
+        ReadEntryAsync(GetEntryByPairKeySql, organizationId, pairKey, accountId, withReadState, withParticipants, cancellationToken);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "Only the store's own constants are passed.")]
+    private async Task<ConversationEntry?> ReadEntryAsync<TKey>(
+        string sql, Guid organizationId, TKey key, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+        where TKey : notnull
     {
-        await using var command = new NpgsqlCommand(GetEntrySql, session.Connection, session.Transaction);
+        await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        command.Parameters.Add(new NpgsqlParameter<TKey> { TypedValue = key });
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = withReadState });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -587,7 +591,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         UPDATE messaging.conversations c
         SET change_seq = c.change_seq + 1
         WHERE c.org_id = $1 AND c.id = $2
-        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
         """;
 
     // The accounts arrive sorted, so two batches take their row locks in the same order; rows that are already open are
@@ -671,7 +675,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
           AND ($4::text IS NULL OR NOT $7 OR NOT EXISTS (
               SELECT 1 FROM messaging.conversations o
               WHERE o.org_id = $1 AND o.kind = 'public_channel' AND o.archived_at IS NULL AND o.name_key = $4 AND o.id <> c.id))
-        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
         """;
 
     // Reopening a public channel puts its name back among the open public names, so it is checked like a rename.
@@ -682,7 +686,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
           AND ($3::timestamptz IS NOT NULL OR c.kind <> 'public_channel' OR NOT EXISTS (
               SELECT 1 FROM messaging.conversations o
               WHERE o.org_id = $1 AND o.kind = 'public_channel' AND o.archived_at IS NULL AND o.name_key = c.name_key AND o.id <> c.id))
-        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
         """;
 
     // An index-only count of conversations_private_open_idx.
@@ -899,7 +903,8 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                     reader.IsDBNull(1) ? null : reader.GetString(1),
                     reader.IsDBNull(2) ? null : reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetFieldValue<DateTimeOffset>(3),
-                    reader.GetInt32(4))
+                    reader.GetInt32(4),
+                    reader.GetString(5))
                 : null;
         }
         catch (PostgresException exception) when (string.Equals(exception.SqlState, PostgresErrorCodes.UniqueViolation, StringComparison.Ordinal))

@@ -481,7 +481,7 @@ internal sealed partial class MembershipService(
         var change = await conversations.TouchAsync(organizationId, conversationId, cancellationToken);
         liveEvents.Add(new ConversationUpdatedPayload(
             organizationId, conversationId, change.Name, change.Description,
-            change.ArchivedAt?.ToString("O", CultureInfo.InvariantCulture), change.MemberCount, change.ChangeSeq, epoch));
+            change.ArchivedAt?.ToString("O", CultureInfo.InvariantCulture), change.MemberCount, change.ChangeSeq, epoch, change.Kind));
     }
 
     private async ValueTask<string?> EpochAsync(CancellationToken cancellationToken) =>

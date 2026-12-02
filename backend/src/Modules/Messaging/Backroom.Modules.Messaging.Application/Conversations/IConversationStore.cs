@@ -116,8 +116,11 @@ internal interface IConversationStore
     /// <summary>The memberships of other people the account opened since <paramref name="since"/>, counted up to <paramref name="cap"/>.</summary>
     Task<RecentCount> RecentMemberAdditionsAsync(Guid organizationId, Guid accountId, DateTimeOffset since, int cap, CancellationToken cancellationToken);
 
-    /// <summary>The id of the open DM or group DM with this <paramref name="pairKey"/>, if there is one.</summary>
-    Task<Guid?> FindByPairKeyAsync(Guid organizationId, string pairKey, CancellationToken cancellationToken);
+    /// <summary>
+    /// The open DM or group DM with this <paramref name="pairKey"/> as the account's list shows it, in one statement that also requires the account's open
+    /// membership; <see langword="null"/> if there is none (or a leave or a conversion took the key meanwhile).
+    /// </summary>
+    Task<ConversationEntry?> GetEntryByPairKeyAsync(Guid organizationId, string pairKey, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken);
 
     /// <summary>
     /// Inserts the DM or group DM; <see langword="false"/>, with nothing written, if one with the same pair key exists. A request that races

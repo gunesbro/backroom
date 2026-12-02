@@ -400,7 +400,7 @@ public sealed class DirectMessageTests(PostgresDatabase database, KeycloakRealm 
         changed["member_count"]!.GetValue<int>().Should().Be(3);
         changed["actor_account_id"]!.GetValue<Guid>().Should().Be(bob);
         Publisher.Conversations.Skip(updates).Should().ContainSingle().Which.Should().BeEquivalentTo(
-            new ConversationUpdatedPayload(organizationId, group, "Project Nine", null, null, 3, before + 1, TestCellEpoch.Initial.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            new ConversationUpdatedPayload(organizationId, group, "Project Nine", null, null, 3, before + 1, TestCellEpoch.Initial.ToString(System.Globalization.CultureInfo.InvariantCulture), "private_channel"));
 
         // It is a private channel now: Alice may add people, Bob (the owner) renames it, and the admins' count sees one.
         var dave = await AddSilentMemberAsync(organizationId);
@@ -438,7 +438,7 @@ public sealed class DirectMessageTests(PostgresDatabase database, KeycloakRealm 
         var group = await OpenedIdAsync(organizationId, Alice, HttpStatusCode.Created, bob, carol);
         var dm = await OpenedIdAsync(organizationId, Alice, HttpStatusCode.Created, bob);
         var channel = await CreateChannelAsync(organizationId, Alice, "General");
-        var privateChannel = await CreatePrivateChannelAsync(organizationId, Alice, "Secret");
+        var privateChannel = await CreatePrivateChannelAsync(organizationId, Bob, "Secret", await AccountAsync(Alice));
         var stored = async (Guid id) => await QuerySingleAsync("SELECT kind, name, change_seq, owner_account_id, pair_key, archived_at FROM messaging.conversations WHERE id = $1", id);
         var snapshots = new[] { await stored(group), await stored(dm), await stored(channel), await stored(privateChannel) };
 
@@ -484,6 +484,44 @@ public sealed class DirectMessageTests(PostgresDatabase database, KeycloakRealm 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await ErrorCodeAsync(response)).Should().Be("permissions.forbidden");
         (await QuerySingleAsync("SELECT kind FROM messaging.conversations WHERE id = $1", group)).Should().Equal("group_dm");
+    }
+
+    [Fact]
+    public async Task Convert_Repeated_AnswersTheSameDetailForTheOwnerAndChangesNothingAsync()
+    {
+        var (organizationId, _, bob) = await SetupAsync();
+        var carol = await AddSilentMemberAsync(organizationId);
+        var group = await OpenedIdAsync(organizationId, Alice, HttpStatusCode.Created, bob, carol);
+        using var first = await ConvertGroupAsync(organizationId, group, Alice, "Project");
+        var seq = await QuerySingleAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", group);
+        var updates = Publisher.Conversations.Count;
+
+        using var repeat = await ConvertGroupAsync(organizationId, group, Alice, "Another name");
+        using var byMember = await ConvertGroupAsync(organizationId, group, Bob, "Project");
+
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+        repeat.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await ReadJsonAsync(repeat);
+        body["kind"]!.GetValue<string>().Should().Be("private_channel");
+        body["name"]!.GetValue<string>().Should().Be("Project", "the repeat renames nothing");
+        (await QuerySingleAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", group)).Should().Equal(seq);
+        Publisher.Conversations.Should().HaveCount(updates);
+        byMember.StatusCode.Should().Be(HttpStatusCode.Conflict, "only the owner's repeat is answered");
+    }
+
+    [Fact]
+    public async Task Open_WhenTheKeyIsHeldByAGroupTheCallerIsNotInAnyMore_NeverFailsWithAServerErrorAsync()
+    {
+        var (organizationId, _, bob) = await SetupAsync();
+        var carol = await AddSilentMemberAsync(organizationId);
+        var group = await OpenedIdAsync(organizationId, Alice, HttpStatusCode.Created, bob, carol);
+        // The state a leave that commits between the lookup and the read would have shown, with the key left behind.
+        await ExecuteAsync("UPDATE messaging.conversation_members SET left_at = now() WHERE conversation_id = $1 AND account_id = $2", group, await AccountAsync(Alice));
+
+        using var response = await OpenAsync(organizationId, Alice, bob, carol);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorCodeAsync(response)).Should().Be("messaging.dm_busy");
     }
 
     [Fact]

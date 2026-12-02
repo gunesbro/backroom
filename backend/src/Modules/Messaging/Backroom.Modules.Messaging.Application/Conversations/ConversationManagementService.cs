@@ -197,6 +197,12 @@ internal sealed partial class ConversationManagementService(
             return MembershipService.ConversationNotFound;
         }
 
+        // A repeat of a conversion that succeeded (the answer was lost): the owner of the private channel gets the same 200 and nothing changes.
+        if (conversation is { IsPrivateChannel: true, IsOwner: true })
+        {
+            return conversation;
+        }
+
         if (!conversation.IsGroupDm)
         {
             return NotAGroupDm;
@@ -280,7 +286,7 @@ internal sealed partial class ConversationManagementService(
     private void Publish(Guid organizationId, Guid conversationId, ConversationChange change, string epoch) =>
         liveEvents.Add(new ConversationUpdatedPayload(
             organizationId, conversationId, change.Name, change.Description,
-            change.ArchivedAt?.ToString("O", CultureInfo.InvariantCulture), change.MemberCount, change.ChangeSeq, epoch));
+            change.ArchivedAt?.ToString("O", CultureInfo.InvariantCulture), change.MemberCount, change.ChangeSeq, epoch, change.Kind));
 
     private async ValueTask<string?> EpochAsync(CancellationToken cancellationToken) =>
         await cellEpoch.ConfirmedEpochAsync(cancellationToken) is { } epoch ? epoch.ToString(CultureInfo.InvariantCulture) : null;

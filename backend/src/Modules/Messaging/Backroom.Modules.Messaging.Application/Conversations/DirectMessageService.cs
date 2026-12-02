@@ -43,6 +43,12 @@ internal sealed partial class DirectMessageService(
     public static readonly Error Unavailable =
         Error.NotFound("messaging.direct_messages_unavailable", "Direct messages are not available yet.");
 
+    /// <summary>Rounds of lookup and insert a request makes while others open or leave the same group; more than a few would need a loop of conflicting leaves.</summary>
+    private const int MaxAttempts = 3;
+
+    public static readonly Error Busy =
+        Error.Conflict("messaging.dm_busy", "The conversation is changing; try again.");
+
     public static readonly Error Invalid =
         Error.Validation("messaging.dm_invalid", "Name 1 to 8 other active members of the organization, not yourself.");
 
@@ -95,41 +101,49 @@ internal sealed partial class DirectMessageService(
         var kind = others.Length == 1 ? ConversationKinds.Dm : ConversationKinds.GroupDm;
         Guid[] participants = [.. others, accountId];
         var pairKey = PairKey.Of(kind, participants);
-        if (await conversations.FindByPairKeyAsync(organizationId, pairKey, cancellationToken) is { } existing)
-        {
-            return await ReadAsync(organizationId, existing, accountId, created: false, epoch, cancellationToken);
-        }
-
         var now = StoredTime.Now(timeProvider);
-        if (await ConversationBrakes.CheckNewDirectMessageAsync(conversations, organizationId, accountId, now, cancellationToken) is { } limited)
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
-            return limited;
+            // The lookup and the caller's membership are one statement: a leave or a conversion that commits meanwhile finds nothing here.
+            if (await conversations.GetEntryByPairKeyAsync(organizationId, pairKey, accountId, readState.Enabled, withParticipants: true, cancellationToken) is { } existing)
+            {
+                return new DirectMessageOpened(existing, false, epoch);
+            }
+
+            if (attempt == 0)
+            {
+                if (await ConversationBrakes.CheckNewDirectMessageAsync(conversations, organizationId, accountId, now, cancellationToken) is { } limited)
+                {
+                    return limited;
+                }
+
+                if (await conversations.AnyAtMembershipLimitAsync(organizationId, participants, MembershipService.MaxOpenMemberships, cancellationToken))
+                {
+                    return MembershipService.MembershipLimit;
+                }
+            }
+
+            var conversationId = ids.NewId();
+            if (!await conversations.AddDirectAsync(new NewDirectConversation(conversationId, organizationId, kind, pairKey, accountId, now), cancellationToken))
+            {
+                // A concurrent request opened the same conversation first and its commit is visible to the next statement: the next round reads it,
+                // or, if a leave took its key meanwhile, creates over it.
+                continue;
+            }
+
+            await conversations.OpenDirectMembershipsAsync(organizationId, conversationId, participants, now, cancellationToken);
+            await outbox.AddAsync(new ConversationCreated(ids.NewId(), organizationId, now, conversationId, kind, accountId), cancellationToken);
+            foreach (var participant in participants.Order())
+            {
+                await outbox.AddAsync(new ConversationMemberAdded(ids.NewId(), organizationId, now, conversationId, participant, accountId), cancellationToken);
+                liveEvents.Add(new MembershipChangedPayload(organizationId, participant, conversationId, MembershipChangedPayload.Added));
+            }
+
+            LogOpened(logger, conversationId, kind, organizationId, accountId, participants.Length);
+            return await ReadAsync(organizationId, conversationId, accountId, created: true, epoch, cancellationToken);
         }
 
-        if (await conversations.AnyAtMembershipLimitAsync(organizationId, participants, MembershipService.MaxOpenMemberships, cancellationToken))
-        {
-            return MembershipService.MembershipLimit;
-        }
-
-        var conversationId = ids.NewId();
-        if (!await conversations.AddDirectAsync(new NewDirectConversation(conversationId, organizationId, kind, pairKey, accountId, now), cancellationToken))
-        {
-            // A concurrent request opened the same conversation first; its commit is visible to this next statement.
-            var winner = await conversations.FindByPairKeyAsync(organizationId, pairKey, cancellationToken)
-                ?? throw new InvalidOperationException("The DM exists by its unique key but could not be read.");
-            return await ReadAsync(organizationId, winner, accountId, created: false, epoch, cancellationToken);
-        }
-
-        await conversations.OpenDirectMembershipsAsync(organizationId, conversationId, participants, now, cancellationToken);
-        await outbox.AddAsync(new ConversationCreated(ids.NewId(), organizationId, now, conversationId, kind, accountId), cancellationToken);
-        foreach (var participant in participants.Order())
-        {
-            await outbox.AddAsync(new ConversationMemberAdded(ids.NewId(), organizationId, now, conversationId, participant, accountId), cancellationToken);
-            liveEvents.Add(new MembershipChangedPayload(organizationId, participant, conversationId, MembershipChangedPayload.Added));
-        }
-
-        LogOpened(logger, conversationId, kind, organizationId, accountId, participants.Length);
-        return await ReadAsync(organizationId, conversationId, accountId, created: true, epoch, cancellationToken);
+        return Busy;
     }
 
     private async Task<Result<DirectMessageOpened>> ReadAsync(
