@@ -27,6 +27,7 @@ internal sealed partial class ConversationManagementService(
     IConversationStore conversations,
     IOrganizationPermissionCheck permissions,
     ICellEpoch cellEpoch,
+    DirectMessagesFeature directMessages,
     IOutbox outbox,
     AfterCommitLiveEvents liveEvents,
     IIdGenerator ids,
@@ -37,13 +38,24 @@ internal sealed partial class ConversationManagementService(
     public static readonly Error UpdateInvalid =
         Error.Validation("messaging.conversation_update_invalid", "Give a name, a description or both.");
 
+    public static readonly Error NotAGroupDm =
+        Error.Conflict("messaging.not_a_group_dm", "Only a group direct message can become a private channel.");
+
     public static readonly Error NotAChannel =
         Error.Conflict("messaging.not_a_channel", "Only channels have a name, a description and an archive.");
 
-    public async Task<Result<ConversationDetails>> GetAsync(Guid accountId, Guid conversationId, CancellationToken cancellationToken) =>
-        await conversations.GetAsync(OrganizationId, conversationId, accountId, forUpdate: false, cancellationToken) is { IsVisible: true } conversation
-            ? conversation
-            : MembershipService.ConversationNotFound;
+    public async Task<Result<ConversationDetails>> GetAsync(Guid accountId, Guid conversationId, CancellationToken cancellationToken)
+    {
+        if (await conversations.GetAsync(OrganizationId, conversationId, accountId, forUpdate: false, cancellationToken) is not { IsVisible: true } conversation)
+        {
+            return MembershipService.ConversationNotFound;
+        }
+
+        // The other people of a DM or group DM, one more statement for the one conversation (the list reads them with its page).
+        return directMessages.Enabled && conversation.IsDirect
+            ? conversation with { ParticipantAccountIds = await conversations.ListParticipantsAsync(OrganizationId, conversationId, accountId, cancellationToken) }
+            : conversation;
+    }
 
     /// <summary>
     /// Renames the channel, sets its description, or both. An empty description removes it. A public channel's new
@@ -165,6 +177,73 @@ internal sealed partial class ConversationManagementService(
     }
 
     /// <summary>
+    /// Converts a group DM in place into a private channel (docs/contracts/phase-2.md, flow 1 "Group DMs"; <c>POST .../convert-to-private-channel</c>): the
+    /// name is required (the private channel name rules, never compared with another name), the converter becomes the owner, the history and the members
+    /// stay. A conversation the account may not know of is not found before anything else; only a group DM converts; the caller needs
+    /// <c>channels.create-private</c>. It takes the next change number like every change of a conversation. It creates no channel row of its own, so the
+    /// brake of new channels does not count it.
+    /// </summary>
+    public async Task<Result<ConversationDetails>> ConvertToPrivateChannelAsync(Guid accountId, Guid conversationId, string? name, CancellationToken cancellationToken)
+    {
+        if (!directMessages.Enabled)
+        {
+            return DirectMessageService.Unavailable;
+        }
+
+        var organizationId = OrganizationId;
+        var conversation = await conversations.GetAsync(organizationId, conversationId, accountId, forUpdate: true, cancellationToken);
+        if (conversation is not { IsVisible: true })
+        {
+            return MembershipService.ConversationNotFound;
+        }
+
+        if (!conversation.IsGroupDm)
+        {
+            return NotAGroupDm;
+        }
+
+        if (!await permissions.HasPermissionAsync(accountId, SystemRoles.ChannelsCreatePrivate, cancellationToken))
+        {
+            return ChannelService.Forbidden;
+        }
+
+        if (!ChannelName.TryNormalize(name, out var normalized))
+        {
+            return ChannelService.NameInvalid;
+        }
+
+        if (conversation.Archived)
+        {
+            return MembershipService.ConversationArchived;
+        }
+
+        if (await EpochAsync(cancellationToken) is not { } epoch)
+        {
+            return MessageService.EpochUnconfirmed;
+        }
+
+        var change = await conversations.ConvertToPrivateChannelAsync(organizationId, conversationId, normalized, ChannelName.KeyOf(normalized), accountId, cancellationToken);
+        if (change is null)
+        {
+            // The caller was read as a member under the row lock, so this cannot happen.
+            throw new InvalidOperationException("The group DM the caller locked could not be converted.");
+        }
+
+        var converted = conversation with
+        {
+            Kind = ConversationKinds.PrivateChannel,
+            Name = change.Name,
+            ChangeSeq = change.ChangeSeq,
+            OwnerAccountId = accountId,
+            Role = MemberRoles.Owner,
+        };
+        await AnnounceAsync(organizationId, converted, ConversationChanges.Converted, accountId, cancellationToken);
+        Publish(organizationId, conversationId, change, epoch);
+        LogConverted(logger, conversationId, organizationId, accountId);
+        return converted;
+    }
+
+    /// <summary>
     /// The admins' whole view of private channels (owner decision 11): how many open ones the organization has. The
     /// endpoint has checked <c>channels.manage-public</c>.
     /// </summary>
@@ -211,6 +290,9 @@ internal sealed partial class ConversationManagementService(
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Conversation {ConversationId} of organization {OrganizationId} archived by account {AccountId}.")]
     private static partial void LogArchived(ILogger logger, Guid conversationId, Guid organizationId, Guid accountId);
+
+    [LoggerMessage(EventId = 3, Level = LogLevel.Information, Message = "Group DM {ConversationId} of organization {OrganizationId} converted to a private channel by account {AccountId}.")]
+    private static partial void LogConverted(ILogger logger, Guid conversationId, Guid organizationId, Guid accountId);
 
     [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Conversation {ConversationId} of organization {OrganizationId} unarchived by account {AccountId}.")]
     private static partial void LogUnarchived(ILogger logger, Guid conversationId, Guid organizationId, Guid accountId);

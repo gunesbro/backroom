@@ -22,9 +22,11 @@ internal interface IConversationStore
     /// The account's conversations (open membership, no threads): the ones that are not archived, or with
     /// <paramref name="archived"/> only the archived ones; after the row <paramref name="afterSortAt"/>, <paramref name="afterId"/> in the order newest message first (creation time when there is none), then id descending,
     /// at most <paramref name="count"/>. With <paramref name="withReadState"/> each entry also carries the account's read state and unread count
-    /// (one statement: the page first, then one capped count per conversation of the page).
+    /// (one statement: the page first, then one capped count per conversation of the page). With <paramref name="withParticipants"/> the entry of a DM or group DM
+    /// also carries the other open members (at most 8), read for the page's rows in the same statement.
     /// </summary>
-    Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, bool withReadState, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(
+        Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken);
 
     /// <summary>The accounts among <paramref name="accountIds"/> that may read the conversation (<see cref="ConversationAccess.CanRead"/>), in one statement.</summary>
     Task<IReadOnlyList<Guid>> FilterReadersAsync(Guid organizationId, Guid conversationId, IReadOnlyCollection<Guid> accountIds, CancellationToken cancellationToken);
@@ -113,4 +115,38 @@ internal interface IConversationStore
 
     /// <summary>The memberships of other people the account opened since <paramref name="since"/>, counted up to <paramref name="cap"/>.</summary>
     Task<RecentCount> RecentMemberAdditionsAsync(Guid organizationId, Guid accountId, DateTimeOffset since, int cap, CancellationToken cancellationToken);
+
+    /// <summary>The id of the open DM or group DM with this <paramref name="pairKey"/>, if there is one.</summary>
+    Task<Guid?> FindByPairKeyAsync(Guid organizationId, string pairKey, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Inserts the DM or group DM; <see langword="false"/>, with nothing written, if one with the same pair key exists. A request that races
+    /// another one waits here for the other's commit (the unique index) and gets <see langword="false"/>.
+    /// </summary>
+    Task<bool> AddDirectAsync(NewDirectConversation conversation, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Opens a <c>member</c> membership for each account of the DM just inserted (joined at sequence 0, each its own <c>added_by</c>, so the brake
+    /// of additions does not count them) and sets <c>member_count</c>, in one statement.
+    /// </summary>
+    Task OpenDirectMembershipsAsync(Guid organizationId, Guid conversationId, IReadOnlyCollection<Guid> accountIds, DateTimeOffset joinedAt, CancellationToken cancellationToken);
+
+    /// <summary>The conversation as the account's list shows it (the account must hold an open membership), in one statement; <see langword="null"/> if it does not.</summary>
+    Task<ConversationEntry?> GetEntryAsync(Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken);
+
+    /// <summary>The other open members of the conversation, at most 8, sorted by account id.</summary>
+    Task<IReadOnlyList<Guid>> ListParticipantsAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken);
+
+    /// <summary>Clears the group DM's pair key (a member left), so the same people open a new group. The caller holds the conversation row lock.</summary>
+    Task ClearPairKeyAsync(Guid organizationId, Guid conversationId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Turns the group DM into a private channel named <paramref name="name"/> owned by <paramref name="ownerAccountId"/> (who must hold an open
+    /// membership; its role becomes <c>owner</c>), clears the pair key and takes the next change number. <see langword="null"/>, with nothing written,
+    /// if the conversation is not a group DM or the owner holds no open membership. The caller holds the conversation row lock.
+    /// </summary>
+    Task<ConversationChange?> ConvertToPrivateChannelAsync(Guid organizationId, Guid conversationId, string name, string nameKey, Guid ownerAccountId, CancellationToken cancellationToken);
+
+    /// <summary>The DMs and group DMs the account created since <paramref name="since"/>, counted up to <paramref name="cap"/>.</summary>
+    Task<RecentCount> RecentDirectMessageCreationsAsync(Guid organizationId, Guid accountId, DateTimeOffset since, int cap, CancellationToken cancellationToken);
 }

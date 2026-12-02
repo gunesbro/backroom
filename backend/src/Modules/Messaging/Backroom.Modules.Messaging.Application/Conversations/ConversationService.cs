@@ -17,8 +17,13 @@ namespace Backroom.Modules.Messaging.Application.Conversations;
 /// statement (docs/adr/0011: one <c>LATERAL</c> query per page, capped at 100 per conversation), and the page carries the cell epoch those
 /// numbers belong to; without a confirmed epoch the list answers <c>503 cell.epoch_unconfirmed</c> like every read that carries a number.
 /// </para>
+/// <para>
+/// With <c>Features:DirectMessages</c> an item of a DM or group DM carries the other open members (<c>participantAccountIds</c>, at most 8), read for the page's
+/// rows in the same statement.
+/// </para>
 /// </summary>
-internal sealed class ConversationService(IConversationStore conversations, IOrganizationContext context, ICellEpoch cellEpoch, ReadStateFeature readState)
+internal sealed class ConversationService(
+    IConversationStore conversations, IOrganizationContext context, ICellEpoch cellEpoch, ReadStateFeature readState, DirectMessagesFeature directMessages)
 {
     public const int DefaultPageSize = 50;
     public const int MaxPageSize = 100;
@@ -58,7 +63,7 @@ internal sealed class ConversationService(IConversationStore conversations, IOrg
         }
 
         // One more than asked for tells whether another page follows.
-        var found = await conversations.ListForAccountAsync(organizationId, accountId, archived, cursorAt, cursorId, pageSize + 1, readState.Enabled, cancellationToken);
+        var found = await conversations.ListForAccountAsync(organizationId, accountId, archived, cursorAt, cursorId, pageSize + 1, readState.Enabled, directMessages.Enabled, cancellationToken);
         return found.Count > pageSize
             ? new ConversationPage([.. found.Take(pageSize)], ConversationCursor.Encode(found[pageSize - 1].SortAt, found[pageSize - 1].Id), epoch)
             : new ConversationPage(found, null, epoch);

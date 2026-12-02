@@ -48,6 +48,7 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new MessagePins(bool.TryParse(provider.GetRequiredService<IConfiguration>()[MessagePins.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ReadStateFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ReadStateFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ThreadsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ThreadsFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new DirectMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[DirectMessagesFeature.Flag], out var enabled) && enabled));
         services.TryAddScoped<IChannelStore, ChannelStore>();
         services.TryAddScoped<IThreadStore, ThreadStore>();
         services.TryAddScoped<IConversationStore, ConversationStore>();
@@ -60,6 +61,7 @@ public static class MessagingModule
         services.TryAddScoped<MembershipService>();
         services.TryAddScoped<ChannelService>();
         services.TryAddScoped<ConversationService>();
+        services.TryAddScoped<DirectMessageService>();
         services.TryAddScoped<ConversationManagementService>();
         services.TryAddScoped<ReadStateService>();
         services.TryAddScoped<MessageService>();

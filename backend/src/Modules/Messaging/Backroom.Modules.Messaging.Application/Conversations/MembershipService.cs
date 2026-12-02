@@ -115,7 +115,7 @@ internal sealed partial class MembershipService(
     }
 
     /// <summary>
-    /// Leaves a conversation; always allowed except for a DM. Leaving a readable conversation the account is not in
+    /// Leaves a conversation; always allowed except for a DM (a group DM may be left: its pair key is cleared, and the last member archives it). Leaving a readable conversation the account is not in
     /// succeeds without a change. Read access ends with the commit. When a private channel's owner leaves, ownership
     /// passes to the member who joined earliest (ties: the lowest account id); a private channel its last member
     /// leaves is archived, because nobody can reach it any more.
@@ -149,6 +149,10 @@ internal sealed partial class MembershipService(
         if (conversation is { IsPrivateChannel: true, IsOwner: true })
         {
             await PassOwnershipAsync(organizationId, conversation, accountId, now, cancellationToken);
+        }
+        else if (conversation.IsGroupDm)
+        {
+            await LeaveGroupDmAsync(organizationId, conversation, accountId, now, cancellationToken);
         }
 
         await AnnounceChangeAsync(organizationId, conversationId, epoch, cancellationToken);
@@ -421,6 +425,20 @@ internal sealed partial class MembershipService(
         liveEvents.AddRemoval(organizationId, conversationId, accountId);
         liveEvents.Add(new MembershipChangedPayload(organizationId, accountId, conversationId, MembershipChangedPayload.Removed));
         return true;
+    }
+
+    // A group DM has no owner. Its identity is its original set of people, so once somebody has left, the same people open a new group: the pair key
+    // goes in the transaction of the leave (under the conversation row lock, so no request opens it in between). Nobody left: nobody can reach it.
+    private async Task LeaveGroupDmAsync(Guid organizationId, ConversationDetails conversation, Guid leftAccountId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await conversations.ClearPairKeyAsync(organizationId, conversation.Id, cancellationToken);
+        if (conversation.MemberCount - 1 <= 0 && !conversation.Archived)
+        {
+            await conversations.SetArchivedAsync(organizationId, conversation.Id, now, cancellationToken);
+            await outbox.AddAsync(
+                new ConversationChanged(ids.NewId(), organizationId, now, conversation.Id, conversation.Kind, ConversationChanges.Archived, leftAccountId, 0),
+                cancellationToken);
+        }
     }
 
     private async Task PassOwnershipAsync(Guid organizationId, ConversationDetails conversation, Guid leftAccountId, DateTimeOffset now, CancellationToken cancellationToken)
