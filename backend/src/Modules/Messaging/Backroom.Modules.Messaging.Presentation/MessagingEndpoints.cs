@@ -417,10 +417,10 @@ public static class MessagingEndpoints
         state is null ? null : state.Pin is { } pin ? new PinResponse(pin.By, pin.At) : PinResponse.NotPinned;
 
     private static ThreadSummaryResponse? ToThread(ThreadSummary? thread) =>
-        thread is null ? null : new(thread.ThreadId, thread.ReplyCount, thread.LastReplyAt);
+        thread is null ? null : new(thread.ThreadId, thread.ReplyCount, thread.LastReplyAt, thread.Following);
 
     private static BroadcastOfResponse? ToBroadcast(BroadcastReference? reference) =>
-        reference is null ? null : new(reference.MessageId, reference.ThreadId);
+        reference is null ? null : new(reference.MessageId, reference.ThreadId, reference.RootMessageId);
 
     // A tombstone answers with its numbers and times only (docs/adr/0011): no author, no client id, no content; a deleted root keeps its
     // thread summary, so its thread stays reachable (docs/contracts/phase-2.md, flow 2: deleting a root keeps its thread under a tombstone).

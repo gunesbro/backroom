@@ -166,7 +166,7 @@ internal sealed partial class MessageService
         }
 
         // One more than asked for tells whether another page follows.
-        var found = await messages.ListPinsAsync(conversationId, cursorAt, cursorId, pageSize + 1, cancellationToken);
+        var found = await messages.ListPinsAsync(conversationId, cursorAt, cursorId, pageSize + 1, accountId, cancellationToken);
         var page = found.Count > pageSize ? found.Take(pageSize).ToArray() : found;
         var last = page.Count > 0 ? page[^1] : null;
         var next = found.Count > pageSize ? ConversationCursor.Encode(last!.Pinned!.Pin!.At, last.Id) : null;

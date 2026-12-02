@@ -232,7 +232,7 @@ internal sealed partial class MessageService
                 conversationId,
                 new LiveMessageV2(
                     rowId, broadcastSeq, broadcastSeq, MessageKinds.ThreadBroadcast, broadcastClientId, authorAccountId, liveBlocks, prepared, now,
-                    BroadcastOf: new LiveBroadcast(reply.Id, threadId)),
+                    BroadcastOf: new LiveBroadcast(reply.Id, threadId, rootMessageId)),
                 broadcastSeq,
                 epoch));
         }

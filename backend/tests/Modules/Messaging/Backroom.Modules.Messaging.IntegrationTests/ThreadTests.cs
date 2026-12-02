@@ -254,13 +254,14 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
         rowEvent.ThreadId.Should().BeNull();
         rowEvent.Message.Kind.Should().Be("thread_broadcast");
         rowEvent.Message.Text.Should().Be("for everyone");
-        rowEvent.Message.BroadcastOf.Should().Be(new LiveBroadcast(replyId, threadId));
+        rowEvent.Message.BroadcastOf.Should().Be(new LiveBroadcast(replyId, threadId, rootId), "the live row names the thread root");
 
         var row = await ChannelItemAsync(organizationId, channelId, rowId);
         row["kind"]!.GetValue<string>().Should().Be("thread_broadcast");
         row["text"]!.GetValue<string>().Should().Be("for everyone");
         row["broadcastOf"]!["messageId"]!.GetValue<Guid>().Should().Be(replyId);
         row["broadcastOf"]!["threadId"]!.GetValue<Guid>().Should().Be(threadId);
+        row["broadcastOf"]!["rootMessageId"]!.GetValue<Guid>().Should().Be(rootId);
 
         // An edit of the reply (named by the row's id: the row stands for its reply) shows in the row and takes a channel number for it.
         using var edit = await SendAsync(HttpMethod.Patch, $"/api/v1/orgs/{organizationId}/messages/{rowId}", Alice, new
@@ -341,6 +342,98 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
         read.StatusCode.Should().Be(HttpStatusCode.OK);
         (await GetJsonAsync($"/api/v1/orgs/{organizationId}/threads?unread=true", Alice))["items"]!.AsArray().Should().BeEmpty();
         Publisher.ReadStates.Should().ContainSingle(payload => payload.ConversationId == threadId);
+    }
+
+    [Fact]
+    public async Task ThreadFollowing_OnARoot_IsTheReadersOwnStateInEveryReadFormAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/join", Bob, new { }))
+        {
+        }
+
+        var rootId = await SendAsync(organizationId, channelId, "root");
+        var path = $"/api/v1/orgs/{organizationId}/conversations/{channelId}";
+        (await ChannelItemAsync(organizationId, channelId, rootId))["thread"].Should().BeNull("a root without replies has no thread");
+
+        // Alice replies: she follows as the replier. Bob never followed.
+        var threadId = await ThreadOfAsync(organizationId, channelId, rootId, Alice);
+        (await FollowingAsync(path, rootId, Alice)).Should().BeTrue("the replier follows");
+        (await FollowingAsync(path, rootId, Bob)).Should().BeFalse("Bob never followed; Alice's state is not his");
+
+        // Every read form carries the same personal state.
+        var around = await GetJsonAsync($"{path}/messages?around={rootId}&epoch={s_epoch}", Alice);
+        around["items"]!.AsArray().Single(item => item!["id"]!.GetValue<Guid>() == rootId)!["thread"]!["following"]!.GetValue<bool>().Should().BeTrue();
+        var changed = await GetJsonAsync($"{path}/messages?changed_after=0&epoch={s_epoch}", Bob);
+        changed["items"]!.AsArray().Single(item => item!["id"]!.GetValue<Guid>() == rootId)!["thread"]!["following"]!.GetValue<bool>().Should().BeFalse();
+        var forward = await GetJsonAsync($"{path}/messages?after=0&epoch={s_epoch}", Alice);
+        forward["items"]!.AsArray().Single(item => item!["id"]!.GetValue<Guid>() == rootId)!["thread"]!["following"]!.GetValue<bool>().Should().BeTrue();
+        using (await SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/messages/{rootId}/pin", Alice, null))
+        {
+        }
+
+        (await GetJsonAsync($"{path}/pins", Alice))["items"]![0]!["thread"]!["following"]!.GetValue<bool>().Should().BeTrue();
+        (await GetJsonAsync($"{path}/pins", Bob))["items"]![0]!["thread"]!["following"]!.GetValue<bool>().Should().BeFalse();
+        using var edit = await SendAsync(HttpMethod.Patch, $"/api/v1/orgs/{organizationId}/messages/{rootId}", Alice, new
+        {
+            blocks = JsonNode.Parse("""[{"type":"paragraph","children":[{"type":"text","text":"edited root"}]}]"""),
+        });
+        (await ReadJsonAsync(edit))["thread"]!["following"]!.GetValue<bool>().Should().BeTrue("the answer to an edit carries the editor's own state");
+
+        // Alice unfollows; Bob follows: the flags swap, and nobody's state shows in the other's read.
+        using (await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/threads/{threadId}/follow", Alice, null))
+        {
+        }
+
+        using (await SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/threads/{threadId}/follow", Bob, null))
+        {
+        }
+
+        (await FollowingAsync(path, rootId, Alice)).Should().BeFalse("after an unfollow");
+        (await FollowingAsync(path, rootId, Bob)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ThreadFollowing_RootAuthorWhoDidNotReply_FollowsAutomaticallyAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/join", Bob, new { }))
+        {
+        }
+
+        var rootId = await SendAsync(organizationId, channelId, "root");
+        await ThreadOfAsync(organizationId, channelId, rootId, Bob);
+
+        (await FollowingAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}", rootId, Alice)).Should().BeTrue("the root's author follows when the thread starts");
+    }
+
+    [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task ThreadFollowing_NeverShowsAnotherAccountsStateAsync()
+    {
+        var (organizationId, channelId) = await ChannelAsync();
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Member);
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/join", Bob, new { }))
+        {
+        }
+
+        var rootId = await SendAsync(organizationId, channelId, "root");
+        var threadId = await ThreadOfAsync(organizationId, channelId, rootId, Alice);
+        using (await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/threads/{threadId}/follow", Bob, null))
+        {
+        }
+
+        // Alice follows, Bob explicitly unfollowed (a row with unfollowed set): each read shows only the reader's own state.
+        (await FollowingAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}", rootId, Alice)).Should().BeTrue();
+        (await FollowingAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}", rootId, Bob)).Should().BeFalse();
+    }
+
+    private async Task<bool> FollowingAsync(string conversationPath, Guid rootId, string username)
+    {
+        var page = await GetJsonAsync($"{conversationPath}/messages", username);
+        return page["items"]!.AsArray().Single(item => item!["id"]!.GetValue<Guid>() == rootId)!["thread"]!["following"]!.GetValue<bool>();
     }
 
     [Fact]

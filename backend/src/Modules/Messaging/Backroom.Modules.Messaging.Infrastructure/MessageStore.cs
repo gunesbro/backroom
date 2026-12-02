@@ -17,7 +17,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // A thread_broadcast row (Phase 2 step 12) stores no content: its text, blocks, edit time, reactions and pin are its reply's (b), read
     // here by one more LEFT JOIN on the primary key, so the row shows the reply as it is now and still costs no second statement. A root
     // carries its thread summary (thread_id, reply_count, last_reply_at) in its own row.
-    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, COALESCE(b.text, m.text), m.created_at, m.deleted_at, COALESCE(b.blocks, m.blocks), COALESCE(b.edited_at, m.edited_at), m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(COALESCE(qb.text, q.text), 400), COALESCE(b.reaction_summary, m.reaction_summary), COALESCE(pb.pinned_by, pn.pinned_by), COALESCE(pb.pinned_at, pn.pinned_at), m.kind, m.thread_id, m.reply_count, m.last_reply_at, m.broadcast_of_message_id, b.conversation_id";
+    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, COALESCE(b.text, m.text), m.created_at, m.deleted_at, COALESCE(b.blocks, m.blocks), COALESCE(b.edited_at, m.edited_at), m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(COALESCE(qb.text, q.text), 400), COALESCE(b.reaction_summary, m.reaction_summary), COALESCE(pb.pinned_by, pn.pinned_by), COALESCE(pb.pinned_at, pn.pinned_at), m.kind, m.thread_id, m.reply_count, m.last_reply_at, m.broadcast_of_message_id, b.conversation_id, COALESCE(NOT tf.unfollowed, false), rc.root_message_id";
 
     // A quote of a thread_broadcast row quotes its reply (qb): the reply's current text; a row is deleted together with its reply.
     private const string QuoteJoin = "LEFT JOIN messaging.messages q ON q.id = m.reply_to_message_id LEFT JOIN messaging.messages qb ON qb.id = q.broadcast_of_message_id LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id";
@@ -26,6 +26,12 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // statement. A thread_broadcast row shows its reply's pin (pb); two plain joins rather than one on an expression, which row-level security
     // would keep out of the index condition.
     private const string PinJoin = "LEFT JOIN messaging.pins pn ON pn.message_id = m.id LEFT JOIN messaging.pins pb ON pb.message_id = m.broadcast_of_message_id";
+
+    // The reader's follow state of a root's thread and the root of a reference row's thread come with the page too (Phase 2 step 12): a LEFT JOIN
+    // on the primary key (account_id, thread_id) of thread_followers with the reading account (a parameter; its number follows FollowJoin), and one
+    // on conversations by primary key from the reply's conversation. No statement of their own; the follow state is only ever the reader's.
+    private const string FollowJoin = "LEFT JOIN messaging.thread_followers tf ON tf.thread_id = m.thread_id AND tf.account_id = ";
+    private const string BroadcastRootJoin = "LEFT JOIN messaging.conversations rc ON rc.id = b.conversation_id";
 
     // A new message's latest change is its creation: version_seq starts as seq. The blocks come back as the database holds them
     // (jsonb keeps no key order or spacing), so the answer to a send is the same as every later read.
@@ -41,6 +47,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM messaging.messages m
         {QuoteJoin}
         {PinJoin}
+        {FollowJoin}$4
+        {BroadcastRootJoin}
         WHERE m.conversation_id = $1 AND m.author_account_id = $2 AND m.client_message_id = $3
         """;
 
@@ -50,6 +58,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM messaging.messages m
         {QuoteJoin}
         {PinJoin}
+        {FollowJoin}$3
+        {BroadcastRootJoin}
         WHERE m.conversation_id = $1 AND m.id = $2
         """;
 
@@ -60,6 +70,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM messaging.messages m
         {QuoteJoin}
         {PinJoin}
+        {FollowJoin}$4
+        {BroadcastRootJoin}
         WHERE m.conversation_id = $1 AND m.seq < $2
         ORDER BY m.seq DESC
         LIMIT $3
@@ -71,6 +83,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM messaging.messages m
         {QuoteJoin}
         {PinJoin}
+        {FollowJoin}$4
+        {BroadcastRootJoin}
         WHERE m.conversation_id = $1 AND m.seq > $2
         ORDER BY m.seq
         LIMIT $3
@@ -83,6 +97,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM messaging.messages m
         {QuoteJoin}
         {PinJoin}
+        {FollowJoin}$4
+        {BroadcastRootJoin}
         WHERE m.conversation_id = $1 AND m.version_seq > $2
         ORDER BY m.version_seq
         LIMIT $3
@@ -146,6 +162,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         FROM m
         {QuoteJoin}
         {PinJoin}
+        {FollowJoin}$6
+        {BroadcastRootJoin}
         """;
 
     private const string DeleteMentionsSql = "DELETE FROM messaging.message_mentions WHERE message_id = $1 RETURNING account_id";
@@ -251,6 +269,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         JOIN messaging.messages m ON m.id = pn.message_id
         {QuoteJoin}
         LEFT JOIN messaging.pins pb ON pb.message_id = m.broadcast_of_message_id
+        {FollowJoin}$5
+        {BroadcastRootJoin}
         WHERE pn.conversation_id = $1 AND (pn.pinned_at, pn.message_id) < ($2, $3)
         ORDER BY pn.pinned_at DESC, pn.message_id DESC
         LIMIT $4
@@ -318,35 +338,38 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = channelId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = authorAccountId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = clientMessageId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = authorAccountId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }
 
-    public async Task<MessageEntry?> FindInConversationAsync(Guid conversationId, Guid messageId, CancellationToken cancellationToken)
+    public async Task<MessageEntry?> FindInConversationAsync(Guid conversationId, Guid messageId, Guid readerAccountId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(FindInConversationSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = readerAccountId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }
 
-    public Task<IReadOnlyList<MessageEntry>> ListBeforeAsync(Guid channelId, long before, int count, CancellationToken cancellationToken) =>
-        ListAsync(ListBeforeSql, channelId, before, count, cancellationToken);
+    public Task<IReadOnlyList<MessageEntry>> ListBeforeAsync(Guid channelId, long before, int count, Guid readerAccountId, CancellationToken cancellationToken) =>
+        ListAsync(ListBeforeSql, channelId, before, count, readerAccountId, cancellationToken);
 
-    public Task<IReadOnlyList<MessageEntry>> ListAfterAsync(Guid channelId, long after, int count, CancellationToken cancellationToken) =>
-        ListAsync(ListAfterSql, channelId, after, count, cancellationToken);
+    public Task<IReadOnlyList<MessageEntry>> ListAfterAsync(Guid channelId, long after, int count, Guid readerAccountId, CancellationToken cancellationToken) =>
+        ListAsync(ListAfterSql, channelId, after, count, readerAccountId, cancellationToken);
 
-    public Task<IReadOnlyList<MessageEntry>> ListChangedAfterAsync(Guid conversationId, long changedAfter, int count, CancellationToken cancellationToken) =>
-        ListAsync(ListChangedAfterSql, conversationId, changedAfter, count, cancellationToken);
+    public Task<IReadOnlyList<MessageEntry>> ListChangedAfterAsync(Guid conversationId, long changedAfter, int count, Guid readerAccountId, CancellationToken cancellationToken) =>
+        ListAsync(ListChangedAfterSql, conversationId, changedAfter, count, readerAccountId, cancellationToken);
 
     [SuppressMessage("Security", "CA2100", Justification = "Only this class constant SQL statements are passed in; values are parameters.")]
-    private async Task<IReadOnlyList<MessageEntry>> ListAsync(string sql, Guid channelId, long cursor, int count, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<MessageEntry>> ListAsync(string sql, Guid channelId, long cursor, int count, Guid readerAccountId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = channelId });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = cursor });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = readerAccountId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var messages = new List<MessageEntry>(Math.Min(count, 101));
         while (await reader.ReadAsync(cancellationToken))
@@ -412,7 +435,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         return new QuoteSource(reader.GetGuid(0), reader.GetGuid(1), deleted, deleted || reader.IsDBNull(3) ? null : reader.GetString(3));
     }
 
-    public async Task<MessageEntry?> EditAsync(Guid messageId, long versionSeq, string text, string blocks, DateTimeOffset editedAt, CancellationToken cancellationToken)
+    public async Task<MessageEntry?> EditAsync(Guid messageId, long versionSeq, string text, string blocks, DateTimeOffset editedAt, Guid readerAccountId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(EditSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
@@ -420,6 +443,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Jsonb, TypedValue = blocks });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = versionSeq });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = editedAt });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = readerAccountId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }
@@ -551,13 +575,14 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<MessageEntry>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<MessageEntry>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, Guid readerAccountId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(ListPinsSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = beforeAt });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = beforeId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = readerAccountId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var pins = new List<MessageEntry>(Math.Min(count, 101));
         while (await reader.ReadAsync(cancellationToken))
@@ -684,7 +709,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
             deletedAt is null ? (reader.IsDBNull(15) ? [] : ParseSummary(reader.GetString(15))) : null,
             deletedAt is not null || reader.IsDBNull(16) ? PinState.NotPinned : new PinState(new MessagePin(reader.GetGuid(16), reader.GetFieldValue<DateTimeOffset>(17))),
             reader.GetString(18),
-            reader.IsDBNull(19) ? null : new ThreadSummary(reader.GetGuid(19), reader.GetInt32(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<DateTimeOffset>(21)),
-            deletedAt is null && !reader.IsDBNull(22) && !reader.IsDBNull(23) ? new BroadcastReference(reader.GetGuid(22), reader.GetGuid(23)) : null);
+            reader.IsDBNull(19) ? null : new ThreadSummary(reader.GetGuid(19), reader.GetInt32(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<DateTimeOffset>(21), reader.GetBoolean(24)),
+            deletedAt is null && !reader.IsDBNull(22) && !reader.IsDBNull(23) && !reader.IsDBNull(25) ? new BroadcastReference(reader.GetGuid(22), reader.GetGuid(23), reader.GetGuid(25)) : null);
     }
 }

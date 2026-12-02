@@ -99,7 +99,7 @@ internal sealed partial class MessageService
         // The row lock: the change number follows commit order. The message is written under it with a deleted check (a delete may have won).
         var change = await conversations.TouchAsync(organizationId, head.ConversationId, cancellationToken);
         var json = MessageBlocks.ToJson(parsed!.Blocks);
-        if (await messages.EditAsync(messageId, change.ChangeSeq, text, json, now, cancellationToken) is not { } edited)
+        if (await messages.EditAsync(messageId, change.ChangeSeq, text, json, now, accountId, cancellationToken) is not { } edited)
         {
             return MessageDeleted;
         }

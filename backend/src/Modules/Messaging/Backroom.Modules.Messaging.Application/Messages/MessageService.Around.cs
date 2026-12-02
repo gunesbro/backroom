@@ -35,7 +35,7 @@ internal sealed partial class MessageService
             return ResyncRequired;
         }
 
-        var anchor = await messages.FindInConversationAsync(conversationId, messageId, cancellationToken);
+        var anchor = await messages.FindInConversationAsync(conversationId, messageId, accountId, cancellationToken);
         if (anchor is null)
         {
             return MessageNotFound;
@@ -45,8 +45,8 @@ internal sealed partial class MessageService
         var others = pageSize - 1;
         var olderWanted = others / 2;
         // Two bounded keyset reads (at most 2 * limit rows, each on the (conversation_id, seq) index) instead of one UNION: the split depends on how many rows each side has, which only the two counts tell.
-        var older = await messages.ListBeforeAsync(conversationId, anchor.Seq, others + 1, cancellationToken);
-        var newer = await messages.ListAfterAsync(conversationId, anchor.Seq, others + 1, cancellationToken);
+        var older = await messages.ListBeforeAsync(conversationId, anchor.Seq, others + 1, accountId, cancellationToken);
+        var newer = await messages.ListAfterAsync(conversationId, anchor.Seq, others + 1, accountId, cancellationToken);
 
         // A side that runs out hands its places to the other one.
         var takeOlder = Math.Min(older.Count, Math.Max(olderWanted, others - newer.Count));
