@@ -26,6 +26,8 @@ export function MemberPicker({
   onChange,
   excluded,
   disabled = false,
+  max = MAX_ADDED_MEMBERS,
+  limitText,
 }: {
   api: MessagingApi;
   orgId: string;
@@ -35,6 +37,10 @@ export function MemberPicker({
   /** Account ids that cannot be chosen: the person themself, and people already in the channel. */
   excluded: ReadonlySet<string>;
   disabled?: boolean;
+  /** The most people that can be chosen (50 for a channel). */
+  max?: number;
+  /** Said when the limit is reached, when it is not the channel's ("up to 50 at a time"). */
+  limitText?: string;
 }) {
   const t = useTranslate(messages);
   const locale = useLocale();
@@ -65,7 +71,7 @@ export function MemberPicker({
   }, [candidates, search, locale]);
   const shown = matches.slice(0, MAX_SHOWN);
   const chosen = useMemo(() => new Set(selected.map((member) => member.accountId)), [selected]);
-  const full = selected.length >= MAX_ADDED_MEMBERS;
+  const full = selected.length >= max;
 
   const toggle = (member: PickedMember) => {
     onChange(
@@ -142,7 +148,7 @@ export function MemberPicker({
       </ul>
       <p id={hintId} className="ph-field__hint bm-picker__hint">
         {full
-          ? t('peopleLimit', { count: MAX_ADDED_MEMBERS })
+          ? (limitText ?? t('peopleLimit', { count: max }))
           : matches.length > MAX_SHOWN
             ? t('morePeopleMatch', { count: MAX_SHOWN })
             : hasNextPage && pages >= MAX_MEMBER_PAGES

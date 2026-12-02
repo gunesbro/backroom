@@ -18,6 +18,8 @@ export type Channel = {
   kind?: ConversationKind;
   description?: string | null;
   readState?: ReadState | undefined;
+  /** DMs and group DMs: the other open members (at most 8), by account id; missing on channels. */
+  participantAccountIds?: string[] | undefined;
 };
 /** One conversation as its reader sees it. `role` is the reader's own (null without a membership). */
 export type ConversationDetail = {
@@ -31,6 +33,8 @@ export type ConversationDetail = {
   /** Only a private channel has an owner. */
   ownerAccountId: string | null;
   role: 'owner' | 'member' | null;
+  /** DMs and group DMs: the other open members (at most 8), by account id. */
+  participantAccountIds?: string[] | undefined;
 };
 export type ConversationMember = { accountId: string; role: 'owner' | 'member'; joinedAt: string };
 export type ConversationMemberPage = { members: ConversationMember[]; next: string | null };
@@ -44,6 +48,11 @@ export type NewChannel = {
 
 /** The most people one request may add to a channel (also when it is created). */
 export const MAX_ADDED_MEMBERS = 50;
+/** The most other people a DM or group DM has (a group has 9 people with the person themself). */
+export const MAX_DM_PEOPLE = 8;
+
+/** The answer to opening a DM: the conversation, and whether this call created it (201) or it existed (200). */
+export type OpenedDm = { conversation: Channel; created: boolean };
 /** One page of public channels to browse (not only the ones the person is in). */
 export type ChannelPage = { channels: Channel[]; next: string | null };
 /** One page of the person's own conversations (their open memberships). */
@@ -173,6 +182,14 @@ type WireMessage = Omit<Message, 'clientMessageId' | 'authorAccountId' | 'text'>
   text: string | null;
 };
 
+/** A conversation of the list as the server sends it: a DM has no name. */
+type WireChannel = Omit<Channel, 'name'> & { name: string | null };
+
+/** Reads a conversation of the wire into ours: no name is the empty string (a DM is titled by its people). */
+function readChannel(raw: WireChannel): Channel {
+  return { ...raw, name: raw.name ?? '' };
+}
+
 /** A deleted original keeps no author and no text, whatever else the quote carries. */
 export function readQuote(quote: MessageQuote): MessageQuote {
   if (quote.deleted) return { messageId: quote.messageId, deleted: true };
@@ -263,6 +280,13 @@ export interface MessagingApi {
     conversationId: string,
     change: { name?: string; description?: string },
   ) => Promise<ConversationDetail>;
+  /**
+   * Opens the DM or group DM with these 1 to 8 other people, creating it the first time (`POST .../dms`). A group
+   * DM is identified by its set of people: the same set answers the existing one.
+   */
+  openDm: (orgId: string, accountIds: readonly string[]) => Promise<OpenedDm>;
+  /** Turns a group DM into a private channel in place (`POST .../convert-to-private-channel`); the person becomes its owner. */
+  convertToPrivateChannel: (orgId: string, conversationId: string, name: string) => Promise<void>;
   archiveConversation: (orgId: string, conversationId: string) => Promise<void>;
   unarchiveConversation: (orgId: string, conversationId: string) => Promise<void>;
   /** One page of a conversation's members, by account id. */
@@ -405,13 +429,13 @@ export function createMessagingApi(
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');
       if (after) query.set('after', after);
-      const page = await requestJson<{ items: Channel[]; next: string | null; epoch?: string }>(
+      const page = await requestJson<{ items: WireChannel[]; next: string | null; epoch?: string }>(
         `${org(orgId)}/conversations?${query.toString()}`,
         getAccessToken,
         { signal },
       );
       return {
-        conversations: page.items,
+        conversations: page.items.map(readChannel),
         next: page.next,
         ...(page.epoch === undefined ? {} : { epoch: page.epoch }),
       };
@@ -436,6 +460,22 @@ export function createMessagingApi(
       requestJson(conversation(orgId, conversationId), getAccessToken, { signal }),
     updateConversation: (orgId, conversationId, change) =>
       requestJson(conversation(orgId, conversationId), getAccessToken, { method: 'PATCH', body: change }),
+    openDm: async (orgId, accountIds) => {
+      let created = false;
+      const raw = await requestJson<WireChannel>(`${org(orgId)}/dms`, getAccessToken, {
+        method: 'POST',
+        body: { accountIds },
+        onStatus: (status) => {
+          created = status === 201;
+        },
+      });
+      return { conversation: readChannel(raw), created };
+    },
+    convertToPrivateChannel: (orgId, conversationId, name) =>
+      requestJson(`${conversation(orgId, conversationId)}/convert-to-private-channel`, getAccessToken, {
+        method: 'POST',
+        body: { name },
+      }),
     archiveConversation: (orgId, conversationId) =>
       requestJson(`${conversation(orgId, conversationId)}/archive`, getAccessToken, { method: 'POST' }),
     unarchiveConversation: (orgId, conversationId) =>
