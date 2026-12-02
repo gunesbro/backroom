@@ -20,3 +20,14 @@ trustPolicyExclude:
 # apps/web/msw-transport.test.ts). Remove the patch, and keep the test, once the upstream fix is released.
 patchedDependencies:
   '@mswjs/interceptors@0.45.11': patches/@mswjs__interceptors@0.45.11.patch
+
+# Security: cross-spawn before 7.1.0 allows command injection on Windows when spawning batch files
+# (GHSA-ghv9-86vm-4v8m). It reaches us only as a development dependency (ESLint), but the fix is applied everywhere.
+# Remove the override once every dependent asks for ^7.1.0 itself.
+overrides:
+  cross-spawn: 7.1.2
+
+# Younger than minimumReleaseAge when added (published 2026-11-29) for the security fix above;
+# remove after 2026-12-06.
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2
