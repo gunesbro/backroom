@@ -36,6 +36,9 @@ internal sealed class FakeConversationAccess : IConversationReadAccess
 
     public Task<bool> IsMemberAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken) =>
         Task.FromResult(_allowed.Contains((conversationId, accountId)));
+
+    public Task<bool> CanPostInThreadAsync(Guid organizationId, Guid conversationId, Guid threadId, Guid accountId, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
 }
 
 /// <summary>The organization's member check: everyone is an active member except those marked removed (a guest is not a member either).</summary>
@@ -120,6 +123,8 @@ internal sealed class RecordingPublisher : ILiveEventPublisher
     public Task PublishAsync(ReactionsChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task PublishAsync(PinChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task PublishAsync(ThreadSummaryChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task PublishAsync(ReadStateChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 

@@ -122,8 +122,13 @@ public sealed class MessageTests(PostgresDatabase database, KeycloakRealm keyclo
         var published = events.Should().ContainSingle().Subject;
         published.Type.Should().Be("messaging.message-posted.v1");
         var payload = published.Payload.AsObject();
+        // Phase 2 step 12 extends the event additively (docs/contracts/phase-2.md, "Integration events").
         payload.Select(property => property.Key).Should().BeEquivalentTo(
-            ["event_id", "org_id", "occurred_at", "channel_id", "message_id", "author_account_id", "created_at"]);
+            ["event_id", "org_id", "occurred_at", "channel_id", "message_id", "author_account_id", "created_at", "conversation_kind", "seq", "thread_id",
+                "reply_to_author_account_id", "broadcast_message_id"]);
+        payload["conversation_kind"]!.GetValue<string>().Should().Be("public_channel");
+        payload["seq"]!.GetValue<long>().Should().Be(1);
+        payload["thread_id"].Should().BeNull();
         payload["org_id"]!.GetValue<Guid>().Should().Be(organizationId);
         payload["channel_id"]!.GetValue<Guid>().Should().Be(channelId);
         payload["message_id"]!.GetValue<Guid>().Should().Be(message["id"]!.GetValue<Guid>());

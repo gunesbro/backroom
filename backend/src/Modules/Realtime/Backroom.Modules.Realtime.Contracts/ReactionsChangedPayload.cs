@@ -9,6 +9,8 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// <c>reactedByMe</c>: the client fills it from its own state.
 /// </summary>
 /// <param name="Epoch">The cell epoch the numbers belong to.</param>
+/// <param name="ThreadId">Set when the message is a reply in a thread (Phase 2 step 12): the thread's conversation id. <c>ConversationId</c> is then the
+/// thread's parent (thread events go to the parent's group) and the numbers are the thread's own. Absent for every other message.</param>
 [MessagePackObject]
 public sealed record ReactionsChangedPayload(
     [property: Key("orgId")] Guid OrgId,
@@ -17,4 +19,5 @@ public sealed record ReactionsChangedPayload(
     [property: Key("versionSeq")] long VersionSeq,
     [property: Key("changeSeq")] long ChangeSeq,
     [property: Key("reactions")] IReadOnlyList<LiveReaction> Reactions,
-    [property: Key("epoch")] string Epoch);
+    [property: Key("epoch")] string Epoch,
+    [property: Key("threadId")] Guid? ThreadId = null);

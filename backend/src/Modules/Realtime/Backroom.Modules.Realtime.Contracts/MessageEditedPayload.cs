@@ -10,6 +10,8 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// </summary>
 /// <param name="EditedAt">The time of the edit, ISO 8601.</param>
 /// <param name="Epoch">The cell epoch the numbers belong to.</param>
+/// <param name="ThreadId">Set when the message is a reply in a thread (Phase 2 step 12): the thread's conversation id. <c>ConversationId</c> is then the
+/// thread's parent (thread events go to the parent's group) and the numbers are the thread's own. Absent for every other message.</param>
 [MessagePackObject]
 public sealed record MessageEditedPayload(
     [property: Key("orgId")] Guid OrgId,
@@ -20,4 +22,5 @@ public sealed record MessageEditedPayload(
     [property: Key("blocks")] IReadOnlyList<object> Blocks,
     [property: Key("text")] string Text,
     [property: Key("editedAt")] string EditedAt,
-    [property: Key("epoch")] string Epoch);
+    [property: Key("epoch")] string Epoch,
+    [property: Key("threadId")] Guid? ThreadId = null);

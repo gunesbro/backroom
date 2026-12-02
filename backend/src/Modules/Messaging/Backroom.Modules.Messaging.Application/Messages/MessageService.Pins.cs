@@ -46,12 +46,15 @@ internal sealed partial class MessageService
             return PinsUnavailable;
         }
 
+        // A reference row ("also send to channel") stands for its reply: the pin is the reply's, in the reply's thread (Phase 2 step 12).
         var organizationId = OrganizationId;
-        if (await messages.FindHeadAsync(messageId, cancellationToken) is not { Deleted: false } head
+        if (await FindTargetAsync(messageId, cancellationToken) is not { Deleted: false } head
             || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } access)
         {
             return MessageNotFound;
         }
+
+        messageId = head.Id;
 
         if (access.Archived)
         {
@@ -75,7 +78,7 @@ internal sealed partial class MessageService
 
         // The row lock first: the limit and the change number then follow commit order. What was checked above is checked again, because
         // a delete, an archive or a removal that committed in between is visible now.
-        if (await conversations.GetAsync(organizationId, head.ConversationId, accountId, forUpdate: true, cancellationToken) is not { IsVisible: true } locked)
+        if (await LockTargetAsync(organizationId, head, accountId, cancellationToken) is not { CanRead: true } locked)
         {
             return MessageNotFound;
         }
@@ -114,9 +117,13 @@ internal sealed partial class MessageService
         // A real change: the next change number becomes the message's version.
         var change = await conversations.TouchAsync(organizationId, head.ConversationId, cancellationToken);
         await messages.SetVersionAsync(messageId, change.ChangeSeq, cancellationToken);
-        liveEvents.Add(new PinChangedPayload(
-            organizationId, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq,
-            pin ? new LivePin(accountId, now.ToString("O", CultureInfo.InvariantCulture)) : null, epoch));
+        var pinned = pin ? new LivePin(accountId, now.ToString("O", CultureInfo.InvariantCulture)) : null;
+        var (liveConversation, liveThread) = LiveTarget(head);
+        liveEvents.Add(new PinChangedPayload(organizationId, liveConversation, messageId, change.ChangeSeq, change.ChangeSeq, pinned, epoch, liveThread));
+        if (await TouchBroadcastAsync(organizationId, head, cancellationToken) is { } row)
+        {
+            liveEvents.Add(new PinChangedPayload(organizationId, row.ConversationId, row.RowId, row.ChangeSeq, row.ChangeSeq, pinned, epoch));
+        }
 
         LogPinChanged(logger, messageId, head.ConversationId, organizationId, accountId);
         return Result.Success;

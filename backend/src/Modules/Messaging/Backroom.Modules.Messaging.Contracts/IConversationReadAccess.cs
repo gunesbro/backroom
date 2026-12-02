@@ -26,6 +26,13 @@ public interface IConversationReadAccess
     /// </summary>
     Task<bool> IsMemberAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Whether the account may post in the thread <paramref name="threadId"/> of the conversation <paramref name="conversationId"/> (Phase 2
+    /// step 12): the thread exists, its parent is that conversation, and the account may post in the parent (<see cref="CanPostAsync"/>; a
+    /// thread's access is its parent's). For Realtime's typing check in threads. Same unit of work as above.
+    /// </summary>
+    Task<bool> CanPostInThreadAsync(Guid organizationId, Guid conversationId, Guid threadId, Guid accountId, CancellationToken cancellationToken);
+
     /// <summary>The most accounts or conversations one batch call takes.</summary>
     public const int MaxBatch = 500;
 

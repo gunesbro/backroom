@@ -10,6 +10,7 @@ using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Messaging.Contracts;
 using Backroom.Modules.Organization.Contracts;
 using Backroom.Modules.Realtime.Contracts;
@@ -46,6 +47,8 @@ internal sealed partial class MessageService(
     MessageReactions messageReactions,
     MessagePins messagePins,
     ReadStateService readStateService,
+    ThreadsFeature threads,
+    IThreadStore threadStore,
     IOrganizationPermissionCheck permissions,
     IMemberNames memberNames,
     TimeProvider timeProvider,
@@ -135,6 +138,12 @@ internal sealed partial class MessageService(
         if (access is not { CanRead: true })
         {
             return ConversationNotFound;
+        }
+
+        // A reply goes through the replies route, which keeps the root's summary (Phase 2 step 12).
+        if (access.IsThread)
+        {
+            return ThreadInvalid.WithReason("conversation.thread");
         }
 
         // Archived conversations are read-only.
@@ -252,7 +261,7 @@ internal sealed partial class MessageService(
         await readStateService.AdvanceOnSendAsync(organizationId, authorAccountId, conversationId, seq, cancellationToken);
 
         await outbox.AddAsync(
-            new MessagePosted(ids.NewId(), organizationId, now, conversationId, message.Id, authorAccountId, now),
+            new MessagePosted(ids.NewId(), organizationId, now, conversationId, message.Id, authorAccountId, now, access.Kind, seq, ReplyToAuthorAccountId: quotedAuthor),
             cancellationToken);
         if (sync.Enabled)
         {
@@ -280,7 +289,7 @@ internal sealed partial class MessageService(
         }
 
         LogPosted(logger, message.Id, conversationId, organizationId, authorAccountId);
-        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null), Created: true, epoch);
+        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Kind: threads.Enabled ? MessageKinds.Text : null), Created: true, epoch);
     }
 
     /// <summary>

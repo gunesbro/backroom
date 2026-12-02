@@ -21,6 +21,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     private readonly List<MessageDeletedPayload> _deleted = [];
     private readonly List<ReactionsChangedPayload> _reactions = [];
     private readonly List<PinChangedPayload> _pins = [];
+    private readonly List<ThreadSummaryChangedPayload> _threadSummaries = [];
     private readonly List<ReadStateChangedPayload> _readStates = [];
     private readonly List<ReadStatesResetPayload> _resets = [];
     private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
@@ -47,6 +48,8 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 
     public void Add(PinChangedPayload payload) => _pins.Add(payload);
 
+    public void Add(ThreadSummaryChangedPayload payload) => _threadSummaries.Add(payload);
+
     /// <summary>To the person's own account group.</summary>
     public void Add(ReadStateChangedPayload payload) => _readStates.Add(payload);
 
@@ -70,6 +73,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         var deleted = _deleted.ToArray();
         var reactions = _reactions.ToArray();
         var pins = _pins.ToArray();
+        var threadSummaries = _threadSummaries.ToArray();
         var readStates = _readStates.ToArray();
         var resets = _resets.ToArray();
         var seen = _seen.ToArray();
@@ -83,6 +87,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         _deleted.Clear();
         _reactions.Clear();
         _pins.Clear();
+        _threadSummaries.Clear();
         _readStates.Clear();
         _resets.Clear();
         _seen.Clear();
@@ -141,6 +146,20 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 #pragma warning restore CA1031
             {
                 LogMessagePostedFailed(logger, exception.GetType().Name, message.OrgId, message.ConversationId, message.Message.Id);
+            }
+        }
+
+        foreach (var summary in threadSummaries)
+        {
+            try
+            {
+                await publisher.PublishAsync(summary, cancellationToken);
+            }
+#pragma warning disable CA1031 // See above.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                LogConversationEventFailed(logger, LiveEventNames.ThreadSummaryChanged, exception.GetType().Name, summary.OrgId, summary.ConversationId);
             }
         }
 

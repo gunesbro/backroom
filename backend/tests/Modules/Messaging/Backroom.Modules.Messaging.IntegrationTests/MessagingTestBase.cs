@@ -75,6 +75,9 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// <summary><c>Features:ReadState</c> for the cell of this test class.</summary>
     protected virtual bool ReadStateEnabled => false;
 
+    /// <summary><c>Features:Threads</c> for the cell of this test class.</summary>
+    protected virtual bool ThreadsEnabled => false;
+
     protected PostgresDatabase Database => database;
 
     protected IServiceProvider Services => _cell.Services;
@@ -105,6 +108,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Configuration["Features:MessageReactions"] = MessageReactionsEnabled ? "true" : "false";
         builder.Configuration["Features:MessagePins"] = MessagePinsEnabled ? "true" : "false";
         builder.Configuration["Features:ReadState"] = ReadStateEnabled ? "true" : "false";
+        builder.Configuration["Features:Threads"] = ThreadsEnabled ? "true" : "false";
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Identifiers.IIdGenerator>(IdScript);
         builder.Services.AddMessaging();
         builder.Services.AddMessagingEndpoints();

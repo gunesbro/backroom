@@ -9,6 +9,7 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// plain values, the same shape as the JSON of the HTTP API; the publisher has validated it. <paramref name="Text"/> is
 /// the plain text (never escaped; clients escape when they render).
 /// </summary>
+/// <param name="BroadcastOf">Set on a <c>thread_broadcast</c> row ("also send to channel", Phase 2 step 12): the reply it shows and its thread.</param>
 [MessagePackObject]
 public sealed record LiveMessageV2(
     [property: Key("id")] Guid Id,
@@ -20,4 +21,5 @@ public sealed record LiveMessageV2(
     [property: Key("blocks")] IReadOnlyList<object> Blocks,
     [property: Key("text")] string Text,
     [property: Key("createdAt")] DateTimeOffset CreatedAt,
-    [property: Key("replyTo")] LiveQuote? ReplyTo = null);
+    [property: Key("replyTo")] LiveQuote? ReplyTo = null,
+    [property: Key("broadcastOf")] LiveBroadcast? BroadcastOf = null);

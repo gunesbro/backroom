@@ -26,6 +26,9 @@ public interface ILiveEventPublisher
     /// <summary>Sends <c>PinChanged</c> to the conversation's group.</summary>
     Task PublishAsync(PinChangedPayload payload, CancellationToken cancellationToken);
 
+    /// <summary>Sends <c>ThreadSummaryChanged</c> to the group of the conversation the thread's root is in.</summary>
+    Task PublishAsync(ThreadSummaryChangedPayload payload, CancellationToken cancellationToken);
+
     /// <summary>Sends <c>ReadStateChanged</c> to the account group of the payload's account and to nobody else.</summary>
     Task PublishAsync(ReadStateChangedPayload payload, CancellationToken cancellationToken);
 

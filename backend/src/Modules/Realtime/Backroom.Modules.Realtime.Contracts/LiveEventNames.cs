@@ -14,6 +14,7 @@ public static class LiveEventNames
     public const string MessageDeleted = "MessageDeleted";
     public const string ReactionsChanged = "ReactionsChanged";
     public const string PinChanged = "PinChanged";
+    public const string ThreadSummaryChanged = "ThreadSummaryChanged";
     public const string ReadStateChanged = "ReadStateChanged";
     public const string SeenChanged = "SeenChanged";
     public const string ReadStatesReset = "ReadStatesReset";

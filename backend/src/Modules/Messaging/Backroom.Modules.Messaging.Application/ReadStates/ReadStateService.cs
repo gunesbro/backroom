@@ -247,6 +247,12 @@ internal sealed partial class ReadStateService(
             return MessageService.MessageNotFound;
         }
 
+        // No seen for replies in threads in step 12 (docs/contracts/phase-2.md, flow 1 "Threads", server details): a reply answers as unknown.
+        if (access.IsThread)
+        {
+            return MessageService.MessageNotFound;
+        }
+
         if (target.AuthorAccountId != accountId)
         {
             return NotAuthor;

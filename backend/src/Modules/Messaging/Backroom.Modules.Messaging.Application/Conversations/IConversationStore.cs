@@ -85,6 +85,26 @@ internal interface IConversationStore
     /// </summary>
     Task<ConversationChange> TouchAsync(Guid organizationId, Guid conversationId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Locks the conversation row until the unit of work ends, then reads it as <see cref="FindAsync"/> does (in a statement of its own, so
+    /// what committed during the wait is seen). <see langword="null"/> if there is no such conversation. Changes to a conversation's messages
+    /// that must check something under the lock (reactions, pins) start here; for a thread, the thread's row is the one locked.
+    /// </summary>
+    Task<ConversationAccess?> LockForChangeAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The thread of <paramref name="rootMessageId"/> in <paramref name="parentConversationId"/>: created with <paramref name="threadId"/>, or the
+    /// one a concurrent first reply created (Phase 2 step 12). Takes no conversation row lock of the parent.
+    /// </summary>
+    Task<Guid> CreateThreadAsync(
+        Guid organizationId, Guid threadId, Guid parentConversationId, Guid rootMessageId, Guid createdBy, DateTimeOffset createdAt, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Takes the next change number of a conversation that is not archived and holds its row lock until the unit of work ends;
+    /// <see langword="null"/> if it is archived (or unknown).
+    /// </summary>
+    Task<long?> TouchOpenAsync(Guid organizationId, Guid conversationId, CancellationToken cancellationToken);
+
     /// <summary>How many open private channels the organization has: a number and nothing else.</summary>
     Task<int> CountOpenPrivateChannelsAsync(Guid organizationId, CancellationToken cancellationToken);
 

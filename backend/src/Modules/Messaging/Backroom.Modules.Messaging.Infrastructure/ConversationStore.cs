@@ -16,35 +16,73 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 /// </summary>
 internal sealed class ConversationStore(DatabaseSession session) : IConversationStore
 {
-    // Two primary-key probes.
+    // Primary-key probes. A thread (Phase 2 step 12) is read through its parent: the parent's archive state and the account's membership
+    // of the parent; the thread keeps its own change counter. Two EXISTS on plain columns rather than one on an expression, which row-level
+    // security would keep out of the index condition.
     private const string FindSql = """
-        SELECT c.kind, c.archived_at IS NOT NULL, c.change_seq,
-            EXISTS (
+        SELECT c.kind, COALESCE(p.archived_at, c.archived_at) IS NOT NULL, c.change_seq,
+            (c.parent_conversation_id IS NULL AND EXISTS (
                 SELECT 1 FROM messaging.conversation_members m
-                WHERE m.conversation_id = c.id AND m.account_id = $3 AND m.org_id = $1 AND m.left_at IS NULL)
+                WHERE m.conversation_id = c.id AND m.account_id = $3 AND m.org_id = $1 AND m.left_at IS NULL))
+            OR (c.parent_conversation_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM messaging.conversation_members m
+                WHERE m.conversation_id = c.parent_conversation_id AND m.account_id = $3 AND m.org_id = $1 AND m.left_at IS NULL)),
+            c.parent_conversation_id, p.kind
         FROM messaging.conversations c
+        LEFT JOIN messaging.conversations p ON p.org_id = c.org_id AND p.id = c.parent_conversation_id
         WHERE c.org_id = $1 AND c.id = $2
         """;
 
-    // The same rule as ConversationAccess.CanRead: not a thread, and a public channel or an open member (archived or not).
+    // The same rule as ConversationAccess.CanRead: a public channel or an open member (archived or not); a thread by its parent's rule, a
+    // thread without a parent never. The conversation whose rule applies is found first (materialized, so its id is a plain value for the
+    // index condition below).
     private const string FilterReadersSql = """
+        WITH target AS MATERIALIZED (
+            SELECT COALESCE(t.parent_conversation_id, t.id) AS id
+            FROM messaging.conversations t
+            WHERE t.org_id = $1 AND t.id = $2 AND (t.kind <> $4 OR t.parent_conversation_id IS NOT NULL))
         SELECT a.id
         FROM unnest($3::uuid[]) AS a(id)
-        JOIN messaging.conversations c ON c.org_id = $1 AND c.id = $2
-        WHERE c.kind <> $4
-          AND (c.kind = $5 OR EXISTS (
+        CROSS JOIN target
+        JOIN messaging.conversations c ON c.org_id = $1 AND c.id = target.id
+        WHERE c.kind = $5 OR EXISTS (
               SELECT 1 FROM messaging.conversation_members m
-              WHERE m.org_id = $1 AND m.conversation_id = c.id AND m.account_id = a.id AND m.left_at IS NULL))
+              WHERE m.org_id = $1 AND m.conversation_id = c.id AND m.account_id = a.id AND m.left_at IS NULL)
         """;
 
     private const string ReadableConversationsSql = """
         SELECT c.id
         FROM messaging.conversations c
-        WHERE c.org_id = $1 AND c.id = ANY($3) AND c.kind <> $4
-          AND (c.kind = $5 OR EXISTS (
+        LEFT JOIN messaging.conversations p ON p.org_id = c.org_id AND p.id = c.parent_conversation_id
+        WHERE c.org_id = $1 AND c.id = ANY($3) AND (c.kind <> $4 OR p.id IS NOT NULL)
+          AND (COALESCE(p.kind, c.kind) = $5
+            OR (p.id IS NULL AND EXISTS (
               SELECT 1 FROM messaging.conversation_members m
               WHERE m.org_id = $1 AND m.conversation_id = c.id AND m.account_id = $2 AND m.left_at IS NULL))
+            OR (p.id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM messaging.conversation_members m
+              WHERE m.org_id = $1 AND m.conversation_id = p.id AND m.account_id = $2 AND m.left_at IS NULL)))
         """;
+
+    // A thread for the root (Phase 2 step 12). A concurrent first reply that inserted it first wins: this one waits for its commit on the
+    // unique index and inserts nothing, and the next statement (a new snapshot) reads that thread.
+    private const string CreateThreadSql = """
+        INSERT INTO messaging.conversations (id, org_id, kind, parent_conversation_id, root_message_id, created_by, created_at)
+        VALUES ($1, $2, 'thread', $3, $4, $5, $6)
+        ON CONFLICT (parent_conversation_id, root_message_id) WHERE parent_conversation_id IS NOT NULL DO NOTHING
+        RETURNING id
+        """;
+
+    private const string FindThreadSql = """
+        SELECT id FROM messaging.conversations WHERE org_id = $1 AND parent_conversation_id = $2 AND root_message_id = $3
+        """;
+
+    // The next change number of a conversation that is not archived; takes its row lock until the transaction ends.
+    private const string TouchOpenSql = """
+        UPDATE messaging.conversations SET change_seq = change_seq + 1 WHERE org_id = $1 AND id = $2 AND archived_at IS NULL RETURNING change_seq
+        """;
+
+    private const string LockRowSql = "SELECT 1 FROM messaging.conversations WHERE org_id = $1 AND id = $2 FOR UPDATE";
 
     // An index-only scan of conversation_members_account_idx that stops at the cap.
     private const string CountOpenSql = """
@@ -153,8 +191,59 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new ConversationAccess(reader.GetString(0), reader.GetBoolean(1), reader.GetInt64(2), reader.GetBoolean(3))
+            ? new ConversationAccess(
+                reader.GetString(0), reader.GetBoolean(1), reader.GetInt64(2), reader.GetBoolean(3),
+                reader.IsDBNull(4) ? null : reader.GetGuid(4), reader.IsDBNull(5) ? null : reader.GetString(5))
             : null;
+    }
+
+    public async Task<ConversationAccess?> LockForChangeAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken)
+    {
+        await using (var command = new NpgsqlCommand(LockRowSql, session.Connection, session.Transaction))
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+            if (await command.ExecuteScalarAsync(cancellationToken) is null)
+            {
+                return null;
+            }
+        }
+
+        // A statement of its own after the lock (READ COMMITTED): it sees what committed while this one waited.
+        return await FindAsync(organizationId, conversationId, accountId, cancellationToken);
+    }
+
+    public async Task<Guid> CreateThreadAsync(
+        Guid organizationId, Guid threadId, Guid parentConversationId, Guid rootMessageId, Guid createdBy, DateTimeOffset createdAt, CancellationToken cancellationToken)
+    {
+        await using (var command = new NpgsqlCommand(CreateThreadSql, session.Connection, session.Transaction))
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = threadId });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = parentConversationId });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = rootMessageId });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = createdBy });
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = createdAt });
+            if (await command.ExecuteScalarAsync(cancellationToken) is Guid created)
+            {
+                return created;
+            }
+        }
+
+        await using var find = new NpgsqlCommand(FindThreadSql, session.Connection, session.Transaction);
+        find.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        find.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = parentConversationId });
+        find.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = rootMessageId });
+        return await find.ExecuteScalarAsync(cancellationToken) as Guid?
+            ?? throw new InvalidOperationException("The thread exists by its unique index but could not be read.");
+    }
+
+    public async Task<long?> TouchOpenAsync(Guid organizationId, Guid conversationId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(TouchOpenSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        return await command.ExecuteScalarAsync(cancellationToken) as long?;
     }
 
     public async Task<IReadOnlyList<Guid>> FilterReadersAsync(
