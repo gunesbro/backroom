@@ -100,6 +100,40 @@ export type Message = {
    * tombstone). Members see it (docs/contracts/phase-2.md, "Pins and saved messages").
    */
   pinned?: MessagePin | null | undefined;
+  /**
+   * `text`, or `thread_broadcast` for a reference row ("also send to channel"); missing when the server has threads off
+   * (and on a tombstone). Its presence is how the client knows threads are on.
+   */
+  kind?: string | undefined;
+  /** A root message's thread (also on its tombstone: deleting a root keeps its thread); missing before the first reply. */
+  thread?: ThreadSummary | null | undefined;
+  /** Set on a reference row: the reply it shows and that reply's thread. */
+  broadcastOf?: BroadcastOf | null | undefined;
+};
+
+/** A root message's thread: its id (a conversation id), the number of replies posted and the latest reply's time. */
+export type ThreadSummary = {
+  threadId: string;
+  replyCount: number;
+  lastReplyAt: string | null;
+  /** Whether the reader follows the thread (their own state); missing when the server does not say. */
+  following?: boolean | undefined;
+};
+
+/** What a reference row shows: the reply and the thread it is in. */
+export type BroadcastOf = {
+  messageId: string;
+  threadId: string;
+  /** The thread's root message; missing on a server that does not send it. */
+  rootMessageId?: string | null | undefined;
+};
+
+/** The answer to a reply: the reply, and the thread it is in (created by the first reply). */
+export type SentReply = {
+  message: Message;
+  threadId: string;
+  /** A new reply (201); false for a repeat of one already stored (200), which changes nothing. */
+  created: boolean;
 };
 
 /** The pin of a message: the pinner's account id (not a name) and the time (ISO 8601). */
@@ -148,6 +182,8 @@ export function readMessage(raw: WireMessage): Message {
     clientMessageId: '',
     authorAccountId: '',
     text: '',
+    // Deleting a root keeps its thread: the tombstone still opens it.
+    ...(raw.thread ? { thread: raw.thread } : {}),
   };
 }
 /**
@@ -250,6 +286,21 @@ export interface MessagingApi {
     conversationId: string,
     input: { clientMessageId: string; text: string; blocks?: Block[]; replyToMessageId?: string },
   ) => Promise<Message>;
+  /**
+   * Replies in a thread (`POST .../conversations/{id}/messages/{rootId}/replies`); the first reply creates the thread.
+   * Idempotent by `clientMessageId`: a repeat answers with the stored reply. `alsoSendToChannel` also posts a reference row
+   * in the conversation (ignored on a repeat).
+   */
+  reply: (
+    orgId: string,
+    conversationId: string,
+    rootId: string,
+    input: { clientMessageId: string; text: string; blocks?: Block[]; alsoSendToChannel?: boolean },
+  ) => Promise<SentReply>;
+  /** Follows a thread (`PUT /threads/{threadId}/follow`); repeating it changes nothing. */
+  followThread: (orgId: string, threadId: string) => Promise<void>;
+  /** Stops following a thread (`DELETE /threads/{threadId}/follow`); repeating it changes nothing. */
+  unfollowThread: (orgId: string, threadId: string) => Promise<void>;
   /**
    * Replaces the content of the person's own message (`PATCH /messages/{id}`); answers the changed message. The
    * answer's `versionSeq` is the number the live event of the same edit carries.
@@ -444,6 +495,29 @@ export function createMessagingApi(
           body: input,
         }),
       ),
+    reply: async (orgId, conversationId, rootId, input) => {
+      let created = true;
+      const raw = await requestJson<{ message: WireMessage; threadId: string }>(
+        `${conversation(orgId, conversationId)}/messages/${encodeURIComponent(rootId)}/replies`,
+        getAccessToken,
+        {
+          method: 'POST',
+          body: input,
+          onStatus: (status) => {
+            created = status === 201;
+          },
+        },
+      );
+      return { message: readMessage(raw.message), threadId: raw.threadId, created };
+    },
+    followThread: (orgId, threadId) =>
+      requestJson(`${org(orgId)}/threads/${encodeURIComponent(threadId)}/follow`, getAccessToken, {
+        method: 'PUT',
+      }),
+    unfollowThread: (orgId, threadId) =>
+      requestJson(`${org(orgId)}/threads/${encodeURIComponent(threadId)}/follow`, getAccessToken, {
+        method: 'DELETE',
+      }),
     editMessage: async (orgId, messageId, blocks) =>
       readMessage(
         await requestJson<WireMessage>(message(orgId, messageId), getAccessToken, {

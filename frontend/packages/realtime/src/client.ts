@@ -92,6 +92,8 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
 
   const listeners: { [K in RealtimeEventName]: Set<RealtimeListener<K>> } = {
     MessagePosted: new Set(),
+    'MessagePosted.v2': new Set(),
+    ThreadSummaryChanged: new Set(),
     ChannelCreated: new Set(),
     SessionRevoked: new Set(),
     PresenceChanged: new Set(),
@@ -171,6 +173,11 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     if (name === 'MessagePosted') {
       const { orgId, channelId } = payload as RealtimeEvents['MessagePosted'];
       return wanted.has(conversationKey(orgId, channelId));
+    }
+    if (name === 'MessagePosted.v2' || name === 'ThreadSummaryChanged') {
+      // Both name the conversation the group belongs to: a reply's parent.
+      const { orgId, conversationId } = payload as RealtimeEvents['MessagePosted.v2'];
+      return wanted.has(conversationKey(orgId, conversationId));
     }
     if (
       name === 'MessageEdited' ||

@@ -14,6 +14,7 @@ export type {
   ConnectionStatus,
   ConversationUpdated,
   CustomStatus,
+  LiveBroadcast,
   LiveMessage,
   LivePin,
   LiveReaction,
@@ -21,6 +22,7 @@ export type {
   MessageDeleted,
   MessageEdited,
   MessagePosted,
+  MessagePostedV2,
   PinChanged,
   PresenceChanged,
   PresenceState,
@@ -31,6 +33,7 @@ export type {
   RealtimeEventName,
   RealtimeEvents,
   SessionRevoked,
+  ThreadSummaryChanged,
   UserTyping,
 } from './events';
 export type { Hub, HubFactory } from './hub';

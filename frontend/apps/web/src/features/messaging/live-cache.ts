@@ -19,6 +19,7 @@ import type {
   MessageEdited,
   PinChanged,
   ReactionsChanged,
+  ThreadSummaryChanged,
 } from '@backroom/realtime';
 import {
   readQuote,
@@ -179,8 +180,17 @@ export function tombstoneOf(message: Message, versionSeq: number, deletedAt: str
     clientMessageId: '',
     authorAccountId: '',
     text: '',
+    // Deleting a root keeps its thread: the tombstone still opens it.
+    ...(message.thread ? { thread: message.thread } : {}),
   };
 }
+
+/**
+ * The conversation whose cache an event of a message belongs to: a reply's event is announced to the thread's parent
+ * (`conversationId`) and names the thread (`threadId`), whose messages are cached under the thread's own id.
+ */
+const cacheOf = (event: { conversationId: string; threadId?: string | null | undefined }): string =>
+  event.threadId ?? event.conversationId;
 
 /**
  * The server's own copy of a changed message (the answer to an edit): it replaces the cached one only if it is
@@ -199,13 +209,40 @@ export function applyMessageChange(
     changeQuotes(queryClient, orgId, conversationId, message.id, editedQuote(message.text));
 }
 
+/**
+ * The answer to an edit of a reference row is the reply's own copy (the server acts on the reply): its content goes to
+ * the row in the channel, which keeps its own change number (the row's numbers are the channel's, the reply's are the
+ * thread's; the row's live event settles the number), and the reply's copy goes to the thread's cache if it is loaded.
+ * Returns whether `messageId` was a reference row that was changed.
+ */
+export function applyEditThroughRow(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  rowId: string,
+  edited: Message,
+): boolean {
+  const row = findMessage(queryClient, orgId, conversationId, rowId);
+  const broadcast = row?.broadcastOf;
+  if (!row || row.deletedAt || !broadcast) return false;
+  changeMessage(queryClient, orgId, conversationId, rowId, (current) => ({
+    ...current,
+    text: edited.text,
+    blocks: edited.blocks,
+    editedAt: edited.editedAt,
+  }));
+  applyMessageChange(queryClient, orgId, broadcast.threadId, edited);
+  return true;
+}
+
 /** A live edit: new content, unless the event is not newer than the version the cache has (or the message is gone). */
 export function applyMessageEdited(queryClient: QueryClient, event: MessageEdited): void {
+  const conversationId = cacheOf(event);
   // The replies' quotes follow the same rule: nothing for a stale event or a deleted original. An original that is
   // not loaded cannot be judged, and the quote takes the edit.
-  const original = findMessage(queryClient, event.orgId, event.conversationId, event.messageId);
+  const original = findMessage(queryClient, event.orgId, conversationId, event.messageId);
   if (!original || (event.versionSeq > versionOf(original) && !original.deletedAt)) {
-    changeQuotes(queryClient, event.orgId, event.conversationId, event.messageId, editedQuote(event.text));
+    changeQuotes(queryClient, event.orgId, conversationId, event.messageId, editedQuote(event.text));
   }
   const edit = (current: Message): Message | undefined =>
     event.versionSeq > versionOf(current) && !current.deletedAt
@@ -217,8 +254,8 @@ export function applyMessageEdited(queryClient: QueryClient, event: MessageEdite
           versionSeq: event.versionSeq,
         }
       : undefined;
-  changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, edit);
-  changePinned(queryClient, event.orgId, event.conversationId, event.messageId, edit);
+  changeMessage(queryClient, event.orgId, conversationId, event.messageId, edit);
+  changePinned(queryClient, event.orgId, conversationId, event.messageId, edit);
 }
 
 /** A live delete: the message becomes its tombstone, unless the event is not newer than the cache's version. */
@@ -227,11 +264,12 @@ export function applyMessageDeleted(
   event: MessageDeleted,
   now: () => Date = () => new Date(),
 ): void {
+  const conversationId = cacheOf(event);
   // A delete is final: the quotes of its replies lose author and text whatever order the events came in.
-  changeQuotes(queryClient, event.orgId, event.conversationId, event.messageId, deletedQuote);
+  changeQuotes(queryClient, event.orgId, conversationId, event.messageId, deletedQuote);
   // A delete erases the message's pin (the server does it in the same statement).
-  removeFromPins(queryClient, event.orgId, event.conversationId, event.messageId, event.versionSeq);
-  changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, (current) =>
+  removeFromPins(queryClient, event.orgId, conversationId, event.messageId, event.versionSeq);
+  changeMessage(queryClient, event.orgId, conversationId, event.messageId, (current) =>
     event.versionSeq > versionOf(current)
       ? tombstoneOf(current, event.versionSeq, now().toISOString())
       : undefined,
@@ -319,10 +357,14 @@ export function dropPinOptimistically(
  * puts the message into it (from the loaded messages) or, when the message is not loaded, reads the list again.
  */
 export function applyPinChanged(queryClient: QueryClient, event: PinChanged): void {
-  const { orgId, conversationId, messageId, versionSeq, pinned } = event;
+  const { orgId, messageId, versionSeq, pinned } = event;
+  const conversationId = cacheOf(event);
   const replaced = changeMessage(queryClient, orgId, conversationId, messageId, (current) =>
     versionSeq > versionOf(current) && !current.deletedAt ? { ...current, pinned, versionSeq } : undefined,
   );
+  // A reference row ("also send to channel") shows the pin of its reply, but pins of a reply are the thread's: the
+  // channel's pins list never takes the row.
+  if (findMessage(queryClient, orgId, conversationId, messageId)?.kind === 'thread_broadcast') return;
   if (pinned === null) {
     removeFromPins(queryClient, orgId, conversationId, messageId, versionSeq);
     return;
@@ -399,7 +441,7 @@ export function applyReactionsChanged(
   event: ReactionsChanged,
   ownAccountId?: string,
 ): void {
-  changeMessage(queryClient, event.orgId, event.conversationId, event.messageId, (current) => {
+  changeMessage(queryClient, event.orgId, cacheOf(event), event.messageId, (current) => {
     if (event.versionSeq <= versionOf(current) || current.deletedAt) return undefined;
     const mine = new Set(current.reactions?.filter((reaction) => reaction.reactedByMe).map((r) => r.emoji));
     return {
@@ -516,6 +558,90 @@ export function restoreMessage(
         : undefined,
     );
   }
+}
+
+/**
+ * A root message's thread changed (a reply was posted): its summary is replaced, unless the event is not newer than
+ * the version the cache has (or the root is not loaded). The root's version moves with it.
+ */
+export function applyThreadSummaryChanged(queryClient: QueryClient, event: ThreadSummaryChanged): void {
+  changeMessage(queryClient, event.orgId, event.conversationId, event.rootMessageId, (current) =>
+    event.versionSeq > versionOf(current)
+      ? {
+          ...current,
+          versionSeq: event.versionSeq,
+          // The event does not say whether the reader follows: that stays as it was.
+          thread: {
+            ...current.thread,
+            threadId: event.threadId,
+            replyCount: event.replyCount,
+            lastReplyAt: event.lastReplyAt,
+          },
+        }
+      : undefined,
+  );
+}
+
+/** The change number the cache holds for a message (0 when it is not loaded): read before a request that may change it. */
+export function cachedVersion(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+): number {
+  const found = findMessage(queryClient, orgId, conversationId, messageId);
+  return found ? versionOf(found) : 0;
+}
+
+/**
+ * The person's own new reply (a 201) shows on its root at once: the thread appears with one reply, or an existing one
+ * counts one more and moves its latest reply time, and the person follows it (a reply follows again after an unfollow).
+ * The root's version stays, so `ThreadSummaryChanged` still applies and sets the exact values; and when that event
+ * came first (the root's version is not `versionBefore` any more) the count is left alone, so it never counts twice or
+ * goes back.
+ */
+export function noteReplyPosted(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  rootId: string,
+  threadId: string,
+  lastReplyAt: string,
+  versionBefore: number,
+): void {
+  changeMessage(queryClient, orgId, conversationId, rootId, (current) => {
+    const thread = current.thread;
+    if (!thread) {
+      return { ...current, thread: { threadId, replyCount: 1, lastReplyAt, following: true } };
+    }
+
+    const counted = versionOf(current) === versionBefore;
+    const follows = thread.following === undefined ? {} : { following: true };
+    if (!counted && thread.following !== false) return undefined;
+    return {
+      ...current,
+      thread: {
+        ...thread,
+        ...(counted ? { replyCount: thread.replyCount + 1, lastReplyAt } : {}),
+        ...follows,
+      },
+    };
+  });
+}
+
+/** The person's choice to follow a thread or not shows on its root at once (a refusal puts it back). */
+export function setThreadFollowing(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  rootId: string,
+  following: boolean,
+): void {
+  changeMessage(queryClient, orgId, conversationId, rootId, (current) =>
+    current.thread && current.thread.following !== following
+      ? { ...current, thread: { ...current.thread, following } }
+      : undefined,
+  );
 }
 
 /**

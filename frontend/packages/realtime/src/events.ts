@@ -9,6 +9,13 @@ export type LiveQuote = {
   text?: string | null | undefined;
 };
 
+/** What a reference row ("also send to channel") shows: the reply it stands for and that reply's thread. */
+export type LiveBroadcast = {
+  messageId: string;
+  threadId: string;
+  rootMessageId?: string | null | undefined;
+};
+
 export type LiveMessage = {
   id: string;
   seq: number;
@@ -20,9 +27,46 @@ export type LiveMessage = {
   createdAt: string;
   /** The quote, when the message is a reply. */
   replyTo?: LiveQuote | null | undefined;
+  /** `MessagePosted.v2` only: the number of the message's latest change (equal to `seq` for a new message). */
+  versionSeq?: number | undefined;
+  /** `MessagePosted.v2` only: `text`, or `thread_broadcast` for a reference row. */
+  kind?: string | undefined;
+  /** `MessagePosted.v2` only: set on a reference row. */
+  broadcastOf?: LiveBroadcast | null | undefined;
 };
 
 export type MessagePosted = { orgId: string; channelId: string; message: LiveMessage };
+/**
+ * To the conversation's group (docs/contracts/phase-2.md, "Live events"): the replacement of `MessagePosted`. A reply in
+ * a thread always comes as this event: `conversationId` is then the thread's parent (the group the event goes to),
+ * `threadId` the thread (its conversation id) and `seq` the reply's number in the thread. A reference row of the parent
+ * ("also send to channel") has `message.kind` `thread_broadcast` and `message.broadcastOf`, and no `threadId`.
+ */
+export type MessagePostedV2 = {
+  orgId: string;
+  conversationId: string;
+  message: LiveMessage;
+  changeSeq: number;
+  epoch: string;
+  threadId?: string | null | undefined;
+};
+
+/**
+ * To the group of the conversation a root message is in: its thread's reply count and the time of its latest reply
+ * (ISO 8601) changed. `versionSeq` is the root's new change number.
+ */
+export type ThreadSummaryChanged = {
+  orgId: string;
+  conversationId: string;
+  rootMessageId: string;
+  threadId: string;
+  replyCount: number;
+  lastReplyAt: string;
+  versionSeq: number;
+  changeSeq: number;
+  epoch: string;
+};
+
 export type ChannelCreated = { orgId: string; channel: { id: string; name: string; createdAt: string } };
 export type SessionRevoked = { reason: string };
 /** To the account's own group (docs/contracts/phase-2.md); `removed` also stops delivery of that conversation's events. */
@@ -60,6 +104,8 @@ export type MessageEdited = {
   /** ISO 8601. */
   editedAt: string;
   epoch: string;
+  /** Set when the message is a reply in a thread: `conversationId` is then the thread's parent, and the numbers the thread's. */
+  threadId?: string | null | undefined;
 };
 
 /** To the conversation's group: a message was deleted. It carries no content; clients show the tombstone. */
@@ -70,6 +116,8 @@ export type MessageDeleted = {
   versionSeq: number;
   changeSeq: number;
   epoch: string;
+  /** Set when the message is a reply in a thread: `conversationId` is then the thread's parent, and the numbers the thread's. */
+  threadId?: string | null | undefined;
 };
 
 /** One emoji's reactions on a message, as the live event carries them (`reactedByMe` is the client's own to fill). */
@@ -87,6 +135,8 @@ export type ReactionsChanged = {
   changeSeq: number;
   reactions: LiveReaction[];
   epoch: string;
+  /** Set when the message is a reply in a thread: `conversationId` is then the thread's parent, and the numbers the thread's. */
+  threadId?: string | null | undefined;
 };
 
 /** Who pinned a message and when (ISO 8601). */
@@ -104,6 +154,8 @@ export type PinChanged = {
   changeSeq: number;
   pinned: LivePin | null;
   epoch: string;
+  /** Set when the message is a reply in a thread: `conversationId` is then the thread's parent, and the numbers the thread's. */
+  threadId?: string | null | undefined;
 };
 
 /** Automatic presence (docs/contracts/phase-2.md, flow 9); never platform or device. */
@@ -164,6 +216,8 @@ export type ReadStatesReset = { orgId: string; accountId: string; epoch: string 
 
 export type RealtimeEvents = {
   MessagePosted: MessagePosted;
+  'MessagePosted.v2': MessagePostedV2;
+  ThreadSummaryChanged: ThreadSummaryChanged;
   ChannelCreated: ChannelCreated;
   SessionRevoked: SessionRevoked;
   PresenceChanged: PresenceChanged;
@@ -183,6 +237,8 @@ export type RealtimeEventName = keyof RealtimeEvents;
 
 export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'MessagePosted',
+  'MessagePosted.v2',
+  'ThreadSummaryChanged',
   'ChannelCreated',
   'SessionRevoked',
   'PresenceChanged',

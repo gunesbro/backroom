@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/shared/http';
-import type { MessagingApi } from './api';
+import type { MessagingApi, ReadState } from './api';
 import { applyPosition, listEpoch, readStateOf, scheduleListRefresh } from './read-state';
 
 /** Automatic reads wait this long after the last change of what is on screen, so a scroll makes one request. */
@@ -11,6 +11,16 @@ export const REPORT_DELAY_MS = 500;
 function windowIsActive(): boolean {
   return document.visibilityState === 'visible' && document.hasFocus();
 }
+
+/**
+ * Where the position of a conversation that is not in the list is kept (a thread: it has no row in the list and its
+ * position starts at 0, version 0, docs/contracts/phase-2.md, "Thread read state").
+ */
+export type PositionStore = {
+  get: () => Pick<ReadState, 'lastReadSeq' | 'version'>;
+  /** Takes a position the server answered (or a stale answer's state). */
+  adopt: (position: Pick<ReadState, 'lastReadSeq' | 'version'>) => void;
+};
 
 /**
  * Automatic read reporting for the open conversation (docs/contracts/phase-2.md, flow 3; owner decision 20: seen means
@@ -25,6 +35,7 @@ export function useReadReporting({
   conversationId,
   enabled,
   ownAccountId,
+  store,
 }: {
   api: MessagingApi;
   orgId: string;
@@ -32,11 +43,13 @@ export function useReadReporting({
   /** The server has read state on for this conversation and the flag is on. */
   enabled: boolean;
   ownAccountId: string | undefined;
+  /** The position is kept here instead of in the conversation list (a thread). */
+  store?: PositionStore | undefined;
 }): (seq: number) => void {
   const queryClient = useQueryClient();
-  const latest = useRef({ api, orgId, conversationId, enabled, ownAccountId });
+  const latest = useRef({ api, orgId, conversationId, enabled, ownAccountId, store });
   useEffect(() => {
-    latest.current = { api, orgId, conversationId, enabled, ownAccountId };
+    latest.current = { api, orgId, conversationId, enabled, ownAccountId, store };
   });
   // The highest message in view, the highest one reported, and whether a request is on its way.
   const shown = useRef(0);
@@ -46,10 +59,20 @@ export function useReadReporting({
   const flush = useRef<() => void>(() => undefined);
 
   const send = useCallback(async () => {
-    const { api: current, orgId: org, conversationId: conversation, enabled: on } = latest.current;
+    const {
+      api: current,
+      orgId: org,
+      conversationId: conversation,
+      enabled: on,
+      store: kept,
+    } = latest.current;
     const seq = shown.current;
     if (!on || sending.current || seq <= reported.current || !windowIsActive()) return;
-    const state = readStateOf(queryClient, org, conversation);
+    const state = kept ? kept.get() : readStateOf(queryClient, org, conversation);
+    const adopt = (position: Pick<ReadState, 'lastReadSeq' | 'version'>) => {
+      if (kept) kept.adopt(position);
+      else applyPosition(queryClient, org, conversation, position, latest.current.ownAccountId);
+    };
     const epoch = listEpoch(queryClient, org);
     if (!state || epoch === undefined) return;
     sending.current = true;
@@ -62,19 +85,13 @@ export function useReadReporting({
         lastReadSeq: seq,
         version: state.version,
       });
-      applyPosition(queryClient, org, conversation, answer, latest.current.ownAccountId);
+      adopt(answer);
     } catch (error) {
       if (error instanceof ApiError && error.code === 'messaging.read_state_stale') {
         // The answer is the current state: adopt it. What was shown has been counted as seen all the same.
         const { lastReadSeq, version } = error.extensions ?? {};
         if (typeof lastReadSeq === 'number' && typeof version === 'number') {
-          applyPosition(
-            queryClient,
-            org,
-            conversation,
-            { lastReadSeq, version },
-            latest.current.ownAccountId,
-          );
+          adopt({ lastReadSeq, version });
         } else {
           scheduleListRefresh(queryClient, org);
         }

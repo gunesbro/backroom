@@ -19,8 +19,9 @@ import { formatMessageDay, formatMessageTime, type Locale } from '@backroom/i18n
 import { Avatar, Icon, MenuButton, SoonButton, type IconName, type MenuEntry } from '@backroom/ui';
 import { config } from '@/config';
 import { useTranslate } from '@/shared/locale';
-import type { Message } from './api';
+import type { Message, ThreadSummary } from './api';
 import { messages } from './messages';
+import { formatCount } from './reply-count';
 import type { PendingMessage } from './pending-messages';
 import { isRefusedContent, refusalKey } from './send-errors';
 import { QuoteLine } from './message-quote';
@@ -49,6 +50,14 @@ export type MessageEditing = {
   takeFocus: (messageId: string) => boolean;
 };
 
+/** What the list can do with threads (Phase 2 step 12); absent: no thread action, summary or label. */
+export type MessageThreading = {
+  /** Opens a message's thread in the side panel (the first reply starts it). */
+  open: (message: Message) => void;
+  /** Opens the thread of a reply that a reference row ("also send to channel") shows; the row takes the focus back. */
+  openThread: (threadId: string, fromMessageId: string, rootMessageId?: string) => void;
+};
+
 /** What the owner of the list can ask of it. */
 export type MessageListHandle = {
   /**
@@ -60,6 +69,11 @@ export type MessageListHandle = {
   followLatest: () => void;
   /** Goes to a message as the quote's button does (loading a window around it if it is not in the rows). */
   jumpTo: (messageId: string) => void;
+  /**
+   * Puts the focus on a message's thread summary (the button under the root); the row itself when the message has none
+   * (a thread just started) or the summary is not drawn.
+   */
+  focusThread: (messageId: string) => void;
 };
 
 export type Row =
@@ -93,6 +107,7 @@ const FLASH_MS = 1600;
  */
 export function MessageList({
   channelName,
+  label,
   rows,
   hasEarlier,
   loadingEarlier,
@@ -113,6 +128,7 @@ export function MessageList({
   onReply,
   reacting,
   pinning,
+  threading,
   onViewed,
   newFromId,
   onMarkUnread,
@@ -124,6 +140,8 @@ export function MessageList({
   ref,
 }: {
   channelName: string;
+  /** The log's accessible name when it is not the channel's messages (a thread's replies). */
+  label?: string | undefined;
   rows: readonly Row[];
   hasEarlier: boolean;
   loadingEarlier: boolean;
@@ -152,6 +170,8 @@ export function MessageList({
   reacting?: MessageReacting | undefined;
   /** Pinning (Phase 2 step 10); absent without it or without the right: no pin button in the action bar. */
   pinning?: MessagePinning | undefined;
+  /** Threads (Phase 2 step 12); absent without them or where they are off: no thread button, summary or label. */
+  threading?: MessageThreading | undefined;
   /**
    * Read state (Phase 2 step 11): told the highest and the lowest `seq` among the messages that are on screen (half
    * of the row or more in view), whenever either changes; 0 and 0 when none is. Absent: nothing is observed.
@@ -440,6 +460,25 @@ export function MessageList({
       jumpTo: (messageId) => {
         jumpRef.current(messageId, true);
       },
+      focusThread: (messageId) => {
+        const summary = scrollRef.current?.querySelector<HTMLElement>(
+          `[data-thread-for="${CSS.escape(messageId)}"]`,
+        );
+        if (summary) {
+          summary.focus({ preventScroll: true });
+          return;
+        }
+        const at = rowsRef.current.findIndex((item) => item.message?.id === messageId);
+        const row = rowsRef.current[at];
+        if (!row) return;
+        const element = rowElement(row.key);
+        if (element) {
+          element.focus({ preventScroll: true });
+        } else {
+          virtualizer.scrollToIndex(at);
+          pendingFocus.current = row.key;
+        }
+      },
     }),
     [virtualizer],
   );
@@ -623,7 +662,7 @@ export function MessageList({
         className="bm-log"
         role="feed"
         // The list is virtualized and long: a separate live region announces new messages.
-        aria-label={t('messagesLabel', { name: channelName })}
+        aria-label={label ?? t('messagesLabel', { name: channelName })}
         aria-busy={loadingEarlier || loadingNewer}
         onKeyDown={onRowKeyDown}
         onFocus={onLogFocus}
@@ -698,6 +737,7 @@ export function MessageList({
                   onReply={onReply}
                   reacting={reacting}
                   pinning={pinning}
+                  threading={threading}
                   onMarkUnread={onMarkUnread}
                   seenText={
                     seenLine !== undefined && row.message?.id === seenLine.messageId
@@ -815,6 +855,7 @@ function MessageActions({
   onReply,
   onReact,
   onPin,
+  onThread,
   onMarkUnread,
 }: {
   message: Message | undefined;
@@ -825,6 +866,8 @@ function MessageActions({
   onReact: ((emoji: string) => void) | undefined;
   /** Pins this message, or takes its pin away (`pinned`: it is pinned now): the pin button is drawn. */
   onPin: { pinned: boolean; toggle: () => void } | undefined;
+  /** Opens this message's thread, or starts one (`exists`: it has one): the thread button works. */
+  onThread: { exists: boolean; open: () => void } | undefined;
   /** Marks the conversation unread from this message on: the menu's first item. */
   onMarkUnread: (() => void) | undefined;
 }) {
@@ -897,6 +940,16 @@ function MessageActions({
               placement="auto"
               entries={entries}
             />
+          ) : action.key === 'startThread' && onThread ? (
+            <button
+              key={action.key}
+              type="button"
+              aria-label={t(onThread.exists ? 'openThread' : 'startThread')}
+              title={t(onThread.exists ? 'openThread' : 'startThread')}
+              onClick={onThread.open}
+            >
+              <Icon name={action.icon} size={16} />
+            </button>
           ) : action.key === 'reply' && onReply ? (
             <button
               key={action.key}
@@ -944,6 +997,72 @@ function MessageActions({
   );
 }
 
+/** The line under a root: how many replies its thread has and when the latest came; it opens the thread. */
+function ThreadSummaryButton({
+  message,
+  thread,
+  threading,
+  locale,
+}: {
+  message: Message;
+  thread: ThreadSummary;
+  threading: MessageThreading;
+  locale: Locale;
+}) {
+  const t = useTranslate(messages);
+  const count =
+    thread.replyCount === 1
+      ? t('replyCountOne')
+      : t('replyCount', { count: formatCount(thread.replyCount, locale) });
+  return (
+    <button
+      type="button"
+      className="bm-thread-link"
+      data-thread-for={message.id}
+      onClick={() => {
+        threading.open(message);
+      }}
+    >
+      <b>{count}</b>
+      {thread.lastReplyAt && (
+        <span className="ph-muted">
+          {' '}
+          ·{' '}
+          {t('threadLastReply', {
+            time: formatMessageTime(new Date(thread.lastReplyAt), locale, new Date()),
+          })}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** The small label of a reference row ("also send to channel"): the reply is in a thread, which the label opens. */
+function ThreadLabel({
+  messageId,
+  threadId,
+  rootMessageId,
+  threading,
+}: {
+  messageId: string;
+  threadId: string;
+  rootMessageId: string | undefined;
+  threading: MessageThreading;
+}) {
+  const t = useTranslate(messages);
+  return (
+    <button
+      type="button"
+      className="bm-thread-label"
+      onClick={() => {
+        threading.openThread(threadId, messageId, rootMessageId);
+      }}
+    >
+      <Icon name="thread" size={12} /> {t('threadBroadcast')}
+    </button>
+  );
+}
+
 const MessageRow = memo(function MessageRow({
   row,
   tabStop,
@@ -961,6 +1080,7 @@ const MessageRow = memo(function MessageRow({
   onReply,
   reacting,
   pinning,
+  threading,
   onMarkUnread,
   seenText,
   onJump,
@@ -987,6 +1107,7 @@ const MessageRow = memo(function MessageRow({
   onReply: ((message: Message) => void) | undefined;
   reacting: MessageReacting | undefined;
   pinning: MessagePinning | undefined;
+  threading: MessageThreading | undefined;
   onMarkUnread: ((message: Message) => void) | undefined;
   /** Who has seen this message (the person's own newest one), when it is known. */
   seenText: string | undefined;
@@ -1030,6 +1151,10 @@ const MessageRow = memo(function MessageRow({
   // Confirmed, not deleted and carrying `pinned` (the server has pins on), for a person who may pin.
   const pinTarget =
     pinning && message && !deleted && !row.overlay && message.pinned !== undefined ? message : undefined;
+  // Confirmed, not deleted and a plain message (`kind` is sent only with threads on): it can have a thread. A reference
+  // row stands for a reply that is in a thread already.
+  const threadTarget =
+    threading && message && !deleted && !row.overlay && message.kind === 'text' ? message : undefined;
   // Own, confirmed and not deleted: the only messages that can be edited or deleted here.
   const manageable =
     editing !== undefined &&
@@ -1092,6 +1217,15 @@ const MessageRow = memo(function MessageRow({
         <p className="bm-tombstone" id={headId}>
           {t('messageDeleted')}
         </p>
+        {/* Deleting a root keeps its thread: it stays openable. */}
+        {message.thread && threading && (
+          <ThreadSummaryButton
+            message={message}
+            thread={message.thread}
+            threading={threading}
+            locale={locale}
+          />
+        )}
       </div>
     );
   }
@@ -1182,6 +1316,16 @@ const MessageRow = memo(function MessageRow({
                 }
               : undefined
           }
+          onThread={
+            threadTarget && threading
+              ? {
+                  exists: threadTarget.thread != null,
+                  open: () => {
+                    threading.open(threadTarget);
+                  },
+                }
+              : undefined
+          }
           onReply={
             replyTarget && onReply
               ? () => {
@@ -1200,6 +1344,14 @@ const MessageRow = memo(function MessageRow({
       )}
       <Avatar name={name} toneKey={authorId} shape="square" size="lg" />
       <div className="bm-message__body">
+        {message?.kind === 'thread_broadcast' && message.broadcastOf && threading && (
+          <ThreadLabel
+            messageId={message.id}
+            threadId={message.broadcastOf.threadId}
+            rootMessageId={message.broadcastOf.rootMessageId ?? undefined}
+            threading={threading}
+          />
+        )}
         {quote && (
           <QuoteLine
             quote={quote}
@@ -1238,21 +1390,31 @@ const MessageRow = memo(function MessageRow({
           <p className={pending?.status === 'sending' ? 'bm-text bm-text--sending' : 'bm-text'}>{text}</p>
         )}
         {message && !pending && <ReactionChips message={message} nameOf={nameOf} reacting={reacting} />}
+        {message?.thread && threading && !pending && (
+          <ThreadSummaryButton
+            message={message}
+            thread={message.thread}
+            threading={threading}
+            locale={locale}
+          />
+        )}
         {seenText && <p className="bm-seen">{seenText}</p>}
         {pending?.status === 'sending' && <p className="bm-message__state ph-muted">{t('sending')}</p>}
         {pending?.status === 'failed' && (
           <p className="bm-message__state bm-message__error">
             {isRefusedContent(pending.code)
               ? t(refusalKey(pending.code ?? '', pending.reason))
-              : pending.code === 'messaging.conversation_not_found'
-                ? t('channelGone')
-                : pending.code === 'messaging.not_a_member'
-                  ? t('notAMember')
-                  : pending.code === 'messaging.conversation_archived'
-                    ? t('sendArchived')
-                    : pending.code === 'messaging.rate_limited'
-                      ? t('rateLimited')
-                      : t('sendFailed')}{' '}
+              : pending.code === 'messaging.thread_invalid'
+                ? t('threadInvalid')
+                : pending.code === 'messaging.conversation_not_found'
+                  ? t('channelGone')
+                  : pending.code === 'messaging.not_a_member'
+                    ? t('notAMember')
+                    : pending.code === 'messaging.conversation_archived'
+                      ? t('sendArchived')
+                      : pending.code === 'messaging.rate_limited'
+                        ? t('rateLimited')
+                        : t('sendFailed')}{' '}
             {pending.code === 'messaging.not_a_member' && (
               <button
                 type="button"

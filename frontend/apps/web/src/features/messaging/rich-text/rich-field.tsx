@@ -190,9 +190,12 @@ export function RichField({
   initialBlocks,
   onCancel,
   onArrowUpWhenEmpty,
+  toolbar = true,
   ref,
 }: {
   label: string;
+  /** The formatting toolbar is drawn; the keyboard shortcuts work either way. */
+  toolbar?: boolean;
   placeholder: string;
   describedBy: string;
   invalid: boolean;
@@ -523,61 +526,69 @@ export function RichField({
 
   return (
     <>
-      <Toolbar label={t('formatting')} className="bm-format">
-        <span className="bm-format__group">
-          {button(
-            'bold',
-            t('bold'),
-            letter('bold', 'B'),
-            active.bold,
-            () => {
-              format('bold');
-            },
-            'Ctrl+B',
-          )}
-          {button(
-            'italic',
-            t('italic'),
-            letter('italic', 'I'),
-            active.italic,
-            () => {
-              format('italic');
-            },
-            'Ctrl+I',
-          )}
-          {button(
-            'strikethrough',
-            t('strikethrough'),
-            letter('strikethrough', 'S'),
-            active.strikethrough,
-            () => {
-              format('strikethrough');
-            },
-          )}
-        </span>
-        <span className="bm-format__group">
-          <span className="bm-format__sep" aria-hidden="true" />
-          {button('link', t('link'), icon('link'), active.link, openLink, 'Ctrl+K')}
-          {button('bulletedList', t('bulletedList'), icon('bulletList'), active.block === 'bullet', () => {
-            block('bullet');
-          })}
-          {button('numberedList', t('numberedList'), icon('numberedList'), active.block === 'number', () => {
-            block('number');
-          })}
-          {button('quote', t('quote'), icon('quote'), active.block === 'quote', () => {
-            block('quote');
-          })}
-        </span>
-        <span className="bm-format__group">
-          <span className="bm-format__sep" aria-hidden="true" />
-          {button('code', t('code'), icon('code'), active.code, () => {
-            format('code');
-          })}
-          {button('codeBlock', t('codeBlock'), icon('codeBlock'), active.block === 'code', () => {
-            block('code');
-          })}
-        </span>
-      </Toolbar>
+      {toolbar && (
+        <Toolbar label={t('formatting')} className="bm-format">
+          <span className="bm-format__group">
+            {button(
+              'bold',
+              t('bold'),
+              letter('bold', 'B'),
+              active.bold,
+              () => {
+                format('bold');
+              },
+              'Ctrl+B',
+            )}
+            {button(
+              'italic',
+              t('italic'),
+              letter('italic', 'I'),
+              active.italic,
+              () => {
+                format('italic');
+              },
+              'Ctrl+I',
+            )}
+            {button(
+              'strikethrough',
+              t('strikethrough'),
+              letter('strikethrough', 'S'),
+              active.strikethrough,
+              () => {
+                format('strikethrough');
+              },
+            )}
+          </span>
+          <span className="bm-format__group">
+            <span className="bm-format__sep" aria-hidden="true" />
+            {button('link', t('link'), icon('link'), active.link, openLink, 'Ctrl+K')}
+            {button('bulletedList', t('bulletedList'), icon('bulletList'), active.block === 'bullet', () => {
+              block('bullet');
+            })}
+            {button(
+              'numberedList',
+              t('numberedList'),
+              icon('numberedList'),
+              active.block === 'number',
+              () => {
+                block('number');
+              },
+            )}
+            {button('quote', t('quote'), icon('quote'), active.block === 'quote', () => {
+              block('quote');
+            })}
+          </span>
+          <span className="bm-format__group">
+            <span className="bm-format__sep" aria-hidden="true" />
+            {button('code', t('code'), icon('code'), active.code, () => {
+              format('code');
+            })}
+            {button('codeBlock', t('codeBlock'), icon('codeBlock'), active.block === 'code', () => {
+              block('code');
+            })}
+          </span>
+        </Toolbar>
+      )}
       {linkOpen && (
         <div className="bm-link-field" role="group" aria-label={t('link')}>
           <input

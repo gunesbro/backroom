@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/shared/http';
-import { applyLiveMessage } from './live-cache';
+import { applyLiveMessage, cachedVersion, catchUpChannel, noteReplyPosted } from './live-cache';
 import { advanceOwnPosition } from './read-state';
 import { messagesKey } from './queries';
 import type { Message, MessageQuote, MessagingApi } from './api';
@@ -27,6 +27,11 @@ export type PendingMessage = {
   reason?: string | undefined;
   /** The server's message, once confirmed. */
   message?: Message | undefined;
+  /**
+   * Set on a reply in a thread (it is kept under the root's id, not a conversation's): where to send it. The first
+   * reply of a root has no thread yet; the server's answer names it.
+   */
+  thread?: { conversationId: string; rootId: string; alsoSendToChannel: boolean } | undefined;
 };
 
 type ByChannel = Readonly<Record<string, readonly PendingMessage[]>>;
@@ -90,6 +95,39 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
       };
       patch({ status: 'sending', code: undefined, reason: undefined });
       try {
+        if (pending.thread) {
+          const { conversationId, rootId, alsoSendToChannel } = pending.thread;
+          const versionBefore = cachedVersion(queryClient, orgId, conversationId, rootId);
+          const sent = await api.reply(orgId, conversationId, rootId, {
+            clientMessageId: pending.clientMessageId,
+            text: pending.text,
+            ...(pending.blocks ? { blocks: pending.blocks } : {}),
+            ...(alsoSendToChannel ? { alsoSendToChannel: true } : {}),
+          });
+          const threadKey = messagesKey(orgId, sent.threadId);
+          await queryClient.cancelQueries({ queryKey: threadKey });
+          applyLiveMessage(queryClient, orgId, sent.threadId, sent.message);
+          // A repeat (200) of a reply already counted changes nothing on the root.
+          if (sent.created) {
+            noteReplyPosted(
+              queryClient,
+              orgId,
+              conversationId,
+              rootId,
+              sent.threadId,
+              sent.message.createdAt,
+              versionBefore,
+            );
+          }
+          // Sent before the thread's first page arrived (or before it was known): it is read when the panel needs it.
+          if (!queryClient.getQueryData(threadKey))
+            void queryClient.invalidateQueries({ queryKey: threadKey });
+          // The reference row of "also send to channel" comes with the live event; reading what is new covers a
+          // connection that is down (one read after the newest message the channel's view has seen).
+          if (alsoSendToChannel) void catchUpChannel(api, queryClient, orgId, conversationId);
+          patch({ status: 'confirmed', message: sent.message });
+          return;
+        }
         const message = await api.sendMessage(orgId, channelId, {
           clientMessageId: pending.clientMessageId,
           text: pending.text,
@@ -142,6 +180,32 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
       };
       update(channelId, (list) => [...list, pending]);
       void deliver(channelId, pending);
+    },
+    [deliver, update],
+  );
+
+  /**
+   * Sends a reply in the thread of a root message. Its unsent and just-sent replies are kept under the root's id (the
+   * list key), whether or not the thread exists yet. `text` is already normalized, as for `send`.
+   */
+  const sendReply = useCallback(
+    (
+      conversationId: string,
+      rootId: string,
+      text: string,
+      blocks: Block[] | undefined,
+      alsoSendToChannel: boolean,
+    ) => {
+      const pending: PendingMessage = {
+        clientMessageId: crypto.randomUUID(),
+        text,
+        blocks,
+        createdAt: new Date().toISOString(),
+        status: 'sending',
+        thread: { conversationId, rootId, alsoSendToChannel },
+      };
+      update(rootId, (list) => [...list, pending]);
+      void deliver(rootId, pending);
     },
     [deliver, update],
   );
@@ -199,5 +263,5 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
 
   const forChannel = useCallback((channelId: string) => byChannel[channelId] ?? NONE, [byChannel]);
 
-  return { forChannel, send, retry, discard, prune, markOriginalDeleted };
+  return { forChannel, send, sendReply, retry, discard, prune, markOriginalDeleted };
 }

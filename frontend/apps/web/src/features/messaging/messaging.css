@@ -1514,3 +1514,174 @@ ol.bm-rt-list {
   font-size: 12px;
   color: var(--ph-muted);
 }
+
+/* Threads (docs/design: Thread): the summary under a root, the label of a reference row and the side panel, which opens
+   over the channel's right edge like the Pinned panel. */
+.bm-thread-link,
+.bm-thread-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  margin: var(--ph-space-4) 0 0;
+  padding: var(--ph-space-2) var(--ph-space-6);
+  border: 0;
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bm-thread-label {
+  margin: 0 0 var(--ph-space-2);
+  padding-inline-start: 0;
+  font-size: 12px;
+  color: var(--ph-muted);
+}
+
+.bm-thread-link:hover,
+.bm-thread-label:hover {
+  background: var(--ph-hover);
+}
+
+.bm-thread-link:focus-visible,
+.bm-thread-label:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}
+
+.bm-thread {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  width: min(380px, 100%);
+  border-inline-start: 1px solid var(--ph-line);
+  background: var(--ph-panel);
+  box-shadow: var(--ph-shadow-bar);
+}
+
+.bm-thread__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-8);
+  padding: var(--ph-space-12) var(--ph-space-16);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-thread__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.bm-thread__channel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-thread__follow,
+.bm-thread__close {
+  flex: none;
+  padding: var(--ph-space-2) var(--ph-space-8);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.bm-thread__follow:hover,
+.bm-thread__close:hover {
+  background: var(--ph-hover);
+}
+
+.bm-thread__follow:focus-visible,
+.bm-thread__close:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}
+
+.bm-thread__root {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  padding: var(--ph-space-12) var(--ph-space-16) var(--ph-space-4);
+}
+
+.bm-thread__note {
+  margin: 0;
+  padding: var(--ph-space-12) var(--ph-space-16);
+  font-size: 12px;
+}
+
+.bm-thread__count {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-8);
+  margin: 0;
+  padding: var(--ph-space-4) var(--ph-space-16);
+  font-size: 12px;
+  color: var(--ph-muted);
+}
+
+.bm-thread__count::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--ph-line);
+}
+
+.bm-thread__spacer {
+  flex: 1;
+}
+
+.bm-thread .bm-log {
+  padding-inline: var(--ph-space-16);
+}
+
+.bm-thread .bm-composer {
+  margin: 0 var(--ph-space-16) var(--ph-space-16);
+}
+
+.bm-thread__also {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-6);
+  padding: 0 var(--ph-space-12) var(--ph-space-4);
+  font-size: 12px;
+  color: var(--ph-muted);
+}
+
+.bm-composer__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-muted);
+  font: inherit;
+}
+
+.bm-composer__toggle[aria-pressed='true'] {
+  background: var(--ph-subtle);
+  color: var(--ph-ink);
+}
+
+.bm-composer--compact .bm-composer__input {
+  min-height: 36px;
+}

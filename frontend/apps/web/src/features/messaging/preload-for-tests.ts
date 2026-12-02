@@ -10,5 +10,6 @@ export async function preloadWorkspaceModules(): Promise<void> {
     import('./message-editor'),
     import('./channel-info-dialog'),
     import('./pins-panel'),
+    import('./thread-panel'),
   ]);
 }

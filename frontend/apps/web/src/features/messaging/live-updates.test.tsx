@@ -41,6 +41,8 @@ const message = (seq: number, extra: Partial<Message> = {}): Message => ({
 function fakeRealtime() {
   const listeners: { [K in RealtimeEventName]: ((payload: RealtimeEvents[K]) => void)[] } = {
     MessagePosted: [],
+    'MessagePosted.v2': [],
+    ThreadSummaryChanged: [],
     ChannelCreated: [],
     SessionRevoked: [],
     PresenceChanged: [],
@@ -144,6 +146,9 @@ function fakeApi(count = 3, extra: Partial<MessagingApi> = {}) {
       return Promise.resolve({ messages: seqs.map((seq) => message(seq)), next: null });
     }),
     sendMessage: vi.fn(),
+    reply: vi.fn(),
+    followThread: vi.fn(),
+    unfollowThread: vi.fn(),
     editMessage: vi.fn(),
     deleteMessage: vi.fn(),
     addReaction: vi.fn(),
