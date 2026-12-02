@@ -1685,3 +1685,131 @@ ol.bm-rt-list {
 .bm-composer--compact .bm-composer__input {
   min-height: 36px;
 }
+
+/* The followed threads view (docs/design: Main, the sidebar's "Thread'ler"). */
+.bm-threads {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bm-threads__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-12);
+  padding: var(--ph-space-12) var(--ph-space-20);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-threads__title {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.bm-threads__filter {
+  display: flex;
+  gap: var(--ph-space-2);
+}
+
+.bm-threads__filter button {
+  padding: var(--ph-space-2) var(--ph-space-10);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.bm-threads__filter button[aria-pressed='true'] {
+  background: var(--ph-accent-fill);
+  border-color: var(--ph-accent-fill);
+  color: var(--ph-on-accent);
+}
+
+.bm-threads__filter button:focus-visible,
+.bm-threads__open:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}
+
+.bm-threads__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bm-threads__list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-threads__item {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  padding: var(--ph-space-4) var(--ph-space-12);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-threads__open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-2);
+  width: 100%;
+  padding: var(--ph-space-8);
+  border: 0;
+  border-radius: var(--ph-radius-md);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bm-threads__open:hover {
+  background: var(--ph-hover);
+}
+
+.bm-threads__open--unread .bm-threads__author {
+  font-weight: 700;
+}
+
+.bm-threads__where {
+  font-size: 12px;
+}
+
+.bm-threads__author {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.bm-threads__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bm-threads__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  font-size: 13px;
+}
+
+.bm-threads__meta .bm-badge {
+  margin-inline-start: auto;
+}

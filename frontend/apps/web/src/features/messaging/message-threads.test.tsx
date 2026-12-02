@@ -7,7 +7,16 @@ import type { ConnectionStatus, RealtimeClient, RealtimeEventName, RealtimeEvent
 import { AuthProvider } from '@/features/auth';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient } from '@/testing/fakes';
-import { MessagingApiContext, type Message, type MessagingApi, type SentReply } from './api';
+import { ApiError } from '@/shared/http';
+import {
+  MessagingApiContext,
+  type FollowedThread,
+  type FollowedThreadPage,
+  type Message,
+  type MessagingApi,
+  type SentReply,
+} from './api';
+import { THREADS_REFRESH_DELAY_MS } from './threads-list';
 import { preloadWorkspaceModules } from './preload-for-tests';
 import { RealtimeContext } from './realtime-context';
 import type { Block } from './rich-text/blocks';
@@ -161,6 +170,7 @@ function fakeApi(
     reply: vi.fn(),
     followThread: vi.fn(() => Promise.resolve()),
     unfollowThread: vi.fn(() => Promise.resolve()),
+    listFollowedThreads: vi.fn(() => Promise.resolve({ threads: [], next: null })),
     editMessage: vi.fn(),
     deleteMessage: vi.fn(() => Promise.resolve()),
     addReaction: vi.fn(() => Promise.resolve()),
@@ -260,7 +270,8 @@ beforeAll(async () => {
   vi.spyOn(document, 'hasFocus').mockImplementation(() => true);
   // jsdom has no layout: the log is 400 px tall, a row 40 px, and scrollTop can be set.
   const tops = new WeakMap<Element, number>();
-  const isLog = (element: Element) => element.getAttribute('role') === 'feed';
+  const isLog = (element: Element) =>
+    element.getAttribute('role') === 'feed' || element.classList.contains('bm-threads__scroll');
   Object.defineProperties(HTMLElement.prototype, {
     offsetHeight: {
       configurable: true,
@@ -278,7 +289,9 @@ beforeAll(async () => {
     scrollHeight: {
       configurable: true,
       get: function (this: HTMLElement) {
-        return isLog(this) ? Number.parseInt(this.querySelector('ol')?.style.height ?? '0', 10) : 0;
+        return isLog(this)
+          ? Number.parseInt(this.querySelector<HTMLElement>('ol, ul')?.style.height ?? '0', 10)
+          : 0;
       },
     },
     scrollTop: {
@@ -1393,5 +1406,272 @@ describe('Escape inside the panel', () => {
       expect(screen.queryByRole('dialog', { name: 'Add reaction' })).toBeNull();
     });
     expect(screen.getByRole('complementary', { name: 'Thread' })).toBeInTheDocument();
+  });
+});
+
+describe('Followed threads', () => {
+  const followed = (id: string, extra: Partial<FollowedThread> = {}, unreadCount = 2): FollowedThread => ({
+    threadId: id,
+    conversationId: GENERAL.id,
+    rootMessageId: 'm-3',
+    replyCount: 2,
+    lastReplyAt: LAST_REPLY_AT,
+    readState: { lastReadSeq: 0, version: 0, unreadCount },
+    ...extra,
+  });
+  const answers =
+    (all: FollowedThread[], onlyUnread = (item: FollowedThread) => item.readState.unreadCount > 0) =>
+    (_org: string, options: { after?: string | undefined; unread?: boolean; limit?: number }) =>
+      Promise.resolve<FollowedThreadPage>({
+        threads: options.unread ? all.filter(onlyUnread) : all,
+        next: null,
+      });
+  const entry = () => screen.findByRole('button', { name: /^Threads/ });
+  const openView = async () => {
+    fireEvent.click(await entry());
+    return screen.findByRole('region', { name: /Threads/ });
+  };
+  const waitList = () =>
+    waitFor(() => {
+      expect(screen.queryByText('Loading…')).toBeNull();
+    });
+
+  it('Entry_WhenTheServerHasThreads_IsAButtonAndNotMarkedWithoutUnread', async () => {
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD, {}, 0)])) }));
+    await openLog();
+
+    const button = await entry();
+    expect(button).not.toHaveAttribute('aria-disabled');
+    expect(within(button).queryByText('Unread threads')).toBeNull();
+  });
+
+  it('Entry_WhenTheServerHasThreadsOff_StaysAPlaceholder', async () => {
+    renderWorkspace(
+      fakeApi({
+        listFollowedThreads: vi.fn(() => Promise.reject(new ApiError(404, 'messaging.threads_unavailable'))),
+      }),
+    );
+    await openLog();
+    await settle();
+
+    expect(screen.getByRole('button', { name: 'Threads' })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('Entry_WithAnUnreadThread_ShowsTheMarkerFromOneSmallRead', async () => {
+    const list = vi.fn(answers([followed(THREAD)]));
+    renderWorkspace(fakeApi({ listFollowedThreads: list }));
+    await openLog();
+
+    expect(await within(await entry()).findByText('Unread threads')).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith(ORG, { unread: true, limit: 1 }, expect.anything());
+  });
+
+  it('Marker_WhenALiveEventBringsAnUnreadReply_AppearsAfterTheDebounce', async () => {
+    const realtime = fakeRealtime();
+    let items: FollowedThread[] = [];
+    const list = vi.fn(
+      (org: string, options: { after?: string | undefined; unread?: boolean; limit?: number }) =>
+        answers(items)(org, options),
+    );
+    renderWorkspace(fakeApi({ listFollowedThreads: list }), realtime.client);
+    await openLog();
+    const button = await entry();
+    expect(within(button).queryByText('Unread threads')).toBeNull();
+
+    items = [followed(THREAD)];
+    realtime.emit('ThreadSummaryChanged', live.summary(3, 30));
+    realtime.emit('MessagePosted.v2', live.postedReply('r-3', 3, 'one more'));
+
+    expect(
+      await within(button).findByText('Unread threads', undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    // The two events made one read of the marker (plus the first one).
+    expect(list.mock.calls.filter(([, options]) => options.limit === 1)).toHaveLength(2);
+    expect(THREADS_REFRESH_DELAY_MS).toBeLessThan(4000);
+  });
+
+  it('View_ListsTheThreadsWithTheirRootCountsAndUnread', async () => {
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD)])) }));
+    await openLog();
+
+    const view = await openView();
+
+    const item = await within(view).findByRole('button', { name: /message 3/ });
+    expect(item).toHaveTextContent('# general');
+    expect(item).toHaveTextContent('Veli Yilmaz');
+    expect(item).toHaveTextContent('2 replies');
+    expect(item).toHaveTextContent('Last reply');
+    expect(item).toHaveTextContent('2 unread messages');
+    expect(within(await entry()).getByText('Unread threads')).toBeInTheDocument();
+  });
+
+  it('View_CapsTheUnreadBadgeAt99Plus', async () => {
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD, {}, 100)])) }));
+    await openLog();
+
+    const view = await openView();
+
+    expect(await within(view).findByText('99+')).toBeInTheDocument();
+  });
+
+  it('View_WhenTheRootIsNotLoaded_ReadsJustThatMessage', async () => {
+    const api = fakeApi({
+      listFollowedThreads: vi.fn(answers([followed(THREAD, { conversationId: 'c-other' })])),
+    });
+    renderWorkspace(api);
+    await openLog();
+
+    const view = await openView();
+
+    expect(await within(view).findByText('message 3')).toBeInTheDocument();
+    expect(api.listMessages).toHaveBeenCalledWith(
+      ORG,
+      'c-other',
+      { around: 'm-3', limit: 1 },
+      expect.anything(),
+    );
+  });
+
+  it('View_UnreadFilter_AsksTheServerForUnreadOnly', async () => {
+    const list = vi.fn(
+      answers([followed('t-a', { rootMessageId: 'm-3' }, 0), followed(THREAD, { rootMessageId: 'm-1' }, 3)]),
+    );
+    renderWorkspace(fakeApi({ listFollowedThreads: list }));
+    await openLog();
+    const view = await openView();
+    await within(view).findByText('message 1');
+    expect(within(view).getByText('message 3')).toBeInTheDocument();
+
+    fireEvent.click(within(view).getByRole('button', { name: 'Unread' }));
+
+    expect(await within(view).findByText('message 1')).toBeInTheDocument();
+    expect(within(view).queryByText('message 3')).toBeNull();
+    expect(list).toHaveBeenCalledWith(ORG, { after: undefined, unread: true }, expect.anything());
+    expect(within(view).getByRole('button', { name: 'Unread' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('View_Scrolled_ReadsTheNextPageWithTheCursor', async () => {
+    const list = vi.fn((_org: string, options: { after?: string | undefined; limit?: number }) => {
+      if (options.limit === 1) return Promise.resolve({ threads: [], next: null });
+      return Promise.resolve<FollowedThreadPage>(
+        options.after === 'cursor-1'
+          ? { threads: [followed('t-b', { rootMessageId: 'm-1' })], next: null }
+          : { threads: [followed('t-a', { rootMessageId: 'm-3' })], next: 'cursor-1' },
+      );
+    });
+    renderWorkspace(fakeApi({ listFollowedThreads: list }));
+    await openLog();
+    const view = await openView();
+
+    expect(await within(view).findByText('message 1')).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith(ORG, { after: 'cursor-1', unread: false }, expect.anything());
+    expect(within(view).getByText('message 3')).toBeInTheDocument();
+  });
+
+  it('View_WithoutThreads_SaysSoForBothFilters', async () => {
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([])) }));
+    await openLog();
+    const view = await openView();
+
+    expect(await within(view).findByText("You aren't following any threads yet.")).toBeInTheDocument();
+    fireEvent.click(within(view).getByRole('button', { name: 'Unread' }));
+
+    expect(await within(view).findByText('No threads with unread replies.')).toBeInTheDocument();
+  });
+
+  it('View_WhenTheReadFails_ShowsAnErrorAndCanTryAgain', async () => {
+    const list = vi
+      .fn<MessagingApi['listFollowedThreads']>()
+      .mockResolvedValueOnce({ threads: [], next: null })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ threads: [followed(THREAD)], next: null });
+    renderWorkspace(fakeApi({ listFollowedThreads: list }));
+    await openLog();
+    const view = await openView();
+
+    expect(await within(view).findByText("Couldn't load your threads.")).toBeInTheDocument();
+    fireEvent.click(within(view).getByRole('button', { name: 'Try again' }));
+
+    expect(await within(view).findByText('message 3')).toBeInTheDocument();
+  });
+
+  it('View_HasNoAccessibilityViolations', async () => {
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD)])) }));
+    await openLog();
+    const view = await openView();
+    await within(view).findByText('message 3');
+    await waitList();
+
+    const results = await axe.run(view, {
+      rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
+    });
+
+    expect(results.violations).toEqual([]);
+  });
+
+  it('Item_WhenPressed_OpensItsConversationWithTheThreadPanel', async () => {
+    renderWorkspace(fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD)])) }));
+    await openLog();
+    const view = await openView();
+
+    fireEvent.click(await within(view).findByRole('button', { name: /message 3/ }));
+
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+    expect(await within(panel).findByText('reply 2')).toBeInTheDocument();
+    expect(within(panel).getByText('message 3')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /Threads/ })).toBeNull();
+  });
+
+  it('Item_WhenPressed_StartsThePanelsReadingFromThePositionTheListKnows', async () => {
+    flags.readState = true;
+    const api = fakeApi(
+      {
+        listFollowedThreads: vi.fn(
+          answers([followed(THREAD, { readState: { lastReadSeq: 1, version: 3, unreadCount: 1 } })]),
+        ),
+      },
+      channelMessages(),
+      threadReplies(),
+      true,
+    );
+    renderWorkspace(api);
+    await openLog();
+    const view = await openView();
+
+    fireEvent.click(await within(view).findByRole('button', { name: /message 3/ }));
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+    await within(panel).findByText('reply 2');
+    const observer = FakeIntersectionObserver.instances.find(
+      (instance) => instance.options.root === threadLog(panel),
+    );
+    observer?.show(1, 2);
+
+    await waitFor(
+      () => {
+        expect(api.putReadState).toHaveBeenCalledWith(ORG, THREAD, {
+          mode: 'auto',
+          epoch: 'e1',
+          lastReadSeq: 2,
+          version: 3,
+        });
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it('Entry_InTurkish_UsesTheDesignTexts', async () => {
+    renderWorkspace(
+      fakeApi({ listFollowedThreads: vi.fn(answers([followed(THREAD)])) }),
+      fakeRealtime().client,
+      'tr',
+    );
+    await openLog('#general kanalındaki mesajlar', '#general kanalına mesaj yaz');
+
+    fireEvent.click(await screen.findByRole('button', { name: /^Thread'ler/ }));
+    const view = await screen.findByRole('region', { name: /Thread'ler/ });
+
+    expect(within(view).getByRole('button', { name: 'Tümü' })).toBeInTheDocument();
+    expect(within(view).getByRole('button', { name: 'Okunmamış' })).toBeInTheDocument();
+    expect(await within(view).findByText('2 yanıt')).toBeInTheDocument();
   });
 });

@@ -21,6 +21,7 @@ import {
   useMessagingApiFactory,
   type Cell,
   type Channel,
+  type FollowedThread,
   type Message,
   type MessagingApi,
   type ReadState,
@@ -78,6 +79,7 @@ import {
   useSeen,
 } from './queries';
 import { cancelListRefresh } from './read-state';
+import { cancelThreadsRefresh, knownThreadPosition, useThreadsMarker } from './threads-list';
 import { turkishSince } from './text';
 import { UnreadBanner } from './unread-banner';
 import { useFirstUnread } from './use-first-unread';
@@ -108,6 +110,12 @@ function stableRow(message: Message, key: string): Row {
 
 /** Follow choices remembered at once, for threads whose root does not say whether the person follows. */
 const MAX_FOLLOW_CHOICES = 20;
+
+/** The followed threads view: loaded when it is first opened. */
+const ThreadsView = lazy(() => import('./threads-view').then(({ ThreadsView: view }) => ({ default: view })));
+
+/** A thread to open in its conversation's view (from the followed threads): handled once by the channel view. */
+type ThreadRequest = { conversationId: string; threadId: string; rootMessageId: string };
 
 /** The thread side panel: loaded when a thread is first opened. */
 const ThreadPanel = lazy(() =>
@@ -151,6 +159,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     [factory, organization.cell.id, organization.cell.url],
   );
   const queryClient = useQueryClient();
+  const locale = useLocale();
   const orgId = organization.id;
   const channels = useChannels(api, orgId);
   const [chosen, setChosen] = useState<Channel | undefined>();
@@ -179,6 +188,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   useEffect(
     () => () => {
       cancelListRefresh(organization.id);
+      cancelThreadsRefresh(organization.id);
     },
     [organization.id],
   );
@@ -266,13 +276,72 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     onMessageDeleted: originalDeleted,
   });
   const { clearActivity } = live;
+  // The "Thread'ler" view takes the main area in place of the open channel (the entry is offered when the server has threads on).
+  const [view, setView] = useState<'channel' | 'threads'>('channel');
+  const [threadRequest, setThreadRequest] = useState<ThreadRequest | undefined>();
+  const threadsMarker = useThreadsMarker(api, orgId, config.threadsEnabled);
   const select = useCallback(
     (channel: Channel) => {
       clearActivity(channel.id);
       setChosen(channel);
+      setView('channel');
       setNotice('');
     },
     [clearActivity],
+  );
+  const conversationNames = useMemo(
+    () => new Map(channels.channels.map((channel) => [channel.id, channel.name])),
+    [channels.channels],
+  );
+  const conversationName = useCallback((id: string) => conversationNames.get(id), [conversationNames]);
+  const memberNames = useMemo(
+    () =>
+      new Map(
+        organizationMembers.data?.pages.flatMap((page) =>
+          page.members.map((member) => [member.accountId, member.displayName]),
+        ),
+      ),
+    [organizationMembers.data],
+  );
+  const threadAuthorName = useCallback(
+    (accountId: string) =>
+      accountId === liveOwnAccountId ? user.name : (memberNames.get(accountId) ?? t('member')),
+    [liveOwnAccountId, user.name, memberNames, t],
+  );
+  /** Opens the thread's conversation with its panel. */
+  const openFollowedThread = useCallback(
+    (thread: FollowedThread) => {
+      const known = channels.channels.find((channel) => channel.id === thread.conversationId);
+      // A conversation the sidebar does not list (a public channel not joined): the view reads its name itself.
+      const channel = known ?? { id: thread.conversationId, name: '', createdAt: thread.lastReplyAt };
+      clearActivity(channel.id);
+      setChosen(channel);
+      setThreadRequest({
+        conversationId: thread.conversationId,
+        threadId: thread.threadId,
+        rootMessageId: thread.rootMessageId,
+      });
+      setView('channel');
+      setNotice('');
+    },
+    [channels.channels, clearActivity],
+  );
+  const clearThreadRequest = useCallback(() => {
+    setThreadRequest(undefined);
+  }, []);
+  const threadsEntry = useMemo(
+    () =>
+      threadsMarker.available
+        ? {
+            unread: threadsMarker.unread,
+            current: view === 'threads',
+            onOpen: () => {
+              setView('threads');
+              setNotice('');
+            },
+          }
+        : undefined,
+    [threadsMarker.available, threadsMarker.unread, view],
   );
   const namesKey = channels.channels.map((channel) => channel.name).join('\u0000');
   const channelNames = useMemo(() => (namesKey === '' ? [] : namesKey.split('\u0000')), [namesKey]);
@@ -305,7 +374,8 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
           <ChannelSidebar
             organizationName={organization.name}
             state={channels}
-            selectedId={selectedId}
+            selectedId={view === 'threads' ? undefined : selectedId}
+            threads={threadsEntry}
             onSelect={select}
             onAdd={() => {
               setCreating(true);
@@ -324,6 +394,17 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
           </div>
           {channels.signInPending ? (
             <CellSignInPrompt onDismiss={channels.reload} />
+          ) : view === 'threads' && threadsEntry ? (
+            <Suspense fallback={null}>
+              <ThreadsView
+                api={api}
+                orgId={orgId}
+                conversationName={conversationName}
+                authorName={threadAuthorName}
+                locale={locale}
+                onOpen={openFollowedThread}
+              />
+            </Suspense>
           ) : selected ? (
             <ChannelView
               key={selected.id}
@@ -345,6 +426,8 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               onGone={gone}
               onLeaving={noteLeaving}
               onThreadChange={setOpenThreadId}
+              threadRequest={threadRequest}
+              onThreadRequestHandled={clearThreadRequest}
             />
           ) : (
             !channels.loading && !channels.failed && <p className="ph-muted bm-empty">{t('selectChannel')}</p>
@@ -436,6 +519,8 @@ function ChannelView({
   onGone,
   onLeaving,
   onThreadChange,
+  threadRequest,
+  onThreadRequestHandled,
 }: {
   api: MessagingApi;
   orgId: string;
@@ -462,6 +547,9 @@ function ChannelView({
   onLeaving: (conversationId: string, started: boolean) => void;
   /** The thread open in the side panel changed (undefined: none, or its first reply is not sent yet). */
   onThreadChange: (threadId: string | undefined) => void;
+  /** A thread chosen in the followed threads, to open in the panel (once the channel view is there). */
+  threadRequest: ThreadRequest | undefined;
+  onThreadRequestHandled: () => void;
 }) {
   const t = useTranslate(messages);
   const { user } = useAuth();
@@ -1150,6 +1238,19 @@ function ChannelView({
       onThreadChange(undefined);
     };
   }, [shownThread, threadId, onThreadChange]);
+  // The person's position in the thread as the followed threads list it, to start the panel's reading from it.
+  const initialThreadPosition = useMemo(
+    () => (threadId === undefined ? undefined : knownThreadPosition(queryClient, orgId, threadId)),
+    [queryClient, orgId, threadId],
+  );
+  // A thread chosen in the followed threads opens in the panel, once.
+  useEffect(() => {
+    if (!threadRequest || threadRequest.conversationId !== channel.id) return;
+    // A request from outside is the one thing that opens the panel by itself; it is handled once and cleared.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    openThreadById(threadRequest.threadId, threadRequest.rootMessageId, threadRequest.rootMessageId);
+    onThreadRequestHandled();
+  }, [threadRequest, channel.id, openThreadById, onThreadRequestHandled]);
   const closeThread = useCallback((returnFocus: boolean) => {
     const opener = threadOpener.current;
     setThread(undefined);
@@ -1319,6 +1420,7 @@ function ChannelView({
             locale={locale}
             readOn={readOn}
             canReply={composerShown}
+            initialPosition={initialThreadPosition}
             followOverride={threadId === undefined ? undefined : followChoices[threadId]}
             onFollowingChange={changeFollowing}
             editing={threadEditing}

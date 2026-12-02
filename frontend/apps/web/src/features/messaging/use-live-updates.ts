@@ -27,7 +27,14 @@ import {
 } from './live-cache';
 import { config } from '@/config';
 import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } from './queries';
-import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
+import {
+  advanceOwnPosition,
+  applyPosition,
+  noteIncoming,
+  readStateOf,
+  scheduleListRefresh,
+} from './read-state';
+import { scheduleThreadsRefresh } from './threads-list';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 
@@ -234,6 +241,8 @@ export function useLiveUpdates({
         // A reply belongs to its thread's cache, with the thread's numbers: it touches neither the channel's messages,
         // its unread count nor its activity mark (a reference row, which does, comes as an event of its own).
         applyLiveMessage(queryClient, eventOrg, replyThread, message);
+        // A reply may be unread in a followed thread.
+        if (config.threadsEnabled) scheduleThreadsRefresh(queryClient, eventOrg);
         return;
       }
       // Every cached channel is kept current (nothing happens for one that is not cached).
@@ -262,7 +271,9 @@ export function useLiveUpdates({
         posted(eventOrg, conversationId, replyThread ?? undefined, message);
       }),
       client.on('ThreadSummaryChanged', (event) => {
-        if (event.orgId === latest.current.orgId) applyThreadSummaryChanged(queryClient, event);
+        if (event.orgId !== latest.current.orgId) return;
+        applyThreadSummaryChanged(queryClient, event);
+        if (config.threadsEnabled) scheduleThreadsRefresh(queryClient, event.orgId);
       }),
       client.on('MessageEdited', (event) => {
         if (event.orgId === latest.current.orgId) applyMessageEdited(queryClient, event);
@@ -283,6 +294,10 @@ export function useLiveUpdates({
         const current = latest.current;
         if (!config.readStateEnabled || event.orgId !== current.orgId) return;
         applyPosition(queryClient, event.orgId, event.conversationId, event, current.ownAccountId);
+        // A conversation the list does not know is a thread: the followed threads and the marker follow it.
+        if (config.threadsEnabled && !readStateOf(queryClient, event.orgId, event.conversationId)) {
+          scheduleThreadsRefresh(queryClient, event.orgId);
+        }
       }),
       client.on('SeenChanged', (event) => {
         if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;

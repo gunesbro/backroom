@@ -120,6 +120,7 @@ function fakeApi(extra: Partial<MessagingApi> = {}, count = 4) {
     reply: vi.fn(),
     followThread: vi.fn(),
     unfollowThread: vi.fn(),
+    listFollowedThreads: vi.fn(),
     editMessage: vi.fn(),
     deleteMessage: vi.fn(() => Promise.resolve()),
     addReaction: vi.fn(() => Promise.resolve()),
