@@ -13,6 +13,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Sync;
 using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Messaging.Contracts;
 
@@ -58,6 +59,7 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new DirectMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[DirectMessagesFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ActivityFeed(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ActivityFeed.Flag], out var enabled) && enabled));
         services.TryAddScoped<IFeedStore, FeedStore>();
+        services.TryAddScoped<ISyncStore, SyncStore>();
         services.TryAddScoped<FeedPending>();
         services.TryAddScoped<IChannelStore, ChannelStore>();
         services.TryAddScoped<IThreadStore, ThreadStore>();
@@ -76,6 +78,7 @@ public static class MessagingModule
         services.TryAddScoped<ReadStateService>();
         services.TryAddScoped<MessageService>();
         services.TryAddScoped<ThreadService>();
+        services.TryAddScoped<SyncService>();
         return services;
     }
 

@@ -11,10 +11,12 @@ using Backroom.BuildingBlocks.Application.Accounts;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.BuildingBlocks.Presentation.Errors;
 using Backroom.BuildingBlocks.Presentation.Organizations;
+using Backroom.BuildingBlocks.Presentation.Persistence;
 using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Sync;
 using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Permissions.Contracts;
 
@@ -101,6 +103,9 @@ public static class MessagingEndpoints
             .RequireRateLimiting(MarkAllReadRateLimitPolicy.Name)
             .WithMetadata(new RequestSizeLimitAttribute(MaxReadStateRequestBytes));
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}/seen", SeenAsync).InOrganization();
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync", SyncDeltaAsync).InOrganization();
+        // One REPEATABLE READ snapshot for the whole request (before InOrganization, which begins the unit of work).
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync/snapshot", SyncSnapshotAsync).WithRepeatableRead().InOrganization();
         endpoints.MapPost("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/join", JoinAsync)
             .PublishLiveEventsAfterCommit()
             .InOrganization();
@@ -250,6 +255,45 @@ public static class MessagingEndpoints
 
     private static async Task<IResult> MarkAllReadAsync(ICurrentAccount account, ReadStateService readStates, HttpContext httpContext, CancellationToken cancellationToken) =>
         ToHttpResult(await readStates.MarkAllReadAsync(account.AccountId, cancellationToken), httpContext);
+
+    private static async Task<IResult> SyncDeltaAsync(
+        string? since, int? limit, ICurrentAccount account, SyncService sync, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await sync.DeltaAsync(account.AccountId, since, limit, cancellationToken);
+        return IsEpochUnconfirmed(result)
+            ? EpochUnconfirmed(httpContext)
+            : result.ToHttpResult(page => TypedResults.Ok(new SyncDeltaResponse(
+                page.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [.. page.Activity.Select(row => new SyncActivityResponse(row.FeedSeq, row.Kind, row.ConversationId, row.MessageId, row.ActorAccountId, row.CreatedAt))],
+                [.. page.Conversations.Select(item => new SyncConversationResponse(item.Id, item.Kind, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState)))],
+                page.Next,
+                page.Cursor,
+                page.Flags.Pending,
+                page.Flags.Degraded)));
+    }
+
+    private static async Task<IResult> SyncSnapshotAsync(
+        string? after, int? limit, ICurrentAccount account, SyncService sync, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await sync.SnapshotAsync(account.AccountId, after, limit, cancellationToken);
+        return IsEpochUnconfirmed(result)
+            ? EpochUnconfirmed(httpContext)
+            : result.ToHttpResult(page => TypedResults.Ok(new SyncSnapshotResponse(
+                page.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                page.Cursor,
+                [.. page.Conversations.Select(item => new SnapshotConversationResponse(
+                    item.Id, item.Kind, item.Name, item.CreatedAt, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState), item.ParticipantAccountIds))],
+                page.Next,
+                page.FollowedThreads is null
+                    ? null
+                    : [.. page.FollowedThreads.Select(item => new FollowedThreadResponse(
+                        item.ThreadId, item.ConversationId, item.RootMessageId, item.ReplyCount, item.LastReplyAt,
+                        new ConversationReadStateResponse(item.ReadState.LastReadSeq, item.ReadState.Version, item.ReadState.UnreadCount)))],
+                page.OpenMentions is null ? null : [.. page.OpenMentions.Select(mention => new OpenMentionResponse(mention.ConversationId, mention.MessageId, mention.Seq))])));
+    }
+
+    private static SyncReadStateResponse? ToResponse(SyncReadState? state) =>
+        state is null ? null : new SyncReadStateResponse(state.LastReadSeq, state.Version, state.SeenSeq, state.UnreadCount);
 
     private static async Task<IResult> SeenAsync(Guid messageId, ICurrentAccount account, ReadStateService readStates, CancellationToken cancellationToken) =>
         (await readStates.SeenAsync(account.AccountId, messageId, cancellationToken)).ToHttpResult(seen => TypedResults.Ok(new SeenResponse(seen.Count, seen.Accounts)));

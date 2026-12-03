@@ -90,6 +90,9 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// </summary>
     protected virtual int? SendsPerWindow => 10_000;
 
+    /// <summary>The cell's clock; <see langword="null"/> keeps the system clock. A test class overrides it to control time.</summary>
+    protected virtual TimeProvider? Clock => null;
+
     protected PostgresDatabase Database => database;
 
     protected IServiceProvider Services => _cell.Services;
@@ -129,6 +132,11 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         }
 
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Identifiers.IIdGenerator>(IdScript);
+        if (Clock is { } clock)
+        {
+            builder.Services.AddSingleton(clock);
+        }
+
         builder.Services.AddMessaging();
         builder.Services.AddMessagingFeedConsumers();
         builder.Services.AddMessagingEndpoints();

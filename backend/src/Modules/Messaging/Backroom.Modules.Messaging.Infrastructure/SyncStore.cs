@@ -1,0 +1,231 @@
+using Npgsql;
+using Backroom.BuildingBlocks.Infrastructure.Persistence;
+using Backroom.Modules.Messaging.Application.Sync;
+
+namespace Backroom.Modules.Messaging.Infrastructure;
+
+/// <summary>
+/// The reads of sync (docs/contracts/phase-2.md, "Server details (step 14)"), under row-level security; every statement names the organization and
+/// the account. All are bounded and run on an index: <c>activity</c>'s primary key, <c>conversation_members_account_idx</c>, the read state's primary
+/// key, <c>messages_unread_idx</c>, <c>message_mentions_account_idx</c> and <c>feed_pending_created_idx</c>. Ids and numbers only; the one name is a
+/// conversation's own, for the snapshot's items.
+/// </summary>
+internal sealed class SyncStore(DatabaseSession session) : ISyncStore
+{
+    // The cursor row (activity_cursors' primary key) and the lowest stored number (the first entry of activity's primary key).
+    internal const string PositionSql = """
+        SELECT COALESCE((SELECT c.last_seq FROM messaging.activity_cursors c WHERE c.org_id = $1 AND c.account_id = $2), 0),
+               (SELECT min(a.seq) FROM messaging.activity a WHERE a.org_id = $1 AND a.account_id = $2)
+        """;
+
+    internal const string ListActivitySql = """
+        SELECT a.seq, a.kind, a.conversation_id, a.message_id, a.actor_account_id, a.created_at
+        FROM messaging.activity a
+        WHERE a.org_id = $1 AND a.account_id = $2 AND a.seq > $3
+        ORDER BY a.seq
+        LIMIT $4
+        """;
+
+    private const string OpenMembershipsAmongSql = """
+        SELECT m.conversation_id FROM messaging.conversation_members m
+        WHERE m.org_id = $1 AND m.account_id = $2 AND m.conversation_id = ANY($3) AND m.left_at IS NULL
+        """;
+
+    // The person's open memberships by conversation id (conversation_members_account_idx is (org_id, account_id, conversation_id) for open rows),
+    // each conversation joined by primary key; archived ones are listed too, with a flag, so that a conversation missing from the list always means
+    // "no longer a member". Threads are reached through followed threads.
+    private const string PageSql = """
+        SELECT c.id, c.kind, c.name, c.created_at, c.change_seq, c.last_message_seq, c.archived_at IS NOT NULL AS archived, m.joined_seq
+        FROM messaging.conversation_members m
+        JOIN messaging.conversations c ON c.org_id = m.org_id AND c.id = m.conversation_id
+        WHERE m.org_id = $1 AND m.account_id = $2 AND m.left_at IS NULL AND c.kind <> 'thread' AND m.conversation_id > $3
+        ORDER BY m.conversation_id
+        LIMIT $4
+        """;
+
+    private const string PlainTail = ") AS q ORDER BY q.id";
+
+    // The same walk, then for the rows of the page only the read state (no row: the position where the membership started) and the unread count,
+    // capped at 100, exactly as the conversation list does (ConversationStore.ListWithReadStateSql): the read position is an output column of a
+    // limited subquery so that it goes into the index condition under row-level security.
+    private const string ReadStateSql = """
+        SELECT p.id, p.kind, p.name, p.created_at, p.change_seq, p.last_message_seq, p.archived, p.last_read_seq, p.version, p.seen_seq, unread.n
+        FROM (
+            SELECT page.id, page.kind, page.name, page.created_at, page.change_seq, page.last_message_seq, page.archived,
+                COALESCE(r.last_read_seq, page.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version, COALESCE(r.seen_seq, 0) AS seen_seq
+            FROM (
+        """ + PageSql + """
+
+            ) AS page
+            LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = page.id
+            ORDER BY page.id
+            LIMIT $4) AS p
+        CROSS JOIN LATERAL (
+            SELECT count(*)::integer AS n FROM (
+                SELECT 1 FROM messaging.messages x
+                WHERE x.conversation_id = p.id AND x.seq > p.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2
+                ORDER BY x.seq
+                LIMIT 100) AS capped
+            WHERE p.last_message_seq > p.last_read_seq) AS unread
+        """;
+
+    private const string PlainSql = "SELECT q.id, q.kind, q.name, q.created_at, q.change_seq, q.last_message_seq, q.archived FROM (" + PageSql + PlainTail;
+
+    private const string ReadStateWithParticipantsSql =
+        "SELECT q.*, parts.ids FROM (" + ReadStateSql + ") AS q" + ConversationStore.ParticipantsLateral + " ORDER BY q.id";
+
+    private const string PlainWithParticipantsSql =
+        "SELECT q.id, q.kind, q.name, q.created_at, q.change_seq, q.last_message_seq, q.archived, parts.ids FROM (" + PageSql + ") AS q"
+        + ConversationStore.ParticipantsLateral + " ORDER BY q.id";
+
+    internal const string ReadStateOrdered = ReadStateSql + " ORDER BY p.id";
+
+    // The person's newest mentions by message id (UUIDv7: time order; message_mentions_account_idx), then each message by primary key, its
+    // conversation, the parent of a thread, the read position (the state row; a membership's start; 0 for a reader who never joined) and the
+    // read rule (a public channel, or an open membership; a thread by its parent), in that bounded set only. Deleted messages have no mention row.
+    internal const string OpenMentionsSql = """
+        SELECT x.conversation_id, x.id, x.seq
+        FROM (
+            SELECT mm.message_id FROM messaging.message_mentions mm
+            WHERE mm.org_id = $1 AND mm.account_id = $2
+            ORDER BY mm.message_id DESC
+            LIMIT $3) AS recent
+        JOIN messaging.messages x ON x.id = recent.message_id AND x.deleted_at IS NULL
+        JOIN messaging.conversations c ON c.org_id = x.org_id AND c.id = x.conversation_id
+        LEFT JOIN messaging.conversations par ON par.org_id = c.org_id AND par.id = c.parent_conversation_id
+        LEFT JOIN messaging.conversation_members own ON own.org_id = c.org_id AND own.conversation_id = c.id AND own.account_id = $2
+        LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = c.id
+        WHERE x.seq > COALESCE(r.last_read_seq, own.joined_seq, 0)
+          AND (c.kind <> 'thread' OR par.id IS NOT NULL)
+          AND (COALESCE(par.kind, c.kind) = 'public_channel'
+            OR (par.id IS NULL AND own.account_id IS NOT NULL AND own.left_at IS NULL)
+            OR (par.id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM messaging.conversation_members pm
+                WHERE pm.org_id = $1 AND pm.conversation_id = par.id AND pm.account_id = $2 AND pm.left_at IS NULL)))
+        ORDER BY x.id DESC
+        LIMIT $4
+        """;
+
+    // feed_pending_created_idx (org_id, created_at): a range probe each.
+    internal const string FlagsSql = """
+        SELECT EXISTS (SELECT 1 FROM messaging.feed_pending f WHERE f.org_id = $1 AND f.created_at < $2 AND f.created_at > $3),
+               EXISTS (SELECT 1 FROM messaging.feed_pending f WHERE f.org_id = $1 AND f.created_at <= $3)
+        """;
+
+    public async Task<FeedPosition> GetFeedPositionAsync(Guid organizationId, Guid accountId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(PositionSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return new FeedPosition(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+    }
+
+    public async Task<IReadOnlyList<SyncActivity>> ListActivityAsync(
+        Guid organizationId, Guid accountId, long afterSeq, int count, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ListActivitySql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = afterSeq });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        var rows = new List<SyncActivity>(Math.Min(count, 501));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new SyncActivity(
+                reader.GetInt64(0), reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetGuid(2), reader.IsDBNull(3) ? null : reader.GetGuid(3),
+                reader.GetGuid(4), reader.GetFieldValue<DateTimeOffset>(5)));
+        }
+
+        return rows;
+    }
+
+    public async Task<IReadOnlySet<Guid>> OpenMembershipsAmongAsync(
+        Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> conversationIds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(OpenMembershipsAmongSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. conversationIds] });
+        var found = new HashSet<Guid>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(reader.GetGuid(0));
+        }
+
+        return found;
+    }
+
+    public async Task<IReadOnlyList<SyncConversation>> ListConversationsAsync(
+        Guid organizationId, Guid accountId, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+    {
+        var sql = (withReadState, withParticipants) switch
+        {
+            (true, true) => ReadStateWithParticipantsSql,
+            (true, false) => ReadStateOrdered,
+            (false, true) => PlainWithParticipantsSql,
+            (false, false) => PlainSql,
+        };
+        await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = afterId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        var found = new List<SyncConversation>(Math.Min(count, 501));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var kind = reader.GetString(1);
+            Guid[]? participants = null;
+            if (withParticipants)
+            {
+                var ordinal = reader.FieldCount - 1;
+                if (string.Equals(kind, "dm", StringComparison.Ordinal) || string.Equals(kind, "group_dm", StringComparison.Ordinal))
+                {
+                    participants = reader.IsDBNull(ordinal) ? [] : reader.GetFieldValue<Guid[]>(ordinal);
+                }
+            }
+
+            found.Add(new SyncConversation(
+                reader.GetGuid(0), kind, reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetFieldValue<DateTimeOffset>(3),
+                reader.GetInt64(4), reader.GetInt64(5), reader.GetBoolean(6),
+                withReadState ? new SyncReadState(reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetInt32(10)) : null,
+                participants));
+        }
+
+        return found;
+    }
+
+    public async Task<IReadOnlyList<OpenMention>> ListOpenMentionsAsync(
+        Guid organizationId, Guid accountId, int scanLimit, int count, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(OpenMentionsSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = scanLimit });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        var found = new List<OpenMention>(Math.Min(count, 501));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(new OpenMention(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2)));
+        }
+
+        return found;
+    }
+
+    public async Task<SyncFlags> GetFlagsAsync(Guid organizationId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(FlagsSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now - SyncService.PendingWindow });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return new SyncFlags(reader.GetBoolean(0), reader.GetBoolean(1));
+    }
+}
