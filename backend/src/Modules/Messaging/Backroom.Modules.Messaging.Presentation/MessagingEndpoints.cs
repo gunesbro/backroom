@@ -136,6 +136,15 @@ public static class MessagingEndpoints
             .PublishLiveEventsAfterCommit()
             .InOrganization()
             .WithMetadata(new RequestSizeLimitAttribute(MaxManagementRequestBytes));
+        // DMs and group DMs (behind Features:DirectMessages): the 30 new ones an hour are counted from the stored rows; a group DM becomes a private channel in place.
+        endpoints.MapPost("/api/v1/orgs/{orgId:guid}/dms", OpenDirectMessageAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .WithMetadata(new RequestSizeLimitAttribute(MaxManagementRequestBytes));
+        endpoints.MapPost("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/convert-to-private-channel", ConvertToPrivateChannelAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .WithMetadata(new RequestSizeLimitAttribute(MaxManagementRequestBytes));
 
         return endpoints;
     }
@@ -221,7 +230,8 @@ public static class MessagingEndpoints
             : result.ToHttpResult(page => TypedResults.Ok(new ConversationsResponse(
                 [.. page.Items.Select(item => new ConversationResponse(
                     item.Id, item.Kind, item.Name, item.CreatedAt,
-                    item.ReadState is { } state ? new ConversationReadStateResponse(state.LastReadSeq, state.Version, state.UnreadCount) : null))],
+                    item.ReadState is { } state ? new ConversationReadStateResponse(state.LastReadSeq, state.Version, state.UnreadCount) : null,
+                    item.ParticipantAccountIds))],
                 page.Next,
                 page.Epoch)));
     }
@@ -370,6 +380,35 @@ public static class MessagingEndpoints
         Guid conversationId, ICurrentAccount account, ConversationManagementService conversations, CancellationToken cancellationToken) =>
         (await conversations.GetAsync(account.AccountId, conversationId, cancellationToken)).ToHttpResult(conversation => TypedResults.Ok(ToResponse(conversation)));
 
+    private static async Task<IResult> OpenDirectMessageAsync(
+        CreateDirectMessageRequest request, ICurrentAccount account, DirectMessageService directMessages, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await directMessages.OpenAsync(account.AccountId, request.AccountIds, cancellationToken);
+        if (IsEpochUnconfirmed(result))
+        {
+            return EpochUnconfirmed(httpContext);
+        }
+
+        return result.ToHttpResult(opened =>
+        {
+            var entry = opened.Entry;
+            var response = new DirectMessageResponse(
+                entry.Id, entry.Kind, entry.Name, entry.CreatedAt, entry.ParticipantAccountIds ?? [],
+                entry.ReadState is { } state ? new ConversationReadStateResponse(state.LastReadSeq, state.Version, state.UnreadCount) : null,
+                opened.Epoch);
+            return opened.Created ? TypedResults.Created((string?)null, response) : (IResult)TypedResults.Ok(response);
+        });
+    }
+
+    private static async Task<IResult> ConvertToPrivateChannelAsync(
+        Guid conversationId, ConvertToPrivateChannelRequest request, ICurrentAccount account, ConversationManagementService conversations, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var result = await conversations.ConvertToPrivateChannelAsync(account.AccountId, conversationId, request.Name, cancellationToken);
+        return IsEpochUnconfirmed(result)
+            ? EpochUnconfirmed(httpContext)
+            : result.ToHttpResult(conversation => TypedResults.Ok(ToResponse(conversation)));
+    }
+
     private static async Task<IResult> UpdateConversationAsync(
         Guid conversationId, UpdateConversationRequest request, ICurrentAccount account, ConversationManagementService conversations, HttpContext httpContext, CancellationToken cancellationToken)
     {
@@ -415,7 +454,7 @@ public static class MessagingEndpoints
 
     private static ConversationDetailResponse ToResponse(ConversationDetails conversation) => new(
         conversation.Id, conversation.Kind, conversation.Name, conversation.Description, conversation.CreatedAt, conversation.ArchivedAt,
-        conversation.MemberCount, conversation.OwnerAccountId, conversation.Role);
+        conversation.MemberCount, conversation.OwnerAccountId, conversation.Role, conversation.ParticipantAccountIds);
 
     private static MessageQuoteResponse? ToQuote(MessageQuote? quote) =>
         quote is null ? null : new(quote.MessageId, quote.AuthorAccountId, quote.Text, quote.Deleted);

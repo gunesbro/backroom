@@ -4,7 +4,8 @@ namespace Backroom.Modules.Messaging.Application.Conversations;
 
 /// <summary>
 /// The hourly brakes of flow 2 ("Rate limits") on conversations: per account and organization at most
-/// <see cref="ChannelsPerHour"/> new channels and <see cref="MemberAdditionsPerHour"/> people added to conversations.
+/// <see cref="ChannelsPerHour"/> new channels, <see cref="DirectMessagesPerHour"/> new DMs and group DMs (reopening one is not counted) and
+/// <see cref="MemberAdditionsPerHour"/> people added to conversations.
 /// Counted from the stored rows in the request's transaction (an index probe each), so every node agrees and a refused
 /// request counts nothing; concurrent requests of one person can pass together, which the limits tolerate.
 /// </summary>
@@ -12,6 +13,7 @@ internal static class ConversationBrakes
 {
     public const int ChannelsPerHour = 20;
     public const int MemberAdditionsPerHour = 200;
+    public const int DirectMessagesPerHour = 30;
 
     public const string RateLimitedCode = "messaging.rate_limited";
 
@@ -22,6 +24,13 @@ internal static class ConversationBrakes
     {
         var recent = await conversations.RecentChannelCreationsAsync(organizationId, accountId, now - s_window, ChannelsPerHour, cancellationToken);
         return recent.Count >= ChannelsPerHour ? RateLimited(recent.Oldest, now) : null;
+    }
+
+    public static async Task<Error?> CheckNewDirectMessageAsync(
+        IConversationStore conversations, Guid organizationId, Guid accountId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var recent = await conversations.RecentDirectMessageCreationsAsync(organizationId, accountId, now - s_window, DirectMessagesPerHour, cancellationToken);
+        return recent.Count >= DirectMessagesPerHour ? RateLimited(recent.Oldest, now) : null;
     }
 
     public static async Task<Error?> CheckMemberAdditionsAsync(

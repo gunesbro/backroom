@@ -210,8 +210,8 @@ public sealed class ChannelManagementTests(PostgresDatabase database, KeycloakRe
         (await SendAsync(HttpMethod.Post, $"/api/v1/orgs/{organizationId}/conversations/{channelId}/leave", Bob, null)).EnsureSuccessStatusCode();
 
         Publisher.Conversations.Should().Equal(
-            new ConversationUpdatedPayload(organizationId, channelId, "General", null, null, 2, 1, epoch),
-            new ConversationUpdatedPayload(organizationId, channelId, "General", null, null, 1, 2, epoch));
+            new ConversationUpdatedPayload(organizationId, channelId, "General", null, null, 2, 1, epoch, "public_channel"),
+            new ConversationUpdatedPayload(organizationId, channelId, "General", null, null, 1, 2, epoch, "public_channel"));
         (await QuerySingleAsync("SELECT change_seq, last_message_seq, member_count FROM messaging.conversations WHERE id = $1", channelId)).Should().Equal(2L, 0L, 1);
     }
 

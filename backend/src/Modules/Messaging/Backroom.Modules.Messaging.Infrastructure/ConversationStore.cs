@@ -183,6 +183,109 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         ORDER BY p.sort_at DESC, p.id DESC
         """;
 
+    // The other open members of a DM or group DM (at most 8, by account id), read for the rows of a limited page only: the lateral runs once per
+    // row of the outer query, which is the page, and each probe walks the primary key (conversation_id, account_id) of conversation_members.
+    // The kind test sits inside the lateral, so a row of another kind probes nothing (a join condition would run the subquery for it and drop the result).
+    // The alias q is the page's (or the one entry's) conversation.
+    private const string ParticipantsLateral = """
+         LEFT JOIN LATERAL (
+            SELECT array_agg(o.account_id ORDER BY o.account_id) AS ids FROM (
+                SELECT pm.account_id FROM messaging.conversation_members pm
+                WHERE q.kind IN ('dm', 'group_dm') AND pm.org_id = $1 AND pm.conversation_id = q.id AND pm.account_id <> $2 AND pm.left_at IS NULL
+                ORDER BY pm.account_id
+                LIMIT 8) AS o) AS parts ON true
+        """;
+
+    private const string ListParticipantsSql = """
+        SELECT pm.account_id FROM messaging.conversation_members pm
+        WHERE pm.org_id = $1 AND pm.conversation_id = $3 AND pm.account_id <> $2 AND pm.left_at IS NULL
+        ORDER BY pm.account_id
+        LIMIT 8
+        """;
+
+    // The page statements again with the participants: the limited page is a subquery, so the lateral is evaluated for its rows only. The
+    // participants are the last column.
+    private const string WithParticipantsHead = "SELECT q.*, parts.ids FROM (";
+
+    private const string WithParticipantsTail = ") AS q" + ParticipantsLateral + " ORDER BY q.sort_at DESC, q.id DESC";
+
+    internal const string ListForAccountWithParticipantsSql = WithParticipantsHead + ListForAccountSql + WithParticipantsTail;
+
+    private const string ListArchivedForAccountWithParticipantsSql = WithParticipantsHead + ListArchivedForAccountSql + WithParticipantsTail;
+
+    internal const string ListWithReadStateAndParticipantsSql = WithParticipantsHead + ListWithReadStateSql + WithParticipantsTail;
+
+    // One conversation as the list shows it, for the opener of a DM: the caller's open membership, the read state (the position where the
+    // membership started without a row) and the capped unread count only with the flag ($4), the participants for a DM kind.
+    private const string GetEntryBody = """
+        SELECT q.id, q.kind, q.name, q.created_at, COALESCE(q.last_message_at, q.created_at) AS sort_at,
+            rs.last_read_seq, rs.version, unread.n, parts.ids
+        FROM messaging.conversations q
+        JOIN messaging.conversation_members m ON m.org_id = q.org_id AND m.conversation_id = q.id AND m.account_id = $2 AND m.left_at IS NULL
+        LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = q.id
+        CROSS JOIN LATERAL (SELECT COALESCE(r.last_read_seq, m.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version) AS rs
+        CROSS JOIN LATERAL (
+            SELECT count(*)::integer AS n FROM (
+                SELECT 1 FROM messaging.messages x
+                WHERE x.conversation_id = q.id AND x.seq > rs.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2
+                ORDER BY x.seq
+                LIMIT 100) AS capped
+            WHERE $4 AND q.last_message_seq > rs.last_read_seq) AS unread
+        """ + ParticipantsLateral + """
+
+        """;
+
+    private const string GetEntrySql = GetEntryBody + " WHERE q.org_id = $1 AND q.id = $3";
+
+    // The same by the pair key, in the one statement that also checks the caller's open membership: a leave that commits meanwhile finds nothing.
+    private const string GetEntryByPairKeySql = GetEntryBody + " WHERE q.org_id = $1 AND q.pair_key = $3";
+
+    // The conflict target is the partial unique index conversations_pair_key_idx. A request that races another waits for its commit and
+    // inserts nothing; the caller then reads the winner in a new statement.
+    private const string AddDirectSql = """
+        INSERT INTO messaging.conversations (id, org_id, kind, pair_key, created_by, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        ON CONFLICT (org_id, pair_key) WHERE pair_key IS NOT NULL DO NOTHING
+        """;
+
+    // Every person is the one who joined (added_by = the account), so the brake of additions by others does not count a DM's people.
+    private const string OpenDirectSql = """
+        WITH opened AS (
+            INSERT INTO messaging.conversation_members (org_id, conversation_id, account_id, role, joined_at, joined_seq, added_by)
+            SELECT $1, $2, a.id, 'member', $4, 0, a.id
+            FROM unnest($3::uuid[]) AS a(id)
+            RETURNING account_id)
+        UPDATE messaging.conversations c SET member_count = (SELECT count(*) FROM opened)
+        WHERE c.org_id = $1 AND c.id = $2
+        """;
+
+    private const string ClearPairKeySql = "UPDATE messaging.conversations SET pair_key = NULL WHERE org_id = $1 AND id = $2";
+
+    // The group DM becomes a private channel in one statement: the converter's membership becomes the owner's (only an open membership counts, and
+    // the update then does nothing), the row changes kind, takes the name and the owner and loses its pair key. "added_by = m.added_by" assigns the
+    // column to itself and is there only so that the assignment list does not begin with the role column (see OpenSql).
+    private const string ConvertSql = """
+        WITH promoted AS (
+            UPDATE messaging.conversation_members m
+            SET added_by = m.added_by, role = 'owner'
+            WHERE m.conversation_id = $2 AND m.account_id = $5 AND m.org_id = $1 AND m.left_at IS NULL
+            RETURNING m.account_id)
+        UPDATE messaging.conversations c
+        SET kind = 'private_channel', name = $3, name_key = $4, owner_account_id = $5, pair_key = NULL, change_seq = c.change_seq + 1
+        FROM promoted
+        WHERE c.org_id = $1 AND c.id = $2 AND c.kind = 'group_dm'
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
+        """;
+
+    // The newest rows of conversations_dm_creator_idx, at most the cap.
+    private const string RecentDirectSql = """
+        SELECT count(*)::integer, min(created_at) FROM (
+            SELECT created_at FROM messaging.conversations
+            WHERE org_id = $1 AND created_by = $2 AND created_at > $3 AND kind IN ('dm', 'group_dm')
+            ORDER BY created_at DESC
+            LIMIT $4) AS recent
+        """;
+
     public async Task<ConversationAccess?> FindAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(FindSql, session.Connection, session.Transaction);
@@ -317,9 +420,17 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
     }
 
     public async Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(
-        Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, bool withReadState, CancellationToken cancellationToken)
+        Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
     {
-        var sql = withReadState ? ListWithReadStateSql : archived ? ListArchivedForAccountSql : ListForAccountSql;
+        var sql = (withReadState, archived, withParticipants) switch
+        {
+            (true, _, true) => ListWithReadStateAndParticipantsSql,
+            (true, _, false) => ListWithReadStateSql,
+            (false, true, true) => ListArchivedForAccountWithParticipantsSql,
+            (false, true, false) => ListArchivedForAccountSql,
+            (false, false, true) => ListForAccountWithParticipantsSql,
+            (false, false, false) => ListForAccountSql,
+        };
         await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
@@ -335,13 +446,118 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         var found = new List<ConversationEntry>(Math.Min(count, 101));
         while (await reader.ReadAsync(cancellationToken))
         {
+            var kind = reader.GetString(1);
             found.Add(new ConversationEntry(
-                reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.GetGuid(0), kind, reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.GetFieldValue<DateTimeOffset>(3), reader.GetFieldValue<DateTimeOffset>(4),
-                withReadState ? new UnreadState(reader.GetInt64(5), reader.GetInt64(6), reader.GetInt32(7)) : null));
+                withReadState ? new UnreadState(reader.GetInt64(5), reader.GetInt64(6), reader.GetInt32(7)) : null,
+                withParticipants ? ReadParticipants(reader, reader.FieldCount - 1, kind) : null));
         }
 
         return found;
+    }
+
+    // Only a DM or group DM has participants; a group DM everybody else left has none.
+    private static Guid[]? ReadParticipants(NpgsqlDataReader reader, int ordinal, string kind) =>
+        string.Equals(kind, ConversationKinds.Dm, StringComparison.Ordinal) || string.Equals(kind, ConversationKinds.GroupDm, StringComparison.Ordinal)
+            ? (reader.IsDBNull(ordinal) ? [] : reader.GetFieldValue<Guid[]>(ordinal))
+            : null;
+
+    public async Task<bool> AddDirectAsync(NewDirectConversation conversation, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(AddDirectSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversation.Id });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversation.OrgId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = conversation.Kind });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = conversation.PairKey });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversation.CreatedBy });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = conversation.CreatedAt });
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    public async Task OpenDirectMembershipsAsync(
+        Guid organizationId, Guid conversationId, IReadOnlyCollection<Guid> accountIds, DateTimeOffset joinedAt, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(OpenDirectSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. accountIds] });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = joinedAt });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public Task<ConversationEntry?> GetEntryAsync(
+        Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken) =>
+        ReadEntryAsync(GetEntrySql, organizationId, conversationId, accountId, withReadState, withParticipants, cancellationToken);
+
+    public Task<ConversationEntry?> GetEntryByPairKeyAsync(
+        Guid organizationId, string pairKey, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken) =>
+        ReadEntryAsync(GetEntryByPairKeySql, organizationId, pairKey, accountId, withReadState, withParticipants, cancellationToken);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "Only the store's own constants are passed.")]
+    private async Task<ConversationEntry?> ReadEntryAsync<TKey>(
+        string sql, Guid organizationId, TKey key, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+        where TKey : notnull
+    {
+        await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<TKey> { TypedValue = key });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = withReadState });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var kind = reader.GetString(1);
+        return new ConversationEntry(
+            reader.GetGuid(0), kind, reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.GetFieldValue<DateTimeOffset>(3), reader.GetFieldValue<DateTimeOffset>(4),
+            withReadState ? new UnreadState(reader.GetInt64(5), reader.GetInt64(6), reader.GetInt32(7)) : null,
+            withParticipants ? ReadParticipants(reader, 8, kind) : null);
+    }
+
+    public async Task<IReadOnlyList<Guid>> ListParticipantsAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ListParticipantsSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var participants = new List<Guid>(8);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            participants.Add(reader.GetGuid(0));
+        }
+
+        return participants;
+    }
+
+    public async Task ClearPairKeyAsync(Guid organizationId, Guid conversationId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ClearPairKeySql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task<ConversationChange?> ConvertToPrivateChannelAsync(
+        Guid organizationId, Guid conversationId, string name, string nameKey, Guid ownerAccountId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ConvertSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = name });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = nameKey });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = ownerAccountId });
+        return await ChangeAsync(command, cancellationToken);
+    }
+
+    public async Task<RecentCount> RecentDirectMessageCreationsAsync(Guid organizationId, Guid accountId, DateTimeOffset since, int cap, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(RecentDirectSql, session.Connection, session.Transaction);
+        return await RecentAsync(command, organizationId, accountId, since, cap, cancellationToken);
     }
 
     // The conversation and the account's open membership: two primary-key probes.
@@ -375,7 +591,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         UPDATE messaging.conversations c
         SET change_seq = c.change_seq + 1
         WHERE c.org_id = $1 AND c.id = $2
-        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
         """;
 
     // The accounts arrive sorted, so two batches take their row locks in the same order; rows that are already open are
@@ -459,7 +675,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
           AND ($4::text IS NULL OR NOT $7 OR NOT EXISTS (
               SELECT 1 FROM messaging.conversations o
               WHERE o.org_id = $1 AND o.kind = 'public_channel' AND o.archived_at IS NULL AND o.name_key = $4 AND o.id <> c.id))
-        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
         """;
 
     // Reopening a public channel puts its name back among the open public names, so it is checked like a rename.
@@ -470,7 +686,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
           AND ($3::timestamptz IS NOT NULL OR c.kind <> 'public_channel' OR NOT EXISTS (
               SELECT 1 FROM messaging.conversations o
               WHERE o.org_id = $1 AND o.kind = 'public_channel' AND o.archived_at IS NULL AND o.name_key = c.name_key AND o.id <> c.id))
-        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count
+        RETURNING c.change_seq, c.name, c.description, c.archived_at, c.member_count, c.kind
         """;
 
     // An index-only count of conversations_private_open_idx.
@@ -687,7 +903,8 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                     reader.IsDBNull(1) ? null : reader.GetString(1),
                     reader.IsDBNull(2) ? null : reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetFieldValue<DateTimeOffset>(3),
-                    reader.GetInt32(4))
+                    reader.GetInt32(4),
+                    reader.GetString(5))
                 : null;
         }
         catch (PostgresException exception) when (string.Equals(exception.SqlState, PostgresErrorCodes.UniqueViolation, StringComparison.Ordinal))

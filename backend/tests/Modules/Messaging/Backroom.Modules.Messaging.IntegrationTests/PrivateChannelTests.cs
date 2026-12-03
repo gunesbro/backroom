@@ -285,7 +285,7 @@ public sealed class PrivateChannelTests(PostgresDatabase database, KeycloakRealm
 
         // The name travels only in the event for the conversation's own group, which only members can join.
         Publisher.Conversations.Should().Equal(
-            new ConversationUpdatedPayload(organizationId, channelId, SecretName, "What we plan", null, 2, 1, TestCellEpoch.Initial.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            new ConversationUpdatedPayload(organizationId, channelId, SecretName, "What we plan", null, 2, 1, TestCellEpoch.Initial.ToString(System.Globalization.CultureInfo.InvariantCulture), "private_channel"));
         Publisher.Channels.Should().BeEmpty();
     }
 

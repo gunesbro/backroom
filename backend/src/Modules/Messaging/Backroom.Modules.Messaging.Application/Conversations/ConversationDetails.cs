@@ -6,6 +6,7 @@ namespace Backroom.Modules.Messaging.Application.Conversations;
 /// <param name="Kind">One of <see cref="ConversationKinds"/>.</param>
 /// <param name="OwnerAccountId">The owner of a private channel.</param>
 /// <param name="Role">The account's role (<see cref="MemberRoles"/>) while it holds an open membership, else <see langword="null"/>.</param>
+/// <param name="ParticipantAccountIds">For a DM or group DM with <c>Features:DirectMessages</c>, the other open members (at most 8); read by the detail route only.</param>
 internal sealed record ConversationDetails(
     Guid Id,
     string Kind,
@@ -16,11 +17,16 @@ internal sealed record ConversationDetails(
     long ChangeSeq,
     int MemberCount,
     Guid? OwnerAccountId,
-    string? Role)
+    string? Role,
+    IReadOnlyList<Guid>? ParticipantAccountIds = null)
 {
     public bool IsPublicChannel => string.Equals(Kind, ConversationKinds.PublicChannel, StringComparison.Ordinal);
 
     public bool IsPrivateChannel => string.Equals(Kind, ConversationKinds.PrivateChannel, StringComparison.Ordinal);
+
+    public bool IsGroupDm => string.Equals(Kind, ConversationKinds.GroupDm, StringComparison.Ordinal);
+
+    public bool IsDirect => IsGroupDm || string.Equals(Kind, ConversationKinds.Dm, StringComparison.Ordinal);
 
     public bool IsMember => Role is not null;
 

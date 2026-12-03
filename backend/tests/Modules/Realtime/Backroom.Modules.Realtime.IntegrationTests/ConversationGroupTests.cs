@@ -210,12 +210,12 @@ public sealed class ConversationGroupTests(PostgresDatabase database, KeycloakRe
         var alice = await AccountAsync(Alice);
 
         // The renamed private channel: its name goes to the conversation's group, which Bob (an Admin, no member) cannot join.
-        await publisher.PublishAsync(new ConversationUpdatedPayload(organizationId, secret, "Renamed secret", null, null, 1, 4, "7"), CancellationToken);
+        await publisher.PublishAsync(new ConversationUpdatedPayload(organizationId, secret, "Renamed secret", null, null, 1, 4, "7", "private_channel"), CancellationToken);
         await publisher.PublishAsync(new MembershipChangedPayload(organizationId, alice, secret, MembershipChangedPayload.Added), CancellationToken);
         // Probes to Bob's own group prove the events above would have arrived by now.
         await ProbeAsync(await AccountGroupAsync(organizationId, Bob), "after");
 
-        (await aliceOnA.NextConversationUpdateAsync()).Should().Be(new ConversationUpdatedPayload(organizationId, secret, "Renamed secret", null, null, 1, 4, "7"));
+        (await aliceOnA.NextConversationUpdateAsync()).Should().Be(new ConversationUpdatedPayload(organizationId, secret, "Renamed secret", null, null, 1, 4, "7", "private_channel"));
         (await aliceOnB.NextConversationUpdateAsync()).Name.Should().Be("Renamed secret");
         (await aliceOnA.NextMembershipChangeAsync()).Should().Be(new MembershipChangedPayload(organizationId, alice, secret, MembershipChangedPayload.Added));
         (await aliceOnB.NextMembershipChangeAsync()).ConversationId.Should().Be(secret);

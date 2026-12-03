@@ -48,6 +48,11 @@ public sealed class ThreadQueryTests(PostgresDatabase database, KeycloakRealm ke
 
         var threadId = (Guid)(await QuerySingleAsync("SELECT thread_id FROM messaging.messages WHERE id = $1", rootId))[0]!;
         await SeedMessagesAsync(organizationId, threadId, await AccountAsync(Alice), 1000);
+        // Statistics as on a settled database. Without them the planner expects one row from the page's first scan and joins the 1,130 rows to
+        // the pins table by a sequential scan per row (measured: 109 ms against 4 ms), which no table of a running server would be left with.
+        await ExecuteAsync("ANALYZE messaging.messages");
+        await ExecuteAsync("ANALYZE messaging.conversations");
+        await ExecuteAsync("ANALYZE messaging.pins");
         var pages = await TimeAsync(40, async _ =>
         {
             using var response = await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{threadId}/messages?limit=50", Alice);
