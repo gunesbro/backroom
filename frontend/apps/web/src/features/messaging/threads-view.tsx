@@ -25,6 +25,7 @@ export function ThreadsView({
   api,
   orgId,
   conversation,
+  titleOf,
   authorName,
   locale,
   onOpen,
@@ -33,6 +34,8 @@ export function ThreadsView({
   orgId: string;
   /** The conversation as the sidebar lists it, if the client knows it. */
   conversation: (conversationId: string) => Channel | undefined;
+  /** What a conversation is called (a DM has no name: its person's). */
+  titleOf: (conversation: Channel) => string;
   authorName: (accountId: string) => string;
   locale: Locale;
   onOpen: (thread: FollowedThread) => void;
@@ -131,6 +134,7 @@ export function ThreadsView({
                     orgId={orgId}
                     thread={thread}
                     conversation={conversation(thread.conversationId)}
+                    titleOf={titleOf}
                     authorName={authorName}
                     locale={locale}
                     onOpen={onOpen}
@@ -169,6 +173,7 @@ const ThreadItem = memo(function ThreadItem({
   orgId,
   thread,
   conversation,
+  titleOf,
   authorName,
   locale,
   onOpen,
@@ -177,6 +182,7 @@ const ThreadItem = memo(function ThreadItem({
   orgId: string;
   thread: FollowedThread;
   conversation: Channel | undefined;
+  titleOf: (conversation: Channel) => string;
   authorName: (accountId: string) => string;
   locale: Locale;
   onOpen: (thread: FollowedThread) => void;
@@ -207,7 +213,7 @@ const ThreadItem = memo(function ThreadItem({
                 size={12}
               />
             )}{' '}
-            {conversation.name}
+            {titleOf(conversation)}
           </>
         ) : (
           t('thread')

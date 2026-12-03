@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MessageDeleted, MessageEdited } from '@backroom/realtime';
 import type { Message, MessageCursor, MessagingApi } from './api';
 import {
+  applyConversationUpdated,
   applyMessageChange,
   applyMessageDeleted,
   applyMessageEdited,
@@ -12,7 +13,7 @@ import {
   refreshPins,
   restoreMessage,
 } from './live-cache';
-import { messagesKey, pinsKey, type MessagePages } from './queries';
+import { conversationKey, conversationsKey, messagesKey, pinsKey, type MessagePages } from './queries';
 
 const ORG = 'o';
 const CHANNEL = 'c';
@@ -179,5 +180,47 @@ describe('refreshPins', () => {
     expect(queryClient.getQueryState(pinsKey(ORG, 'c1'))?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(pinsKey('other', 'c1'))?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(messagesKey(ORG, 'c1'))?.isInvalidated).toBe(false);
+  });
+});
+
+describe('applyConversationUpdated', () => {
+  const event = (name: string | null) => ({
+    orgId: ORG,
+    conversationId: 'g',
+    name,
+    description: null,
+    archivedAt: null,
+    memberCount: 3,
+    changeSeq: 9,
+    epoch: '1',
+  });
+  const listed = (kind: 'group_dm' | 'private_channel') => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(conversationsKey(ORG), {
+      pages: [
+        { conversations: [{ id: 'g', name: '', kind, createdAt: '2026-11-20T09:00:00Z' }], next: null },
+      ],
+      pageParams: [undefined],
+    });
+    return { queryClient, invalidated: vi.spyOn(queryClient, 'invalidateQueries') };
+  };
+
+  it('ConversationUpdated_WhenAGroupMessageGotAName_ReadsTheListAndTheDetailAgain', () => {
+    const { queryClient, invalidated } = listed('group_dm');
+
+    applyConversationUpdated(queryClient, event('launch'), false);
+
+    const keys = invalidated.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(keys).toContainEqual(conversationsKey(ORG));
+    expect(keys).toContainEqual(conversationKey(ORG, 'g'));
+  });
+
+  it('ConversationUpdated_WhenAChannelIsRenamed_PatchesTheListWithoutReadingIt', () => {
+    const { queryClient, invalidated } = listed('private_channel');
+
+    applyConversationUpdated(queryClient, event('launch'), false);
+
+    const keys = invalidated.mock.calls.map(([filters]) => filters?.queryKey);
+    expect(keys).not.toContainEqual(conversationsKey(ORG));
   });
 });

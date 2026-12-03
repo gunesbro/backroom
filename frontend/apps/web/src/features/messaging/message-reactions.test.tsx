@@ -133,6 +133,8 @@ function fakeApi(extra: Partial<MessagingApi>, messages: Message[]) {
         role: 'member' as const,
       }),
     updateConversation: vi.fn(),
+    openDm: vi.fn(),
+    convertToPrivateChannel: vi.fn(),
     archiveConversation: vi.fn(),
     unarchiveConversation: vi.fn(),
     listConversationMembers: () => Promise.resolve({ members: [], next: null }),

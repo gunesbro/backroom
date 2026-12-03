@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type RefObject } from 'react';
 import { Alert, Avatar, Icon, Spinner, Status } from '@backroom/ui';
 import { useLocale, useTranslate } from '@/shared/locale';
 import { MAX_ADDED_MEMBERS, type MessagingApi } from './api';
@@ -26,6 +26,9 @@ export function MemberPicker({
   onChange,
   excluded,
   disabled = false,
+  max = MAX_ADDED_MEMBERS,
+  limitText,
+  searchRef,
 }: {
   api: MessagingApi;
   orgId: string;
@@ -35,6 +38,12 @@ export function MemberPicker({
   /** Account ids that cannot be chosen: the person themself, and people already in the channel. */
   excluded: ReadonlySet<string>;
   disabled?: boolean;
+  /** The most people that can be chosen (50 for a channel). */
+  max?: number;
+  /** Said when the limit is reached, when it is not the channel's ("up to 50 at a time"). */
+  limitText?: string;
+  /** The search field, for a dialog that puts the focus there when it opens. */
+  searchRef?: RefObject<HTMLInputElement | null>;
 }) {
   const t = useTranslate(messages);
   const locale = useLocale();
@@ -65,7 +74,7 @@ export function MemberPicker({
   }, [candidates, search, locale]);
   const shown = matches.slice(0, MAX_SHOWN);
   const chosen = useMemo(() => new Set(selected.map((member) => member.accountId)), [selected]);
-  const full = selected.length >= MAX_ADDED_MEMBERS;
+  const full = selected.length >= max;
 
   const toggle = (member: PickedMember) => {
     onChange(
@@ -99,6 +108,7 @@ export function MemberPicker({
         </ul>
       )}
       <input
+        ref={searchRef}
         type="search"
         className="ph-input"
         value={search}
@@ -142,7 +152,7 @@ export function MemberPicker({
       </ul>
       <p id={hintId} className="ph-field__hint bm-picker__hint">
         {full
-          ? t('peopleLimit', { count: MAX_ADDED_MEMBERS })
+          ? (limitText ?? t('peopleLimit', { count: max }))
           : matches.length > MAX_SHOWN
             ? t('morePeopleMatch', { count: MAX_SHOWN })
             : hasNextPage && pages >= MAX_MEMBER_PAGES

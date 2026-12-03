@@ -80,6 +80,11 @@ export const config = {
    * or panel, whatever the server sends. A cell with threads off sends no `kind`, which also hides them. On in development.
    */
   threadsEnabled: import.meta.env.VITE_THREADS_ENABLED === 'true',
+  /**
+   * Feature flag: DMs and group DMs (Phase 2 step 8), with the cells' `Features:DirectMessages`. Off: no direct
+   * messages section, new message dialog or group menu, and DMs the server lists are left out. On in development.
+   */
+  dmsEnabled: import.meta.env.VITE_DMS_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

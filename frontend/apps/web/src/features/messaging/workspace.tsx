@@ -12,12 +12,13 @@ import {
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { RealtimeClient } from '@backroom/realtime';
 import { formatMessageTime } from '@backroom/i18n';
-import { Alert, Button, Icon, SoonButton, Spinner, Status } from '@backroom/ui';
+import { Alert, Button, Icon, MenuButton, SoonButton, Spinner, Status, type MenuEntry } from '@backroom/ui';
 import { CellSignInPendingError, CellSignInPrompt, CellUnavailableError, useAuth } from '@/features/auth';
 import { config } from '@/config';
 import { ApiError } from '@/shared/http';
 import { useLocale, useTranslate } from '@/shared/locale';
 import {
+  MAX_DM_PEOPLE,
   useMessagingApiFactory,
   type Cell,
   type Channel,
@@ -27,10 +28,11 @@ import {
   type ReadState,
 } from './api';
 import { ChannelMark } from './channel-mark';
-import { ChannelSidebar, type ChannelsState } from './channel-sidebar';
+import { ChannelSidebar, type ChannelsState, type DirectMessagesSection } from './channel-sidebar';
 import { Composer, type ComposerHandle } from './composer';
 import { isConversationGone } from './conversation-errors';
 import { CreateChannelDialog } from './create-channel-dialog';
+import { directTitle, isDirectKind, participantNames, SIDEBAR_NAMES } from './direct-messages';
 import { DeleteMessageDialog } from './delete-message-dialog';
 import {
   applyEditThroughRow,
@@ -125,6 +127,20 @@ const ThreadPanel = lazy(() =>
 /** The permission to pin and unpin messages (docs/contracts/phase-2.md, "Pins"); the server checks it again. */
 const PIN_PERMISSION = 'messages.pin';
 
+/** The dialogs of direct messages (new message, add people, convert, leave): loaded when the first one is opened. */
+const NewMessageDialog = lazy(() =>
+  import('./dm-dialogs').then(({ NewMessageDialog: dialog }) => ({ default: dialog })),
+);
+const ConvertToChannelDialog = lazy(() =>
+  import('./dm-dialogs').then(({ ConvertToChannelDialog: dialog }) => ({ default: dialog })),
+);
+const LeaveGroupDialog = lazy(() =>
+  import('./dm-dialogs').then(({ LeaveGroupDialog: dialog }) => ({ default: dialog })),
+);
+
+/** The permission to create private channels, which converting a group message into one needs. */
+const CREATE_PRIVATE_PERMISSION = 'channels.create-private';
+
 /** The channel's details and what can be done with it: loaded when it is first opened. */
 const ChannelInfoDialog = lazy(() =>
   import('./channel-info-dialog').then(({ ChannelInfoDialog: dialog }) => ({ default: dialog })),
@@ -165,6 +181,8 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   const [chosen, setChosen] = useState<Channel | undefined>();
   const [creating, setCreating] = useState(false);
   const [browsing, setBrowsing] = useState(false);
+  /** The new message dialog: for a new conversation, or adding people to a group (a new group with them). */
+  const [messageDialog, setMessageDialog] = useState<{ addTo: Channel | undefined } | undefined>();
   /** The channel whose info is open. */
   const [infoFor, setInfoFor] = useState<string | undefined>();
   /** Said once, politely, when the open channel was taken away. */
@@ -177,7 +195,15 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   // The open channel is chosen once, not derived from the list: it stays open when it leaves the list (an archived
   // channel does), so its banner and its info can still be reached.
   if (!chosen && first) setChosen(first);
-  const selected = chosen ?? first;
+  // The list's copy is the newer one (a group message converted into a private channel changes its kind there).
+  // Its object changes only with what the view shows of it (id, kind, name, people), not with every read state.
+  const listed = chosen && channels.channels.find((channel) => channel.id === chosen.id);
+  const listedPeople = listed?.participantAccountIds?.join(',');
+  const selected = useMemo(
+    () => listed ?? chosen ?? first,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [listed?.id, listed?.kind, listed?.name, listedPeople, chosen, first],
+  );
   const selectedId = selected?.id;
   // The open channel's read state comes from the list (it changes with every read), not from the chosen object.
   const selectedReadState = useMemo(
@@ -303,6 +329,73 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
       ),
     [organizationMembers.data],
   );
+  const channelList = useMemo(
+    () => channels.channels.filter((channel) => !isDirectKind(channel.kind)),
+    [channels.channels],
+  );
+  const directList = useMemo(
+    () => channels.channels.filter((channel) => isDirectKind(channel.kind)),
+    [channels.channels],
+  );
+  const channelsState = useMemo<ChannelsState>(
+    () => ({ ...channels, channels: channelList }),
+    [channels, channelList],
+  );
+  /** What a conversation is called where it is named alone (the followed threads): a DM by its person. */
+  const conversationTitle = useCallback(
+    (conversation: Channel) =>
+      isDirectKind(conversation.kind)
+        ? directTitle(
+            participantNames(conversation.participantAccountIds, (id) => memberNames.get(id), t),
+            t,
+            SIDEBAR_NAMES,
+            conversation.kind === 'dm' ? 'dm' : 'group_dm',
+          )
+        : conversation.name,
+    [memberNames, t],
+  );
+  const nameOfMember = useCallback((accountId: string) => memberNames.get(accountId), [memberNames]);
+  const directMessages = useMemo<DirectMessagesSection | undefined>(
+    () =>
+      config.dmsEnabled
+        ? {
+            conversations: directList,
+            describe: (conversation) => {
+              const names = participantNames(conversation.participantAccountIds, nameOfMember, t);
+              return conversation.kind === 'group_dm'
+                ? { title: directTitle(names, t, SIDEBAR_NAMES), people: names.length + 1 }
+                : { title: directTitle(names, t, undefined, 'dm'), people: undefined };
+            },
+            onNew: () => {
+              setMessageDialog({ addTo: undefined });
+            },
+          }
+        : undefined,
+    [directList, nameOfMember, t],
+  );
+  // Names of the people in the listed DMs that are not known yet: the next page of members, a few pages at most.
+  const {
+    hasNextPage: moreMembers,
+    isFetchingNextPage: loadingMembers,
+    fetchNextPage: fetchMembers,
+  } = organizationMembers;
+  const unknownParticipant =
+    config.dmsEnabled &&
+    directList.some((conversation) =>
+      (conversation.participantAccountIds ?? []).some((accountId) => !memberNames.has(accountId)),
+    );
+  const memberPages = organizationMembers.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (
+      unknownParticipant &&
+      moreMembers &&
+      !loadingMembers &&
+      memberPages > 0 &&
+      memberPages < MAX_MEMBER_PAGES
+    ) {
+      void fetchMembers();
+    }
+  }, [unknownParticipant, moreMembers, loadingMembers, memberPages, fetchMembers]);
   const threadAuthorName = useCallback(
     (accountId: string) =>
       accountId === liveOwnAccountId ? user.name : (memberNames.get(accountId) ?? t('member')),
@@ -343,11 +436,12 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
         : undefined,
     [threadsMarker.available, threadsMarker.unread, view],
   );
-  const namesKey = channels.channels.map((channel) => channel.name).join('\u0000');
+  // Only the names of channels: a direct message has none.
+  const namesKey = channelList.map((channel) => channel.name).join('\u0000');
   const channelNames = useMemo(() => (namesKey === '' ? [] : namesKey.split('\u0000')), [namesKey]);
   const otherNames = useMemo(
-    () => channelNames.filter((_, index) => channelIds[index] !== selectedId),
-    [channelNames, channelIds, selectedId],
+    () => channelList.filter((channel) => channel.id !== selectedId).map((channel) => channel.name),
+    [channelList, selectedId],
   );
 
   return (
@@ -373,9 +467,10 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
         <div className="bm-side">
           <ChannelSidebar
             organizationName={organization.name}
-            state={channels}
+            state={channelsState}
             selectedId={view === 'threads' ? undefined : selectedId}
             threads={threadsEntry}
+            directMessages={directMessages}
             onSelect={select}
             onAdd={() => {
               setCreating(true);
@@ -400,6 +495,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
                 api={api}
                 orgId={orgId}
                 conversation={conversationOf}
+                titleOf={conversationTitle}
                 authorName={threadAuthorName}
                 locale={locale}
                 onOpen={openFollowedThread}
@@ -428,6 +524,9 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               onThreadChange={setOpenThreadId}
               threadRequest={threadRequest}
               onThreadRequestHandled={clearThreadRequest}
+              onAddPeople={(conversation) => {
+                setMessageDialog({ addTo: conversation });
+              }}
             />
           ) : (
             !channels.loading && !channels.failed && <p className="ph-muted bm-empty">{t('selectChannel')}</p>
@@ -454,6 +553,35 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
             setBrowsing(false);
           }}
         />
+      )}
+      {messageDialog && config.dmsEnabled && (
+        <Suspense fallback={null}>
+          <NewMessageDialog
+            api={api}
+            orgId={orgId}
+            ownAccountId={liveOwnAccountId}
+            keep={
+              messageDialog.addTo
+                ? {
+                    accountIds: messageDialog.addTo.participantAccountIds ?? [],
+                    names: participantNames(messageDialog.addTo.participantAccountIds, nameOfMember, t),
+                  }
+                : undefined
+            }
+            onClose={() => {
+              setMessageDialog(undefined);
+            }}
+            onOpened={(conversation) => {
+              void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
+              clearActivity(conversation.id);
+              setChosen(conversation);
+              setDropped(undefined);
+              setView('channel');
+              setNotice('');
+              setMessageDialog(undefined);
+            }}
+          />
+        </Suspense>
       )}
       {creating && (
         <CreateChannelDialog
@@ -483,7 +611,14 @@ function useChannels(api: MessagingApi, orgId: string): ChannelsState {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next ?? undefined,
   });
-  const channels = useMemo(() => query.data?.pages.flatMap((page) => page.conversations) ?? [], [query.data]);
+  // Direct messages the server lists are left out while their flag is off here.
+  const channels = useMemo(
+    () =>
+      (query.data?.pages.flatMap((page) => page.conversations) ?? []).filter(
+        (conversation) => config.dmsEnabled || !isDirectKind(conversation.kind),
+      ),
+    [query.data],
+  );
   const { refetch, fetchNextPage } = query;
   return {
     channels,
@@ -521,6 +656,7 @@ function ChannelView({
   onThreadChange,
   threadRequest,
   onThreadRequestHandled,
+  onAddPeople,
 }: {
   api: MessagingApi;
   orgId: string;
@@ -550,6 +686,8 @@ function ChannelView({
   /** A thread chosen in the followed threads, to open in the panel (once the channel view is there). */
   threadRequest: ThreadRequest | undefined;
   onThreadRequestHandled: () => void;
+  /** Add people to this group message: opens the new message dialog for a new group with them. */
+  onAddPeople: (conversation: Channel) => void;
 }) {
   const t = useTranslate(messages);
   const { user } = useAuth();
@@ -561,8 +699,10 @@ function ChannelView({
   // The channel's kind, archive state and member count; the messages do not wait for it.
   const detail = useConversation(api, orgId, channel.id);
   const info = detail.data;
-  const name = info?.name ?? channel.name;
-  const isPrivate = (info?.kind ?? channel.kind) === 'private_channel';
+  const kind = info?.kind ?? channel.kind;
+  const isDirect = config.dmsEnabled && isDirectKind(kind);
+  const isGroup = isDirect && kind === 'group_dm';
+  const isPrivate = kind === 'private_channel';
   const archived = info ? info.archivedAt !== null : false;
   // A public channel read without having joined it: no composer, a bar to join instead.
   const previewing = !joined && info !== undefined && info.role === null && info.kind === 'public_channel';
@@ -591,6 +731,16 @@ function ChannelView({
         ?.accountId,
     [members.data, user.accountId, user.email],
   );
+  // A DM or group message is called by its people; the list's copy of them is the newer one.
+  const participants = channel.participantAccountIds ?? info?.participantAccountIds;
+  const name = isDirect
+    ? directTitle(
+        participantNames(participants, (accountId) => names.get(accountId), t),
+        t,
+        undefined,
+        kind === 'dm' ? 'dm' : 'group_dm',
+      )
+    : (info?.name ?? channel.name);
   const mentionName = useCallback((accountId: string) => names.get(accountId), [names]);
   const authorName = useCallback((accountId: string) => names.get(accountId) ?? t('member'), [names, t]);
   /** Own messages carry the account's name, as everyone else sees them. */
@@ -1030,7 +1180,7 @@ function ChannelView({
   // Pins (Phase 2 step 10): off without their flag, and the button is offered only to people with `messages.pin` (the
   // server checks it again: a refusal puts the pin back and says so). The pin is shown at once and taken back if
   // refused. One request at a time per message: a press meanwhile does nothing.
-  const permissions = useMyPermissions(api, orgId, config.messagePinsEnabled);
+  const permissions = useMyPermissions(api, orgId, config.messagePinsEnabled || isGroup);
   const canPin = permissions.data?.includes(PIN_PERMISSION) === true;
   const pinsBusy = useRef(new Set<string>());
   const togglePin = useCallback(
@@ -1353,13 +1503,65 @@ function ChannelView({
     [canPin, threadId, togglePin],
   );
 
+  // The group message's menu. Adding people makes a new group, so it is offered while the group has room (a group
+  // has 8 other people at most); converting needs "channels.create-private", offered unless the list of the
+  // person's permissions says they lack it (the server checks it again).
+  const [groupDialog, setGroupDialog] = useState<'convert' | 'leave'>();
+  const canConvert = permissions.data ? permissions.data.includes(CREATE_PRIVATE_PERMISSION) : true;
+  const room = (participants?.length ?? 0) < MAX_DM_PEOPLE;
+  const groupMenu = useMemo<MenuEntry[]>(
+    () => [
+      ...(room
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'add',
+              label: t('addPeople'),
+              onSelect: () => {
+                onAddPeople(channel);
+              },
+            },
+          ]
+        : []),
+      ...(canConvert
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'convert',
+              label: t('convertTitle'),
+              onSelect: () => {
+                setGroupDialog('convert');
+              },
+            },
+          ]
+        : []),
+      { kind: 'separator' as const, id: 'sep' },
+      {
+        kind: 'item' as const,
+        id: 'leave',
+        label: t('leaveGroup'),
+        danger: true,
+        onSelect: () => {
+          setGroupDialog('leave');
+        },
+      },
+    ],
+    [room, canConvert, channel, onAddPeople, t],
+  );
+
   return (
     <>
       <header className="bm-header">
         <h2 className="bm-header__title">
-          <ChannelMark isPrivate={isPrivate} label={t('privateChannel')} /> {name}
+          {isDirect ? (
+            name
+          ) : (
+            <>
+              <ChannelMark isPrivate={isPrivate} label={t('privateChannel')} /> {name}
+            </>
+          )}
         </h2>
-        {info && (
+        {info && !(isDirect && !isGroup) && (
           <span className="ph-muted bm-header__count">
             {info.memberCount === 1 ? t('memberCountOne') : t('memberCount', { count: info.memberCount })}
           </span>
@@ -1378,15 +1580,27 @@ function ChannelView({
             <Icon name="pin" size={12} /> {t('pins')}
           </button>
         )}
-        <button
-          type="button"
-          className="bm-header__button"
-          onClick={() => {
-            onInfoOpenChange(true);
-          }}
-        >
-          {t('channelInfo')}
-        </button>
+        {isGroup ? (
+          <MenuButton
+            label={t('groupOptions')}
+            buttonClassName="bm-header__button"
+            button={<Icon name="more" size={14} />}
+            placement="below"
+            entries={groupMenu}
+          />
+        ) : (
+          !isDirect && (
+            <button
+              type="button"
+              className="bm-header__button"
+              onClick={() => {
+                onInfoOpenChange(true);
+              }}
+            >
+              {t('channelInfo')}
+            </button>
+          )
+        )}
       </header>
       {pinsAvailable && pinsOpen && (
         <Suspense fallback={null}>
@@ -1459,7 +1673,9 @@ function ChannelView({
               onGoToFirst={firstUnread ? goToFirstUnread : undefined}
             />
           )}
-          {rows.length === 0 && <p className="ph-muted bm-empty">{t('emptyChannel')}</p>}
+          {rows.length === 0 && (
+            <p className="ph-muted bm-empty">{t(isDirect ? 'emptyDm' : 'emptyChannel')}</p>
+          )}
           <MessageList
             channelName={name}
             rows={rows}
@@ -1568,6 +1784,9 @@ function ChannelView({
             onTyping={notifyTyping}
             focusOnMount={joinedFromBar}
             channelName={name}
+            {...(isDirect
+              ? { label: t('dmComposerLabel', { name }), placeholder: t('dmPlaceholder', { name }) }
+              : {})}
             onEditLast={editEnabled ? editNewest : undefined}
             reply={replyBar}
             onCancelReply={cancelReply}
@@ -1597,7 +1816,50 @@ function ChannelView({
           />
         </>
       ) : null}
-      {infoOpen && (
+      {groupDialog === 'convert' && (
+        <Suspense fallback={null}>
+          <ConvertToChannelDialog
+            api={api}
+            orgId={orgId}
+            conversationId={channel.id}
+            existingNames={otherNames}
+            onClose={() => {
+              setGroupDialog(undefined);
+            }}
+            onConverted={() => {
+              // The live event says the same, but it is a hint: the list and the details are read again.
+              void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
+              void queryClient.invalidateQueries({ queryKey: conversationKey(orgId, channel.id) });
+              setGroupDialog(undefined);
+            }}
+            onGone={() => {
+              onGone(channel.id);
+            }}
+          />
+        </Suspense>
+      )}
+      {groupDialog === 'leave' && (
+        <Suspense fallback={null}>
+          <LeaveGroupDialog
+            api={api}
+            orgId={orgId}
+            conversationId={channel.id}
+            onClose={() => {
+              setGroupDialog(undefined);
+            }}
+            onLeaving={() => {
+              onLeaving(channel.id, true);
+            }}
+            onLeaveFailed={() => {
+              onLeaving(channel.id, false);
+            }}
+            onLeft={() => {
+              onGone(channel.id);
+            }}
+          />
+        </Suspense>
+      )}
+      {infoOpen && !isDirect && (
         <Suspense fallback={null}>
           <ChannelInfoDialog
             api={api}
