@@ -7,6 +7,7 @@ using Backroom.BuildingBlocks.Application.Persistence;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Sync;
+using Backroom.Modules.Messaging.Infrastructure;
 using Backroom.Modules.Messaging.Contracts;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
@@ -20,6 +21,27 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 [Collection(CellCollection.Name)]
 public sealed class SyncSnapshotTests(PostgresDatabase database, KeycloakRealm keycloak) : SyncTestBase(database, keycloak)
 {
+    private readonly IsolationRecorder _isolation = new();
+
+    protected override void ConfigureCellServices(IServiceCollection services)
+    {
+        services.AddSingleton(_isolation);
+        services.AddScoped<ISyncStore>(provider => new RecordingSyncStore(
+            new SyncStore(provider.GetRequiredService<DatabaseSession>()), provider.GetRequiredService<DatabaseSession>(), provider.GetRequiredService<IsolationRecorder>()));
+    }
+
+    [Fact]
+    public async Task Routes_TheSnapshotRunsInRepeatableReadAndTheDeltaInTheDefaultAsync()
+    {
+        var (organizationId, _, _, _) = await ChannelWithBobAsync();
+
+        (await OkAsync(SnapshotAsync(organizationId, Bob))).Should().NotBeNull();
+        _isolation.Levels.Should().NotBeEmpty().And.OnlyContain(level => level == "repeatable read", "the snapshot route must begin its unit of work in REPEATABLE READ");
+        _isolation.Levels.Clear();
+
+        (await OkAsync(SyncAsync(organizationId, Bob))).Should().NotBeNull();
+        _isolation.Levels.Should().NotBeEmpty().And.OnlyContain(level => level == "read committed");
+    }
     [Fact]
     public async Task Snapshot_FirstPage_HasTheConversationsFollowedThreadsOpenMentionsAndTheFeedCursorAsync()
     {

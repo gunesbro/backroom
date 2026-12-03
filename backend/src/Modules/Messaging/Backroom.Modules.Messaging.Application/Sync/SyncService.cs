@@ -111,9 +111,28 @@ internal sealed partial class SyncService(
             var rows = await sync.ListActivityAsync(organizationId, accountId, feedSeq, pageSize + 1, cancellationToken);
             var more = rows.Count > pageSize;
             var scanned = more ? rows.Take(pageSize).ToList() : rows;
+
+            // A person's numbers are gapless (the cursor row is advanced under its lock and only retention deletes, oldest first), so a row that does
+            // not follow the previous one means rows are gone (retention running while the walk is under way): resync, never skip silently.
+            for (var index = 0; index < scanned.Count; index++)
+            {
+                if (scanned[index].FeedSeq != feedSeq + index + 1)
+                {
+                    LogResync(logger, organizationId, accountId, "gap");
+                    return MessageService.ResyncRequired;
+                }
+            }
+
             if (scanned.Count > 0)
             {
                 cursor = scanned[^1].FeedSeq;
+            }
+
+            // The feed ends where the cursor row says (read before the rows, so new rows can only add to it): rows missing at its end are gone too.
+            if (!more && cursor < position.LastSeq)
+            {
+                LogResync(logger, organizationId, accountId, "gap");
+                return MessageService.ResyncRequired;
             }
 
             activity = await FilterAsync(organizationId, accountId, scanned, cancellationToken);
@@ -225,6 +244,7 @@ internal sealed partial class SyncService(
         {
             if (row.ConversationId is not { } conversationId || string.Equals(row.Kind, ActivityKinds.InvitationAccepted, StringComparison.Ordinal))
             {
+                // No conversation to check: such a row is kept below only if it is an invitation_accepted one.
                 continue;
             }
 
@@ -240,11 +260,13 @@ internal sealed partial class SyncService(
         var kept = new List<SyncActivity>(rows.Count);
         foreach (var row in rows)
         {
-            if (row.ConversationId is not { } conversationId || string.Equals(row.Kind, ActivityKinds.InvitationAccepted, StringComparison.Ordinal))
+            if (string.Equals(row.Kind, ActivityKinds.InvitationAccepted, StringComparison.Ordinal))
             {
                 kept.Add(row);
             }
-            else if (string.Equals(row.Kind, ActivityKinds.Removed, StringComparison.Ordinal) ? !member.Contains(conversationId) : readable.Contains(conversationId))
+            // Fail closed: only invitation_accepted names no conversation (the table has a check for it); any other row without one is dropped.
+            else if (row.ConversationId is { } conversationId
+                && (string.Equals(row.Kind, ActivityKinds.Removed, StringComparison.Ordinal) ? !member.Contains(conversationId) : readable.Contains(conversationId)))
             {
                 kept.Add(row);
             }

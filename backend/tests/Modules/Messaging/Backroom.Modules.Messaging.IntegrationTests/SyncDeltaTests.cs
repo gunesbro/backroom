@@ -305,6 +305,59 @@ public sealed class SyncDeltaTests(PostgresDatabase database, KeycloakRealm keyc
     }
 
     [Fact]
+    public async Task Delta_ARowMissingFromTheMiddleOrTheStartOfTheNextPage_AsksForAFullResyncAsync()
+    {
+        var (organizationId, _, _, bob) = await ChannelWithBobAsync();
+        await SeedFeedAsync(organizationId, bob, 5);
+        await ExecuteAsync("DELETE FROM messaging.activity WHERE org_id = $1 AND account_id = $2 AND seq = 3", organizationId, bob);
+
+        await AssertResyncAsync(organizationId, CursorOf(0));
+        await AssertResyncAsync(organizationId, CursorOf(2));
+        using var after = await SyncAsync(organizationId, Bob, $"?since={CursorOf(3)}");
+        after.StatusCode.Should().Be(HttpStatusCode.OK, "rows 4 and 5 follow the cursor without a gap");
+
+        await ExecuteAsync("DELETE FROM messaging.activity WHERE org_id = $1 AND account_id = $2 AND seq = 5", organizationId, bob);
+        await AssertResyncAsync(organizationId, CursorOf(3));
+    }
+
+    [Fact]
+    public async Task ActivityTable_RefusesARowWithoutAConversationExceptInvitationAcceptedAsync()
+    {
+        var (organizationId, _, _, bob) = await ChannelWithBobAsync();
+        var insert = "INSERT INTO messaging.activity (org_id, account_id, seq, kind, conversation_id, actor_account_id, created_at) VALUES ($1, $2, $3, $4, NULL, $2, now())";
+
+        await ExecuteAsync(insert, organizationId, bob, 1L, "invitation_accepted");
+        var refused = async () => await ExecuteAsync(insert, organizationId, bob, 2L, "mention");
+
+        (await refused.Should().ThrowAsync<Npgsql.PostgresException>()).Which.ConstraintName.Should().Be("activity_conversation_check");
+    }
+
+    [Fact]
+    public async Task Delta_ARowWithoutAConversationThatIsNotInvitationAccepted_IsDroppedAndTheCursorStillAdvancesAsync()
+    {
+        var (organizationId, _, _, bob) = await ChannelWithBobAsync();
+        await SeedFeedAsync(organizationId, bob, 1);
+        await ExecuteAsync("ALTER TABLE messaging.activity DROP CONSTRAINT activity_conversation_check");
+        try
+        {
+            await ExecuteAsync(
+                "INSERT INTO messaging.activity (org_id, account_id, seq, kind, conversation_id, actor_account_id, created_at) VALUES ($1, $2, 2, 'mention', NULL, $2, now())",
+                organizationId, bob);
+            await ExecuteAsync("UPDATE messaging.activity_cursors SET last_seq = 2 WHERE org_id = $1 AND account_id = $2", organizationId, bob);
+
+            var page = await OkAsync(SyncAsync(organizationId, Bob));
+
+            page["activity"]!.AsArray().Select(row => row!["kind"]!.GetValue<string>()).Should().Equal(["invitation_accepted"]);
+            page["cursor"]!.GetValue<string>().Should().Be(CursorOf(2));
+        }
+        finally
+        {
+            await ExecuteAsync("DELETE FROM messaging.activity WHERE conversation_id IS NULL AND kind <> 'invitation_accepted'");
+            await ExecuteAsync("ALTER TABLE messaging.activity ADD CONSTRAINT activity_conversation_check CHECK (conversation_id IS NOT NULL OR kind = 'invitation_accepted')");
+        }
+    }
+
+    [Fact]
     public async Task Delta_APageTokenWhereACursorIsExpectedAndTheOtherWayRound_IsNotAcceptedAsTheOtherKindAsync()
     {
         var (organizationId, channelId, _, bob) = await ChannelWithBobAsync();

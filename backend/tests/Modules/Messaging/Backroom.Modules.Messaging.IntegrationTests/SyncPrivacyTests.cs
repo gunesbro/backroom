@@ -40,7 +40,7 @@ public sealed class SyncPrivacyTests(PostgresDatabase database, KeycloakRealm ke
     }
 
     [Fact]
-    public async Task Delta_ARemovedRowOfAPersonWhoIsBackInTheConversation_IsSkippedAsyncAsync()
+    public async Task Delta_ARemovedRowOfAPersonWhoIsBackInTheConversation_IsSkippedAsync()
     {
         var organizationId = await ProvisionForAsync(Alice);
         await AddMemberAsync(organizationId, Bob, "member");
@@ -60,6 +60,56 @@ public sealed class SyncPrivacyTests(PostgresDatabase database, KeycloakRealm ke
 
         page["activity"]!.AsArray().Should().BeEmpty("the removal row is stale: the person is an open member again");
         ConversationIds(page).Should().Equal(privateId);
+        page["cursor"]!.GetValue<string>().Should().Be(CursorOf(1));
+    }
+
+    [Fact]
+    public async Task Delta_ThreadReplyAndThreadMentionRows_AreNotReturnedAfterThePersonLeftTheParentPrivateChannelAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, "member");
+        var bob = await AccountAsync(Bob);
+        var privateId = await CreatePrivateChannelAsync(organizationId, Alice, "secret", bob);
+        var root = (await SendMessageAsync(organizationId, privateId, Alice, "root"))["id"]!.GetValue<Guid>();
+        await ReplyInThreadAsync(organizationId, privateId, root, Bob, MentionBlocks("mine"));
+        await ReplyInThreadAsync(organizationId, privateId, root, Alice, MentionBlocks("plain follow-up"));
+        await ReplyInThreadAsync(organizationId, privateId, root, Alice, MentionBlocks("look", bob));
+        await PumpAsync<MessagePosted, MessagePostedFeedHandler>(organizationId);
+        Kinds(await FeedAsync(organizationId, bob)).Should().Contain(ActivityKinds.ThreadReply).And.Contain(ActivityKinds.Mention);
+        (await OkAsync(SyncAsync(organizationId, Bob)))["activity"]!.AsArray().Should().NotBeEmpty("while the person is a member the rows are returned");
+        using (await RequestAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/conversations/{privateId}/members/{bob}", Alice))
+        {
+        }
+
+        var page = await OkAsync(SyncAsync(organizationId, Bob));
+
+        page["activity"]!.AsArray().Should().BeEmpty("the thread is read through its parent, which the person left");
+        page["cursor"]!.GetValue<string>().Should().Be(CursorOf((await FeedAsync(organizationId, bob))[^1].Seq));
+    }
+
+    [Fact]
+    public async Task Delta_ADirectMessageRow_IsNotReturnedAfterThePersonLeftTheGroupDirectMessageAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, "member");
+        var bob = await AccountAsync(Bob);
+        var carol = await AddSilentMemberAsync(organizationId);
+        using var opened = await PostAsync($"/api/v1/orgs/{organizationId}/dms", Alice, new { accountIds = new[] { bob, carol } });
+        opened.EnsureSuccessStatusCode();
+        var group = (await ReadJsonAsync(opened))["id"]!.GetValue<Guid>();
+        await SendMessageAsync(organizationId, group, Alice, "hello group");
+        await PumpAsync<MessagePosted, MessagePostedFeedHandler>(organizationId);
+        Kinds(await FeedAsync(organizationId, bob)).Should().Equal(ActivityKinds.DirectMessage);
+        (await OkAsync(SyncAsync(organizationId, Bob)))["activity"]!.AsArray().Should().ContainSingle();
+        using (var left = await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{group}/leave", Bob, new { }))
+        {
+            left.EnsureSuccessStatusCode();
+        }
+
+        var page = await OkAsync(SyncAsync(organizationId, Bob));
+
+        page["activity"]!.AsArray().Should().BeEmpty("a person who left a group direct message reads nothing of it");
+        ConversationIds(page).Should().BeEmpty();
         page["cursor"]!.GetValue<string>().Should().Be(CursorOf(1));
     }
 

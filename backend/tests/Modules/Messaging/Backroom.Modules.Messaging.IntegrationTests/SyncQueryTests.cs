@@ -94,6 +94,55 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
         caughtUp.P95.Should().BeLessThan(800);
     }
 
+    [Fact]
+    public async Task Sync_WhenEveryConversationHasMoreUnreadThanTheCap_StaysInsideTheBudgetsAsync()
+    {
+        const int UnreadConversations = 500;
+        const int Messages = 150;
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, "member");
+        var writer = await AccountAsync(Alice);
+        var reader = await AccountAsync(Bob);
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.conversations (id, org_id, kind, name, name_key, created_by, created_at, member_count, change_seq, last_message_seq, last_message_at)
+            SELECT gen_random_uuid(), $1, 'public_channel', 'c' || i, 'c' || i, $2, now() - interval '1 day', 2, $4, $4, now() - make_interval(mins => i)
+            FROM generate_series(1, $3) AS i
+            """,
+            organizationId, writer, UnreadConversations, (long)Messages);
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.conversation_members (org_id, conversation_id, account_id, role, joined_at, joined_seq, added_by)
+            SELECT $1, c.id, a.id, 'member', now() - interval '1 day', 0, $2
+            FROM messaging.conversations c CROSS JOIN (VALUES ($2::uuid), ($3::uuid)) AS a(id)
+            WHERE c.org_id = $1 AND c.name LIKE 'c%'
+            """,
+            organizationId, writer, reader);
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
+            SELECT gen_random_uuid(), $1, c.id, n, n, $2, gen_random_uuid(), 'seeded',
+                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - interval '1 day'
+            FROM messaging.conversations c CROSS JOIN generate_series(1, $3) AS n
+            WHERE c.org_id = $1 AND c.name LIKE 'c%'
+            """,
+            organizationId, writer, Messages);
+        await ExecuteAsync("VACUUM ANALYZE messaging.messages");
+        await ExecuteAsync("ANALYZE messaging.conversations");
+        await ExecuteAsync("ANALYZE messaging.conversation_members");
+
+        void AssertCapped(System.Text.Json.Nodes.JsonNode page) =>
+            page["conversations"]!.AsArray().Should().HaveCount(UnreadConversations)
+                .And.OnlyContain(item => item!["readState"]!["unreadCount"]!.GetValue<int>() == 100, "the unread count stops at the cap of 100");
+        var delta = await MeasureAsync(async () => AssertCapped(await OkAsync(SyncAsync(organizationId, Bob, "?limit=500"))));
+        var snapshot = await MeasureAsync(async () => AssertCapped(await OkAsync(SnapshotAsync(organizationId, Bob, "?limit=500"))));
+        TestContext.Current.TestOutputHelper?.WriteLine(Describe("Delta compact state, 500 conversations with 150 unread each (capped at 100)", delta));
+        TestContext.Current.TestOutputHelper?.WriteLine(Describe("Snapshot first page, 500 conversations with 150 unread each (capped at 100)", snapshot));
+
+        delta.P95.Should().BeLessThan(300, "the contract's p95 for a delta is 150 ms");
+        snapshot.P95.Should().BeLessThan(800, "the contract's p95 for a snapshot page of 500 conversations is 400 ms");
+    }
+
     private static string Describe(string what, Timings timings) =>
         string.Create(CultureInfo.InvariantCulture, $"{what}, {Runs} runs: p50 {timings.P50:F1} ms, p95 {timings.P95:F1} ms, max {timings.Max:F1} ms");
 
