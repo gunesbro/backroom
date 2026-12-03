@@ -32,6 +32,43 @@ async function hashAccount(accountId: string): Promise<string | undefined> {
     .slice(0, 32);
 }
 
+const CLEARED_PREFIX = 'backroom-cache-cleared-';
+
+function defaultMarkerStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decides what a final clear (`clearIsFinal`) means for a sign-in. A marker older than the sign-in (the time the
+ * person authenticated, in ms) is removed ('lifted'): the clear belongs to an earlier session. Any other marker, or a
+ * sign-in time that is unknown, keeps the account closed ('pending'): the clear came after this sign-in, as when
+ * another tab signed out. No marker: 'none'.
+ */
+export async function settleFinalClear(options: {
+  accountId: string;
+  signedInAt?: number | undefined;
+  markerStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+}): Promise<'none' | 'lifted' | 'pending'> {
+  const hash = await hashAccount(options.accountId);
+  const storage = options.markerStorage === undefined ? defaultMarkerStorage() : options.markerStorage;
+  if (hash === undefined || !storage) return 'none';
+  try {
+    const value = storage.getItem(`${CLEARED_PREFIX}${hash}`);
+    if (value === null) return 'none';
+    const clearedAt = Number.parseInt(value, 10);
+    if (options.signedInAt === undefined || !Number.isFinite(clearedAt) || clearedAt >= options.signedInAt)
+      return 'pending';
+    storage.removeItem(`${CLEARED_PREFIX}${hash}`);
+    return 'lifted';
+  } catch {
+    return 'pending';
+  }
+}
+
 /** One operation at a time per database across tabs; an in-tab queue where Web Locks are missing. */
 const queues = new Map<string, Promise<unknown>>();
 function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -71,6 +108,7 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
   const dbName = hash === undefined ? undefined : `backroom-cache-${hash}`;
   const lockName = dbName ?? `backroom-cache-memory-${String(++instanceCounter)}`;
   const markerKey = hash === undefined ? undefined : `backroom-cache-purge-${hash}`;
+  const clearedKey = hash === undefined ? undefined : `${CLEARED_PREFIX}${hash}`;
   const markers =
     options.markerStorage !== undefined
       ? options.markerStorage
@@ -92,6 +130,17 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
   let retryRound = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingDelete = readMarker();
+
+  function readCleared(): string | null {
+    try {
+      return clearedKey === undefined ? null : (markers?.getItem(clearedKey) ?? null);
+    } catch {
+      return null;
+    }
+  }
+  /** Under a final clear the marker is never acknowledged: a store that finds one is closed, whenever it was created. */
+  const acknowledgedClear = options.clearIsFinal ? null : readCleared();
+  let dead = false;
 
   function safeLocalStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
     try {
@@ -173,6 +222,10 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
 
   if (!factory || !dbName) {
     fallBack('unavailable');
+  } else if (options.clearIsFinal && readCleared() !== null) {
+    // Cleared for good and not signed in since: no database is opened, whatever is asked of this store.
+    dead = true;
+    dormant = true;
   } else {
     await settlePending();
     const opened = pendingDelete ? undefined : await openIdb();
@@ -235,6 +288,7 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
           backend.close();
           backend = createMemoryBackend();
           dormant = factory !== undefined && factory !== null;
+          options.onRemoteClear?.();
           return;
         }
         if (notice.type === 'open') {
@@ -252,7 +306,22 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
     };
   }
 
+  /** Under the lock: a final clear (made by any tab) closes this instance before it can reopen the database. */
+  function clearedElsewhere(): boolean {
+    if (dead) return true;
+    if (!options.clearIsFinal) return false;
+    const marker = readCleared();
+    if (marker === null || marker === acknowledgedClear) return false;
+    dead = true;
+    backend.close();
+    backend = createMemoryBackend();
+    dormant = factory !== undefined && factory !== null;
+    options.onRemoteClear?.();
+    return true;
+  }
+
   async function attempt<T>(op: (tx: Tx) => Promise<T>, giveUp: T, writes: boolean): Promise<T> {
+    if (clearedElsewhere()) return giveUp;
     let quotaRetried = false;
     for (let round = 0; round < 3; round++) {
       if (writes) await wake(true);
@@ -532,6 +601,14 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
 
     clear: () =>
       withLock(lockName, async () => {
+        // The marker first: whoever gets the lock next (any tab) sees it before it could reopen the database.
+        if (options.clearIsFinal && clearedKey !== undefined) {
+          try {
+            markers?.setItem(clearedKey, `${String(Date.now())}-${Math.random().toString(36).slice(2)}`);
+          } catch {
+            // No durable marker; the announcement below still reaches the other tabs.
+          }
+        }
         backend.close();
         backend = createMemoryBackend();
         if (await removeDatabase()) {

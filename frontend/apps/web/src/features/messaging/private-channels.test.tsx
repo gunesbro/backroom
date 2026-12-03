@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import axe from 'axe-core';
@@ -14,7 +15,21 @@ import { createMessagingApi, MessagingApiContext, type ConversationKind } from '
 import { archivedConversationsKey, conversationScopeKey } from './queries';
 import { RealtimeContext } from './realtime-context';
 import { forgetSeqs } from './seq-memory';
+import { closeCaches, openCache, scopeOf, writeList } from './sync/cache';
 import { Workspace } from './workspace';
+
+const flags = vi.hoisted(() => ({ sync: false }));
+vi.mock('@/config', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/config')>();
+  return {
+    config: {
+      ...original.config,
+      get syncEnabled() {
+        return flags.sync;
+      },
+    },
+  };
+});
 
 // Private channels and channel management (Phase 2, step 7): creating, the sidebar, the channel's info, archived
 // channels and the errors, against a cell served by MSW and a live connection the test drives by hand.
@@ -596,6 +611,45 @@ describe('Sidebar and live changes', () => {
     expect(queryClient.getQueryCache().findAll({ queryKey: conversationScopeKey(ORG, 'c-plans') })).toEqual(
       [],
     );
+  });
+
+  it('MembershipChanged_RemovedWithTheCacheOn_DeletesTheChannelsContentFromTheDevice', async () => {
+    flags.sync = true;
+    try {
+      const store = await openCache(OWN_ID);
+      const scope = scopeOf('a', ORG);
+      await store.setCursors(scope, { epoch: 'e1', feedCursor: 'c' });
+      await store.putPage(scope, 'c-plans', [
+        {
+          id: 'm1',
+          seq: 1,
+          versionSeq: 1,
+          clientMessageId: '',
+          authorAccountId: VELI_ID,
+          text: 'secret plans',
+          createdAt: CREATED_AT,
+        },
+      ]);
+      await writeList(store, scope, {
+        conversations: [{ id: 'c-plans', name: 'plans', createdAt: CREATED_AT }],
+        complete: false,
+      });
+      server.use(http.get(`${BASE}/sync`, () => new HttpResponse(null, { status: 503 })));
+      const { realtime } = renderWorkspace();
+      await open('plans', 'Private channel plans');
+      conversations = [general()];
+
+      realtime.emit('MembershipChanged', { orgId: ORG, conversationId: 'c-plans', change: 'removed' });
+
+      await waitFor(async () => {
+        expect(await store.getMessages(scope, 'c-plans')).toBeUndefined();
+      });
+      const { readList } = await import('./sync/cache');
+      expect((await readList(store, scope))?.conversations.map(({ id }) => id)).not.toContain('c-plans');
+    } finally {
+      flags.sync = false;
+      await closeCaches();
+    }
   });
 
   it('MembershipChanged_RemovedThenAddedAgain_JoinsTheGroupAgain', async () => {

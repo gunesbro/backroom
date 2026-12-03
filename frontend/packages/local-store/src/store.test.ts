@@ -1,7 +1,13 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createLocalStore, type Limits, type LocalStore, type MessageLike } from './index.ts';
+import {
+  createLocalStore,
+  settleFinalClear,
+  type Limits,
+  type LocalStore,
+  type MessageLike,
+} from './index.ts';
 
 interface Msg extends MessageLike {
   readonly text: string;
@@ -287,6 +293,63 @@ describe('two tabs on one database', () => {
     expect(tabB.kind).toBe('indexeddb');
     await tabB.putPage('c1', 'a', [msg(2)]);
     expect(await seqsOf(tabA, 'c1', 'a')).toEqual([2]);
+  });
+
+  it('Clear_InOneTab_TellsTheOtherTabsHolderThatItWasCleared', async () => {
+    const factory = new IDBFactory();
+    const tabA = await open(factory);
+    const cleared = vi.fn();
+    const tabB = await createLocalStore<Msg>({
+      accountId: 'acct',
+      indexedDB: factory,
+      onRemoteClear: cleared,
+    });
+    await tabA.clear();
+    await vi.waitFor(() => {
+      expect(cleared).toHaveBeenCalledOnce();
+    });
+    tabB.close();
+  });
+
+  it('Clear_Final_NoTabCanReopenTheDatabaseUntilASignInLiftsIt', async () => {
+    const factory = new IDBFactory();
+    const markers = fakeStorage();
+    const make = () =>
+      createLocalStore<Msg>({
+        accountId: 'acct',
+        indexedDB: factory,
+        markerStorage: markers,
+        clearIsFinal: true,
+      });
+    const tabA = await make();
+    const tabB = await make();
+    await tabA.putPage('c1', 'a', [msg(1)]);
+    await tabB.getMessages('c1', 'a');
+
+    // B's write is queued behind A's clear and gets the lock before B's own message handler could run.
+    const clearing = tabA.clear();
+    const lateWrite = tabB.putPage('c1', 'a', [msg(2)]);
+    await Promise.all([clearing, lateWrite]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(await factory.databases()).toEqual([]);
+    expect(await tabB.getMessages('c1', 'a')).toBeUndefined();
+    await tabA.putPage('c1', 'a', [msg(3)]);
+    expect(await factory.databases()).toEqual([]);
+
+    // A tab created after the clear, without a sign-in after it, starts closed (it does not treat the marker as its own).
+    const tabLate = await make();
+    await tabLate.putPage('c1', 'a', [msg(5)]);
+    expect(await factory.databases()).toEqual([]);
+    const accountId = 'acct';
+    // The sign-in that began before the clear does not lift it (another tab signed out meanwhile); a later one does.
+    expect(await settleFinalClear({ accountId, signedInAt: 1, markerStorage: markers })).toBe('pending');
+    expect(await settleFinalClear({ accountId, signedInAt: Date.now() + 1000, markerStorage: markers })).toBe(
+      'lifted',
+    );
+    const tabC = await make();
+    await tabC.putPage('c1', 'a', [msg(4)]);
+    expect(await seqsOf(tabC, 'c1', 'a')).toEqual([4]);
   });
 
   it('Purge_InOneTab_DropsTheCopyOfAMemoryFallbackTab', async () => {

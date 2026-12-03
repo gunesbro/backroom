@@ -1,0 +1,70 @@
+// The wire shapes of the sync endpoints (docs/contracts/phase-2.md, "Server details (step 14)"). Types only, so the
+// API module can use them without loading the sync code.
+
+export type SyncReadState = { lastReadSeq: number; version: number; seenSeq: number; unreadCount: number };
+
+/** The compact state of one conversation the person is an open member of. */
+export type SyncConversation = {
+  conversationId: string;
+  kind: string;
+  changeSeq: number;
+  lastMessageSeq: number;
+  archived: boolean;
+  readState?: SyncReadState | undefined;
+};
+
+/** One row of the person's activity feed; `kind` is an open set (an unknown kind is ignored). */
+export type FeedRow = {
+  feedSeq: number;
+  kind: string;
+  conversationId?: string | undefined;
+  messageId?: string | undefined;
+  actorAccountId?: string | undefined;
+  createdAt: string;
+};
+
+export type DeltaPage = {
+  epoch: string;
+  activity: FeedRow[];
+  conversations: SyncConversation[];
+  /** The token of the next page (send it as `since`), or null on the last page. */
+  next: string | null;
+  /** Set only on the last page: the cursor to store. */
+  cursor: string | null;
+  pending: boolean;
+  degraded: boolean;
+};
+
+export type SnapshotConversation = {
+  id: string;
+  kind: string;
+  name: string | null;
+  createdAt: string;
+  changeSeq: number;
+  lastMessageSeq: number;
+  archived: boolean;
+  readState?: SyncReadState | undefined;
+  participantAccountIds?: string[] | undefined;
+};
+
+export type SnapshotThread = {
+  threadId: string;
+  conversationId: string;
+  rootMessageId: string;
+  replyCount: number;
+  lastReplyAt: string;
+  readState: { lastReadSeq: number; version: number; unreadCount: number };
+};
+
+export type OpenMention = { conversationId: string; messageId: string; seq: number };
+
+export type SnapshotPage = {
+  epoch: string;
+  cursor: string;
+  conversations: SnapshotConversation[];
+  /** First page only, with `Features:Threads`. */
+  followedThreads?: SnapshotThread[] | undefined;
+  /** First page only, with `Features:ReadState`. */
+  openMentions?: OpenMention[] | undefined;
+  next: string | null;
+};

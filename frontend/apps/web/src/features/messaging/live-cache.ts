@@ -236,6 +236,28 @@ export function applyEditThroughRow(
   return true;
 }
 
+/**
+ * A message the server says changed since the cache last looked (`changed_after`): new, edited or deleted. One the
+ * cache has is replaced if the copy is newer (a tombstone also marks the quotes of it); a new one is put in place by
+ * its `seq`, but only inside the loaded window: an old message that was edited and is not loaded is left to be read
+ * when the history is scrolled, never placed next to newer ones with a gap between.
+ */
+export function applyChangedMessage(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  message: Message,
+  oldestLoadedSeq: number,
+): void {
+  if (findMessage(queryClient, orgId, conversationId, message.id)) {
+    applyMessageChange(queryClient, orgId, conversationId, message);
+    if (message.deletedAt) changeQuotes(queryClient, orgId, conversationId, message.id, deletedQuote);
+    return;
+  }
+
+  if (message.seq >= oldestLoadedSeq) applyLiveMessage(queryClient, orgId, conversationId, message);
+}
+
 /** A live edit: new content, unless the event is not newer than the version the cache has (or the message is gone). */
 export function applyMessageEdited(queryClient: QueryClient, event: MessageEdited): void {
   const conversationId = cacheOf(event);
@@ -778,6 +800,8 @@ export async function catchUpChannel(
       return true;
     }
     let cursor = lastSeenSeq(orgId, channelId);
+    // Every cursor carries the epoch of the pages it comes from (ADR 0011).
+    let epoch = data.pages[0]?.epoch;
     if (cursor === undefined) {
       await queryClient.resetQueries({ queryKey });
       return true;
@@ -785,7 +809,13 @@ export async function catchUpChannel(
     // A fetch already running could return a page without what this finds, and replace it.
     await queryClient.cancelQueries({ queryKey });
     for (let page = 0; page < MAX_CATCH_UP_PAGES; page += 1) {
-      const result = await api.listMessages(orgId, channelId, { after: cursor }, signal);
+      const result = await api.listMessages(
+        orgId,
+        channelId,
+        epoch === undefined ? { after: cursor } : { after: cursor, epoch },
+        signal,
+      );
+      epoch = result.epoch ?? epoch;
       // Pages are newest first; apply oldest first so each one lands at the head.
       if (signal?.aborted) return false;
       for (const message of result.messages.toReversed())

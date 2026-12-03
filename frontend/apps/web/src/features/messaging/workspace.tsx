@@ -90,6 +90,7 @@ import { useReadReporting } from './use-read-reporting';
 import { useReadShortcuts } from './use-read-shortcuts';
 import { TypingIndicator } from './typing-indicator';
 import { useLiveUpdates } from './use-live-updates';
+import { useMessageSync } from './sync/use-sync';
 import { useNotifyTyping } from './use-typing';
 import './messaging.css';
 import './channels.css';
@@ -236,8 +237,11 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   /** Conversations the person is leaving themself: losing them needs no notice. */
   const leaving = useRef(new Set<string>());
   const lostAccess = t('lostAccess');
+  // Set once the sync hook below exists: every removal deletes the conversation's cached content from the device.
+  const purgeStoredRef = useRef<(conversationId: string) => void>(() => undefined);
   const drop = useCallback(
     (conversationId: string) => {
+      purgeStoredRef.current(conversationId);
       const own = leaving.current.delete(conversationId);
       if (!own && selectedRef.current === conversationId) setNotice(lostAccess);
       setDropped(conversationId);
@@ -251,13 +255,28 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     },
     [lostAccess],
   );
+  // The local cache and sync (Phase 2 step 15); inert with its flag off.
+  const sync = useMessageSync({
+    api,
+    cell: organization.cell,
+    orgId,
+    accountId: user.accountId,
+    signedInAt: user.signedInAt,
+    selectedId,
+    onRemoved: drop,
+  });
+  const { purgeStored } = sync;
+  useLayoutEffect(() => {
+    purgeStoredRef.current = purgeStored;
+  });
   /** The server says the conversation cannot be read (any more): forget it and leave it. */
   const gone = useCallback(
     (conversationId: string) => {
       drop(conversationId);
       forgetConversation(queryClient, orgId, conversationId);
+      purgeStored(conversationId);
     },
-    [drop, queryClient, orgId],
+    [drop, queryClient, orgId, purgeStored],
   );
   const noteLeaving = useCallback((conversationId: string, started: boolean) => {
     if (started) leaving.current.add(conversationId);
@@ -292,6 +311,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   const live = useLiveUpdates({
     cell: organization.cell,
     api,
+    sync,
     orgId,
     channelIds,
     selectedId,

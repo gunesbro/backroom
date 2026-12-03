@@ -9,6 +9,11 @@ export type AuthUser = {
   givenName: string;
   /** The account id (the token's `sub`), when the sign-in client knows it; messages are attributed with it. */
   accountId?: string | undefined;
+  /**
+   * When the person authenticated, in ms: the token's `auth_time` or, without it, when the tokens of this sign-in were
+   * first obtained (never a refresh). Used to tell a sign-in that follows a sign-out from one that precedes it.
+   */
+  signedInAt?: number | undefined;
 };
 
 /**

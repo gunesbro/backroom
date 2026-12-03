@@ -9,7 +9,12 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { ConnectionStatus, RealtimeClient } from '@backroom/realtime';
+import type {
+  ConnectionStatus,
+  RealtimeClient,
+  RealtimeEventName,
+  RealtimeListener,
+} from '@backroom/realtime';
 import { useAuth } from '@/features/auth';
 import { useActivityReporting } from '@/features/presence';
 import {
@@ -31,6 +36,7 @@ import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } 
 import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './threads-list';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
+import type { MessageSync } from './sync/use-sync';
 
 /**
  * Channel groups joined at most: the hub allows 60 subscribe calls per 10 s per connection, and one is the
@@ -72,6 +78,7 @@ function useRealtimeClient(cell: Cell): RealtimeClient | null {
 export function useLiveUpdates({
   cell,
   api,
+  sync,
   orgId,
   channelIds,
   selectedId,
@@ -83,6 +90,8 @@ export function useLiveUpdates({
 }: {
   cell: Cell;
   api: MessagingApi;
+  /** The local cache and sync: a reconnect syncs first, and live events wait for a sync that is under way. */
+  sync: MessageSync;
   orgId: string;
   channelIds: readonly string[];
   selectedId: string | undefined;
@@ -112,6 +121,7 @@ export function useLiveUpdates({
   // Handlers read the latest values through a ref, so they are registered once per connection.
   const latest = useRef({
     api,
+    sync,
     orgId,
     selectedId,
     threadId,
@@ -124,6 +134,7 @@ export function useLiveUpdates({
   useLayoutEffect(() => {
     latest.current = {
       api,
+      sync,
       orgId,
       selectedId,
       threadId,
@@ -259,17 +270,25 @@ export function useLiveUpdates({
       }
     };
 
+    // Live events wait for a sync that is under way (it may be reading the state they change) and are then applied in
+    // order; with the sync off they are applied at once.
+    const gated = <K extends RealtimeEventName>(event: K, listener: RealtimeListener<K>) =>
+      client.on(event, (payload) => {
+        latest.current.sync.defer(() => {
+          listener(payload);
+        });
+      });
     let revoked = false;
     const offs = [
-      client.on('MessagePosted', ({ orgId: eventOrg, channelId, message }) => {
+      gated('MessagePosted', ({ orgId: eventOrg, channelId, message }) => {
         posted(eventOrg, channelId, undefined, message);
       }),
       // The same message as v2 (with `Features:MessageSync` on, and always for a reply or a reference row). One server
       // sends one of the two for a message; the cache takes a message it already has by id, so a repeat adds nothing.
-      client.on('MessagePosted.v2', ({ orgId: eventOrg, conversationId, threadId: replyThread, message }) => {
+      gated('MessagePosted.v2', ({ orgId: eventOrg, conversationId, threadId: replyThread, message }) => {
         posted(eventOrg, conversationId, replyThread ?? undefined, message);
       }),
-      client.on('ThreadSummaryChanged', (event) => {
+      gated('ThreadSummaryChanged', (event) => {
         if (event.orgId !== latest.current.orgId) return;
         applyThreadSummaryChanged(queryClient, event);
         if (
@@ -279,22 +298,22 @@ export function useLiveUpdates({
           scheduleThreadsRefresh(queryClient, event.orgId);
         }
       }),
-      client.on('MessageEdited', (event) => {
+      gated('MessageEdited', (event) => {
         if (event.orgId === latest.current.orgId) applyMessageEdited(queryClient, event);
       }),
-      client.on('MessageDeleted', (event) => {
+      gated('MessageDeleted', (event) => {
         if (event.orgId !== latest.current.orgId) return;
         applyMessageDeleted(queryClient, event);
         latest.current.onMessageDeleted?.(event.messageId);
       }),
-      client.on('ReactionsChanged', (event) => {
+      gated('ReactionsChanged', (event) => {
         if (event.orgId === latest.current.orgId)
           applyReactionsChanged(queryClient, event, latest.current.ownAccountId);
       }),
-      client.on('PinChanged', (event) => {
+      gated('PinChanged', (event) => {
         if (event.orgId === latest.current.orgId) applyPinChanged(queryClient, event);
       }),
-      client.on('ReadStateChanged', (event) => {
+      gated('ReadStateChanged', (event) => {
         const current = latest.current;
         if (!config.readStateEnabled || event.orgId !== current.orgId) return;
         applyPosition(queryClient, event.orgId, event.conversationId, event, current.ownAccountId);
@@ -303,17 +322,17 @@ export function useLiveUpdates({
           scheduleThreadsRefresh(queryClient, event.orgId);
         }
       }),
-      client.on('SeenChanged', (event) => {
+      gated('SeenChanged', (event) => {
         if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
         // A hint: the author's own message on screen is asked again who has seen it.
         void queryClient.invalidateQueries({ queryKey: seenScopeKey(event.orgId, event.conversationId) });
       }),
-      client.on('ReadStatesReset', (event) => {
+      gated('ReadStatesReset', (event) => {
         if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
         // The person's own "mark all read" also schedules this read: both are one.
         scheduleListRefresh(queryClient, event.orgId);
       }),
-      client.on('ChannelCreated', ({ orgId: eventOrg }) => {
+      gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);
       }),
       client.on('MembershipChanged', ({ orgId: eventOrg, conversationId, change }) => {
@@ -331,7 +350,7 @@ export function useLiveUpdates({
         current.onRemoved?.(conversationId);
         forgetConversation(queryClient, eventOrg, conversationId);
       }),
-      client.on('ConversationUpdated', (event) => {
+      gated('ConversationUpdated', (event) => {
         const current = latest.current;
         if (event.orgId !== current.orgId) return;
         applyConversationUpdated(queryClient, event, event.conversationId === current.detailedId);
@@ -343,7 +362,14 @@ export function useLiveUpdates({
       }),
       client.onStatus((next, reconnected) => {
         if (next === 'connected' && reconnected) {
-          catchUp(true);
+          // The sync runs before the live events are relied on again (it is a no-op with the flag off).
+          if (config.syncEnabled) {
+            void latest.current.sync.run('reconnect').then(() => {
+              if (!disposed) catchUp(true);
+            });
+          } else {
+            catchUp(true);
+          }
           refreshPins(queryClient, latest.current.orgId);
         }
       }),

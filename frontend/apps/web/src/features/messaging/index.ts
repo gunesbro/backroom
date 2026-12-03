@@ -14,6 +14,12 @@ export {
   type MessagingApiFactory,
 } from './api';
 
+/** Deletes what the device holds for an account (the local cache); loads its code only when called. */
+export const clearLocalCache = async (accountId: string): Promise<void> => {
+  const { clearCache } = await import('./sync/cache');
+  await clearCache(accountId);
+};
+
 export { createRealtimeFactory, RealtimeContext, type RealtimeFactory } from './realtime-context';
 
 /** The organization's workspace, loaded only when an organization is opened. */

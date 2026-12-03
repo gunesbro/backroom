@@ -149,9 +149,21 @@ describe('createOidcAuthClient', () => {
       email: 'alice@example.test',
       name: 'alice@example.test',
       givenName: 'alice@example.test',
+      signedInAt: expect.any(Number) as number,
     });
     expect(window.location.pathname).toBe('/invite');
     expect(window.location.search).toBe('');
+  });
+
+  it('Start_AfterTheSignInRedirect_ReportsTheAuthTimeClaimAsTheSignInTime', async () => {
+    window.history.replaceState(null, '', '/?code=secret-code&state=abc');
+    manager.signinRedirectCallback.mockResolvedValue(
+      user({ profile: { email: 'alice@example.test', auth_time: 1_700_000_000 } }),
+    );
+
+    const signedInUser = await client().start();
+
+    expect(signedInUser.signedInAt).toBe(1_700_000_000_000);
   });
 
   it('Start_AfterTheCodeExchange_DiscardsItsTokenAndNarrowsToTheControlPlaneAtOnce', async () => {

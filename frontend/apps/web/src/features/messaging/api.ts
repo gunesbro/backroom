@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import { requestJson, type AccessTokenSource } from '@/shared/http';
 import type { Block } from './rich-text/blocks';
+import type { DeltaPage, SnapshotPage } from './sync/types';
 
 /** The kinds of conversation (docs/contracts/phase-2.md, flow 1); the sidebar lists channels only so far. */
 export type ConversationKind = 'public_channel' | 'private_channel' | 'dm' | 'group_dm' | 'thread';
@@ -20,6 +21,9 @@ export type Channel = {
   readState?: ReadState | undefined;
   /** DMs and group DMs: the other open members (at most 8), by account id; missing on channels. */
   participantAccountIds?: string[] | undefined;
+  /** Sync (step 15): the conversation's change and newest message numbers, as of the last sync. */
+  changeSeq?: number | undefined;
+  lastMessageSeq?: number | undefined;
 };
 /** One conversation as its reader sees it. `role` is the reader's own (null without a membership). */
 export type ConversationDetail = {
@@ -230,7 +234,7 @@ export type MessageCursor =
 export type MessagePage = {
   messages: Message[];
   next: number | null;
-  /** The cell epoch of the page's seqs, when the read was one of a jump (the cursors that follow carry it). */
+  /** The cell epoch of the page's seqs (the cursors that follow carry it). */
   epoch?: string;
   /** The page reaches the conversation's newest message (a read `after`, or around, with nothing newer). */
   newest?: boolean;
@@ -240,6 +244,8 @@ export type MemberPage = { members: Member[]; next: string | null };
 
 /** Page size asked for; the server allows 1 to 100. */
 export const PAGE_SIZE = 50;
+/** Page size of the sync endpoints; the server allows 1 to 500. */
+export const SYNC_PAGE_SIZE = 500;
 
 /** A cell's conversation, channel and message endpoints (docs/contracts/phase-2.md, "HTTP APIs", Messaging). */
 export interface MessagingApi {
@@ -321,6 +327,22 @@ export interface MessagingApi {
     cursor: MessageCursor,
     signal?: AbortSignal,
   ) => Promise<MessagePage>;
+  /**
+   * The messages whose latest change is newer than `changedAfter`: new, edited and deleted ones (tombstones), in the
+   * order of those changes. `next` is the following `changedAfter`, null on the last page. The epoch is required; a
+   * different one answers `409 messaging.resync_required`.
+   */
+  listChanged: (
+    orgId: string,
+    conversationId: string,
+    changedAfter: number,
+    epoch: string,
+    signal?: AbortSignal,
+  ) => Promise<{ messages: Message[]; next: number | null; epoch: string }>;
+  /** One page of the sync delta (`GET .../sync`); `since` is the stored cursor or the previous page's `next`. */
+  syncDelta: (orgId: string, since: string | undefined, signal?: AbortSignal) => Promise<DeltaPage>;
+  /** One page of the full state (`GET .../sync/snapshot`); `after` is the previous page's `next`. */
+  syncSnapshot: (orgId: string, after: string | undefined, signal?: AbortSignal) => Promise<SnapshotPage>;
   /** Idempotent by `clientMessageId`: a repeat answers with the stored message. */
   sendMessage: (
     orgId: string,
@@ -535,10 +557,15 @@ export function createMessagingApi(
       if (cursor && 'before' in cursor) query.set('before', String(cursor.before));
       if (cursor && 'after' in cursor) query.set('after', String(cursor.after));
       if (cursor?.epoch !== undefined) query.set('epoch', cursor.epoch);
-      const raw = await requestJson<{ items: WireMessage[]; next: number | null }>(url(), getAccessToken, {
-        signal,
-      });
-      const epoch = cursor?.epoch === undefined ? {} : { epoch: cursor.epoch };
+      const raw = await requestJson<{ items: WireMessage[]; next: number | null; epoch?: string }>(
+        url(),
+        getAccessToken,
+        { signal },
+      );
+      // The answer's epoch is the one of its seqs: the cursors that continue from the page carry it, so a restore
+      // between two reads is noticed by the server (`409 messaging.resync_required`).
+      const answered = raw.epoch ?? cursor?.epoch;
+      const epoch = answered === undefined ? {} : { epoch: answered };
       const page: MessagePage = { messages: raw.items.map(readMessage), next: raw.next, ...epoch };
       if (!(cursor && 'after' in cursor)) return page;
       // `after` answers oldest first and its `next` points forward. Pages are kept newest first and a refetch rebuilds
@@ -552,6 +579,31 @@ export function createMessagingApi(
         newest: raw.next === null,
         ...epoch,
       };
+    },
+    listChanged: async (orgId, conversationId, changedAfter, epoch, signal) => {
+      const query = new URLSearchParams({
+        limit: String(PAGE_SIZE),
+        changed_after: String(changedAfter),
+        epoch,
+      });
+      const raw = await requestJson<{ items: WireMessage[]; next: number | null; epoch: string }>(
+        `${conversation(orgId, conversationId)}/messages?${query.toString()}`,
+        getAccessToken,
+        { signal },
+      );
+      return { messages: raw.items.map(readMessage), next: raw.next, epoch: raw.epoch };
+    },
+    syncDelta: (orgId, since, signal) => {
+      const query = new URLSearchParams({ limit: String(SYNC_PAGE_SIZE) });
+      if (since) query.set('since', since);
+      return requestJson<DeltaPage>(`${org(orgId)}/sync?${query.toString()}`, getAccessToken, { signal });
+    },
+    syncSnapshot: (orgId, after, signal) => {
+      const query = new URLSearchParams({ limit: String(SYNC_PAGE_SIZE) });
+      if (after) query.set('after', after);
+      return requestJson<SnapshotPage>(`${org(orgId)}/sync/snapshot?${query.toString()}`, getAccessToken, {
+        signal,
+      });
     },
     sendMessage: async (orgId, conversationId, input) =>
       readMessage(

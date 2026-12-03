@@ -18,6 +18,7 @@ interface ImportMetaEnv {
   readonly VITE_READ_STATE_ENABLED?: string;
   readonly VITE_THREADS_ENABLED?: string;
   readonly VITE_DMS_ENABLED?: string;
+  readonly VITE_SYNC_ENABLED?: string;
   readonly VITE_TYPING_ENABLED?: string;
   /** Set by vite.config.ts in tests when `CI` is set. */
   readonly BACKROOM_TEST_CI?: string;

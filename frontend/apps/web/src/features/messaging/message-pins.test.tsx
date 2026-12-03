@@ -7,7 +7,7 @@ import type { ConnectionStatus, RealtimeClient, RealtimeEventName, RealtimeEvent
 import { AuthProvider } from '@/features/auth';
 import { ApiError } from '@/shared/http';
 import { LocaleProvider } from '@/shared/locale-provider';
-import { fakeAuthClient } from '@/testing/fakes';
+import { fakeAuthClient, noSyncApi } from '@/testing/fakes';
 import { MessagingApiContext, type Message, type MessageCursor, type MessagingApi } from './api';
 import { preloadWorkspaceModules } from './preload-for-tests';
 import { RealtimeContext } from './realtime-context';
@@ -138,6 +138,7 @@ function fakeApi(extra: Partial<MessagingApi>, messages: Message[]) {
     pinMessage: vi.fn(() => Promise.resolve()),
     unpinMessage: vi.fn(() => Promise.resolve()),
     listPins: vi.fn(() => Promise.resolve({ messages: [], next: null })),
+    ...noSyncApi,
     listMembers: () =>
       Promise.resolve({
         members: [

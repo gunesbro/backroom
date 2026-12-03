@@ -85,6 +85,12 @@ export const config = {
    * messages section, new message dialog or group menu, and DMs the server lists are left out. On in development.
    */
   dmsEnabled: import.meta.env.VITE_DMS_ENABLED === 'true',
+  /**
+   * Feature flag: the local cache and sync (Phase 2 step 15), with the cells' `Features:ActivityFeed`. Off: nothing is
+   * stored on the device, IndexedDB is never opened and no sync call is made; the app behaves as without it. On in
+   * development.
+   */
+  syncEnabled: import.meta.env.VITE_SYNC_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

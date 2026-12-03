@@ -4,9 +4,9 @@ export interface MessageLike {
   /** Commit-ordered sequence number inside one conversation; id and seq are one-to-one. */
   readonly seq: number;
   /** Version used when merging; defaults to seq. A copy with a lower version never replaces a higher one. */
-  readonly versionSeq?: number;
+  readonly versionSeq?: number | undefined;
   /** Set on a tombstone (deleted message). A tombstone always wins and live content is never restored over it. */
-  readonly deletedAt?: string | number | null;
+  readonly deletedAt?: string | number | null | undefined;
 }
 
 export interface Cursors {
@@ -84,6 +84,14 @@ export interface LocalStoreOptions {
   readonly now?: () => number;
   /** Where the "purge pending" marker is kept (an account hash only); defaults to localStorage in a browser, null disables it. */
   readonly markerStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+  /**
+   * A clear is final: it leaves a durable marker, and from then on no instance (this tab's or another tab's) reopens
+   * the database or writes, whatever is queued, until `settleFinalClear` lifts it for a sign-in that is later than the
+   * clear. A store created while the marker is present starts closed. Needs `markerStorage`.
+   */
+  readonly clearIsFinal?: boolean;
+  /** Called when another tab clears this account's database (sign-out there). Carries no data. */
+  readonly onRemoteClear?: () => void;
   /** Called once when the store falls back to memory. Carries no data. */
   readonly onFallback?: (reason: 'unavailable' | 'error') => void;
 }
