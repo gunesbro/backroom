@@ -71,6 +71,7 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
   const dbName = hash === undefined ? undefined : `backroom-cache-${hash}`;
   const lockName = dbName ?? `backroom-cache-memory-${String(++instanceCounter)}`;
   const markerKey = hash === undefined ? undefined : `backroom-cache-purge-${hash}`;
+  const clearedKey = hash === undefined ? undefined : `backroom-cache-cleared-${hash}`;
   const markers =
     options.markerStorage !== undefined
       ? options.markerStorage
@@ -92,6 +93,24 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
   let retryRound = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingDelete = readMarker();
+
+  function readCleared(): string | null {
+    try {
+      return clearedKey === undefined ? null : (markers?.getItem(clearedKey) ?? null);
+    } catch {
+      return null;
+    }
+  }
+  if (options.liftCleared) {
+    try {
+      if (clearedKey !== undefined) markers?.removeItem(clearedKey);
+    } catch {
+      // Best effort; a marker that stays only keeps the cache closed.
+    }
+  }
+  /** The final clear this instance has lived with since it was created; a different one closes it for good. */
+  const acknowledgedClear = readCleared();
+  let dead = false;
 
   function safeLocalStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
     try {
@@ -253,7 +272,22 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
     };
   }
 
+  /** Under the lock: a final clear (made by any tab) closes this instance before it can reopen the database. */
+  function clearedElsewhere(): boolean {
+    if (dead) return true;
+    if (!options.clearIsFinal) return false;
+    const marker = readCleared();
+    if (marker === null || marker === acknowledgedClear) return false;
+    dead = true;
+    backend.close();
+    backend = createMemoryBackend();
+    dormant = factory !== undefined && factory !== null;
+    options.onRemoteClear?.();
+    return true;
+  }
+
   async function attempt<T>(op: (tx: Tx) => Promise<T>, giveUp: T, writes: boolean): Promise<T> {
+    if (clearedElsewhere()) return giveUp;
     let quotaRetried = false;
     for (let round = 0; round < 3; round++) {
       if (writes) await wake(true);
@@ -533,6 +567,14 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
 
     clear: () =>
       withLock(lockName, async () => {
+        // The marker first: whoever gets the lock next (any tab) sees it before it could reopen the database.
+        if (options.clearIsFinal && clearedKey !== undefined) {
+          try {
+            markers?.setItem(clearedKey, `${String(Date.now())}-${Math.random().toString(36).slice(2)}`);
+          } catch {
+            // No durable marker; the announcement below still reaches the other tabs.
+          }
+        }
         backend.close();
         backend = createMemoryBackend();
         if (await removeDatabase()) {

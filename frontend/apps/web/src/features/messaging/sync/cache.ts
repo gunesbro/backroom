@@ -77,6 +77,8 @@ const stores = new Map<string, Entry>();
 /** Accounts whose cache was deleted (sign-out, here or in another tab): nothing is read or written for them until a sign-in opens it again. */
 const closed = new Set<string>();
 const generations = new Map<string, number>();
+/** Accounts whose session this page has opened: only the first open of a session lifts a clear, never a remount. */
+const sessions = new Set<string>();
 const generationOf = (accountId: string) => generations.get(accountId) ?? 0;
 
 type CacheOptions = Pick<LocalStoreOptions, 'indexedDB' | 'markerStorage'>;
@@ -95,11 +97,14 @@ async function budget(): Promise<number> {
   return MAX_CACHE_BYTES;
 }
 
-function createInner(accountId: string, options: CacheOptions): Promise<SyncStore> {
+function createInner(accountId: string, options: CacheOptions, liftCleared = false): Promise<SyncStore> {
   return budget().then((maxBytes) =>
     createLocalStore<Message>({
       accountId,
       ...options,
+      // A clear is final for every tab until a real sign-in lifts it.
+      clearIsFinal: true,
+      liftCleared,
       onRemoteClear: () => {
         closeAccount(accountId);
       },
@@ -142,6 +147,23 @@ function guarded(accountId: string, inner: SyncStore, generation: number): SyncS
   };
 }
 
+/** What a closed account's holders get: nothing is read, nothing is written, no database is opened. */
+const closedStore: SyncStore = {
+  kind: 'memory',
+  getMessages: () => Promise.resolve(undefined),
+  putPage: () => Promise.resolve(),
+  mergeMessages: () => Promise.resolve(),
+  getCursors: () => Promise.resolve({ conversationSeqs: {} }),
+  setCursors: () => Promise.resolve(),
+  getKv: () => Promise.resolve(undefined),
+  setKv: () => Promise.resolve(false),
+  deleteKv: () => Promise.resolve(),
+  purgeConversation: () => Promise.resolve(),
+  purgeCell: () => Promise.resolve(),
+  clear: () => Promise.resolve(),
+  close: () => undefined,
+};
+
 /** Marks the account closed: every holder of its store stops reading and writing, at once. */
 export function closeAccount(accountId: string): void {
   closed.add(accountId);
@@ -159,14 +181,17 @@ export async function openCache(
   options: CacheOptions = {},
   reopen = false,
 ): Promise<SyncStore> {
-  if (reopen && closed.has(accountId)) {
-    closed.delete(accountId);
-    generations.set(accountId, generationOf(accountId) + 1);
+  // Only the first open of a session lifts a close (a sign-in); a remount after another tab cleared the account does not.
+  const lift = reopen && !sessions.has(accountId);
+  if (lift) {
+    sessions.add(accountId);
+    if (closed.delete(accountId)) generations.set(accountId, generationOf(accountId) + 1);
   }
 
+  if (closed.has(accountId)) return closedStore;
   let entry = stores.get(accountId);
   if (!entry || entry.generation !== generationOf(accountId)) {
-    entry = { generation: generationOf(accountId), store: createInner(accountId, options) };
+    entry = { generation: generationOf(accountId), store: createInner(accountId, options, lift) };
     stores.set(accountId, entry);
   }
 
@@ -180,6 +205,7 @@ export async function openCache(
 export async function clearCache(accountId: string, options: CacheOptions = {}): Promise<void> {
   const known = stores.get(accountId);
   closeAccount(accountId);
+  sessions.delete(accountId);
   stores.delete(accountId);
   const inner = await (known?.store ?? createInner(accountId, options));
   try {
@@ -189,30 +215,64 @@ export async function clearCache(accountId: string, options: CacheOptions = {}):
   }
 }
 
-/** Deletes one conversation's cached content (access lost), also before the cache of this session is open. */
+const chains = new Map<string, Promise<unknown>>();
+
+/** Runs tasks with the same key one after the other, so read-modify-write of one entry never interleaves. */
+function serial<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const run = (chains.get(key) ?? Promise.resolve()).then(task, task);
+  chains.set(
+    key,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
+/** Changes the scope's per-conversation map as one step; concurrent changes are applied in turn, each to the latest. */
+export function updateMeta(
+  store: SyncStore,
+  scope: string,
+  change: (meta: MetaMap) => MetaMap,
+): Promise<void> {
+  return serial(`meta/${scope}`, async () => {
+    await writeMeta(store, scope, change(await readMeta(store, scope)));
+  });
+}
+
+/** Changes the scope's list as one step (see `updateMeta`). */
+export function updateList(
+  store: SyncStore,
+  scope: string,
+  change: (list: CachedList) => CachedList,
+): Promise<void> {
+  return serial(`list/${scope}`, async () => {
+    const list = await readList(store, scope);
+    if (list) await writeList(store, scope, change(list));
+  });
+}
+
+/** Deletes a conversation's cached content from the device: messages, list entry and bookkeeping. */
+export async function purgeConversationFrom(
+  store: SyncStore,
+  scope: string,
+  conversationId: string,
+): Promise<void> {
+  await store.purgeConversation(scope, conversationId);
+  await updateList(store, scope, (list) => ({
+    ...list,
+    conversations: list.conversations.filter(({ id }) => id !== conversationId),
+  }));
+  await updateMeta(store, scope, (meta) =>
+    Object.fromEntries(Object.entries(meta).filter(([id]) => id !== conversationId)),
+  );
+}
+
+/** The same, also before the cache of this session is open (a start must never draw it again). */
 export async function purgeStoredConversation(
   accountId: string,
   scope: string,
   conversationId: string,
 ): Promise<void> {
-  const store = await openCache(accountId);
-  await store.purgeConversation(scope, conversationId);
-  const list = await readList(store, scope);
-  if (list?.conversations.some(({ id }) => id === conversationId)) {
-    await writeList(store, scope, {
-      ...list,
-      conversations: list.conversations.filter(({ id }) => id !== conversationId),
-    });
-  }
-
-  const meta = await readMeta(store, scope);
-  if (conversationId in meta) {
-    await writeMeta(
-      store,
-      scope,
-      Object.fromEntries(Object.entries(meta).filter(([id]) => id !== conversationId)),
-    );
-  }
+  await purgeConversationFrom(await openCache(accountId), scope, conversationId);
 }
 
 /** Closes the open caches (tests, and a page that is going away). */
@@ -221,5 +281,7 @@ export async function closeCaches(): Promise<void> {
   stores.clear();
   closed.clear();
   generations.clear();
+  sessions.clear();
+  chains.clear();
   for (const entry of open) (await entry.store).close();
 }

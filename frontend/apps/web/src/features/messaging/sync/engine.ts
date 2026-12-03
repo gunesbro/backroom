@@ -6,7 +6,7 @@ import { forgetConversation } from '../live-cache';
 import { conversationsKey, type ConversationPages } from '../queries';
 import { forgetSeqs } from '../seq-memory';
 import { threadsScopeKey } from '../threads-list';
-import { readList, readMeta, writeList, writeMeta, type MetaMap, type SyncStore } from './cache';
+import { purgeConversationFrom, readList, readMeta, updateMeta, type MetaMap, type SyncStore } from './cache';
 import type { DeltaPage, SnapshotConversation, SyncConversation, SyncReadState } from './types';
 
 // The sync engine of one organization (ADR 0011, "Sync: snapshot plus delta"; docs/contracts/phase-2.md, "Client
@@ -52,6 +52,14 @@ export interface SyncEngine {
   /** Deletes a conversation's cached content (access lost): the device cache, the query cache, and the open view. */
   purgeConversation: (conversationId: string) => Promise<void>;
   dispose: () => void;
+}
+
+/**
+ * The bookkeeping a sync writes, over what is stored now: an entry the run read and that is gone now was purged in the
+ * meantime (access ended), and is not brought back.
+ */
+function mergeMeta(next: MetaMap, read: MetaMap, current: MetaMap): MetaMap {
+  return Object.fromEntries(Object.entries(next).filter(([id]) => !(id in read) || id in current));
 }
 
 class WalkTooLong extends Error {}
@@ -131,20 +139,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       forgetConversation(queryClient, orgId, id);
     }
 
-    await Promise.all(ids.map((id) => store.purgeConversation(scope, id)));
-    const drop = new Set(ids);
-    const list = await readList(store, scope);
-    if (list?.conversations.some(({ id }) => drop.has(id))) {
-      await writeList(store, scope, {
-        ...list,
-        conversations: list.conversations.filter(({ id }) => !drop.has(id)),
-      });
-    }
-
-    const meta = await readMeta(store, scope);
-    if (ids.some((id) => id in meta)) {
-      await writeMeta(store, scope, Object.fromEntries(Object.entries(meta).filter(([id]) => !drop.has(id))));
-    }
+    await Promise.all(ids.map((id) => purgeConversationFrom(store, scope, id)));
   }
 
   /** Every conversation id the device may hold something of. */
@@ -276,7 +271,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.conversationId);
     }
 
-    await writeMeta(store, scope, next);
+    await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));
 
     if (refreshList || walk.kinds.has('added')) {
       void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
@@ -340,7 +335,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.id);
     }
 
-    await writeMeta(store, scope, next);
+    await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));
     if (walk.hasThreads || config.threadsEnabled) {
       void queryClient.invalidateQueries({ queryKey: threadsScopeKey(orgId) });
     }

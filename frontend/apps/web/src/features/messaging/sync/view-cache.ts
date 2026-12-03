@@ -10,7 +10,7 @@ import {
   type MessagePages,
 } from '../queries';
 import { rememberSeq } from '../seq-memory';
-import { readList, readMeta, writeList, writeMeta, type SyncStore } from './cache';
+import { purgeConversationFrom, updateMeta, writeList, readList, type SyncStore } from './cache';
 
 // The two-way glue between the query cache (what is on screen) and the device cache: what a start or a switch
 // draws first, what is written back, and the catch-up of what was drawn from disk.
@@ -116,10 +116,11 @@ export async function catchUpCached(
 
 /** Marks the conversation's cached messages as current to the change number last heard of it. */
 export async function markSynced(store: SyncStore, scope: string, conversationId: string): Promise<void> {
-  const meta = await readMeta(store, scope);
-  const entry = meta[conversationId];
-  if (!entry || entry.synced === entry.changeSeq) return;
-  await writeMeta(store, scope, { ...meta, [conversationId]: { ...entry, synced: entry.changeSeq } });
+  await updateMeta(store, scope, (meta) => {
+    const entry = meta[conversationId];
+    if (!entry || entry.synced === entry.changeSeq) return meta;
+    return { ...meta, [conversationId]: { ...entry, synced: entry.changeSeq } };
+  });
 }
 
 const newestFirstOf = (data: MessagePages) => data.pages.flatMap((page) => page.messages);
@@ -209,23 +210,23 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
         written.set(conversationId, { min: oldest.seq, max: newest.seq });
       }
 
-      // Access ended while this was being written (the list no longer has it): nothing of it stays.
-      if (!isListed()) {
+      // Access ended while this was being written (the list no longer has it), or the epoch moved: nothing of it
+      // stays.
+      if (!isListed() || (await store.getCursors(scope)).epoch !== data.pages[0].epoch) {
         written.delete(conversationId);
         saved.delete(conversationId);
-        await store.purgeConversation(scope, conversationId);
+        await purgeConversationFrom(store, scope, conversationId);
         return;
       }
 
       for (const message of changed) seen.add(message);
       // A new conversation: its numbers are the ones heard last; a change after them is not in what was written.
-      const meta = await readMeta(store, scope);
-      if (!(conversationId in meta)) {
-        await writeMeta(store, scope, {
-          ...meta,
-          [conversationId]: { changeSeq: 0, lastMessageSeq: 0, synced: 0 },
-        });
-      }
+      await updateMeta(store, scope, (meta) =>
+        // Checked again when the entry is written: a purge in between must not get its entry back.
+        conversationId in meta || !isListed()
+          ? meta
+          : { ...meta, [conversationId]: { changeSeq: 0, lastMessageSeq: 0, synced: 0 } },
+      );
     });
   };
 

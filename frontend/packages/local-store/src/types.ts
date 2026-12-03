@@ -84,6 +84,14 @@ export interface LocalStoreOptions {
   readonly now?: () => number;
   /** Where the "purge pending" marker is kept (an account hash only); defaults to localStorage in a browser, null disables it. */
   readonly markerStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+  /**
+   * A clear is final: it leaves a durable marker, and from then on no instance (this tab's or another tab's) reopens
+   * the database or writes, whatever is queued, until a store is created with `liftCleared` (a real sign-in). Needs
+   * `markerStorage`.
+   */
+  readonly clearIsFinal?: boolean;
+  /** Removes the marker a final clear left: the account signs in again. */
+  readonly liftCleared?: boolean;
   /** Called when another tab clears this account's database (sign-out there). Carries no data. */
   readonly onRemoteClear?: () => void;
   /** Called once when the store falls back to memory. Carries no data. */

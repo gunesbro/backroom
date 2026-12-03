@@ -394,6 +394,30 @@ describe('sign-out', () => {
     expect(await reopened.getMessages(SCOPE, 'b')).toHaveLength(1);
   });
 
+  it('OpenCache_RemountAfterAnotherTabClearedTheAccount_DoesNotLiftTheClose', async () => {
+    const first = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
+    await first.putPage(SCOPE, 'a', [message(1)]);
+
+    closeAccount(ACCOUNT);
+    // An organization switch mounts the hook again: it asks to reopen, but the session did not change.
+    const remounted = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
+    await remounted.putPage(SCOPE, 'a', [message(2)]);
+
+    expect(await remounted.getMessages(SCOPE, 'a')).toBeUndefined();
+  });
+
+  it('OpenCache_ClosedAccount_OpensNoDatabase', async () => {
+    const fresh = new IDBFactory();
+    const open = vi.spyOn(fresh, 'open');
+    closeAccount('someone-else');
+
+    const closedStore = await openCache('someone-else', { indexedDB: fresh, markerStorage: null });
+    await closedStore.purgeConversation(SCOPE, 'a');
+
+    expect(open).not.toHaveBeenCalled();
+    expect(await fresh.databases()).toEqual([]);
+  });
+
   it('Scopes_OfTwoOrganizations_DoNotSeeEachOthersCursorsMessagesOrBookkeeping', async () => {
     const other = scopeOf('cell-1', 'org-2');
     await store.setCursors(SCOPE, { epoch: 'e1', feedCursor: 'one' });

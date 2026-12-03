@@ -305,6 +305,39 @@ describe('two tabs on one database', () => {
     tabB.close();
   });
 
+  it('Clear_Final_NoTabCanReopenTheDatabaseUntilASignInLiftsIt', async () => {
+    const factory = new IDBFactory();
+    const markers = fakeStorage();
+    const make = (extra: { liftCleared?: boolean } = {}) =>
+      createLocalStore<Msg>({
+        accountId: 'acct',
+        indexedDB: factory,
+        markerStorage: markers,
+        clearIsFinal: true,
+        ...extra,
+      });
+    const tabA = await make();
+    const tabB = await make();
+    await tabA.putPage('c1', 'a', [msg(1)]);
+    await tabB.getMessages('c1', 'a');
+
+    // B's write is queued behind A's clear and gets the lock before B's own message handler could run.
+    const clearing = tabA.clear();
+    const lateWrite = tabB.putPage('c1', 'a', [msg(2)]);
+    await Promise.all([clearing, lateWrite]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(await factory.databases()).toEqual([]);
+    expect(await tabB.getMessages('c1', 'a')).toBeUndefined();
+    await tabA.putPage('c1', 'a', [msg(3)]);
+    expect(await factory.databases()).toEqual([]);
+
+    // A sign-in lifts it, for a new instance.
+    const tabC = await make({ liftCleared: true });
+    await tabC.putPage('c1', 'a', [msg(4)]);
+    expect(await seqsOf(tabC, 'c1', 'a')).toEqual([4]);
+  });
+
   it('Purge_InOneTab_DropsTheCopyOfAMemoryFallbackTab', async () => {
     const tabA = await open(null);
     const tabB = await open(null);
