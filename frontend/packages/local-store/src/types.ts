@@ -86,12 +86,10 @@ export interface LocalStoreOptions {
   readonly markerStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
   /**
    * A clear is final: it leaves a durable marker, and from then on no instance (this tab's or another tab's) reopens
-   * the database or writes, whatever is queued, until a store is created with `liftCleared` (a real sign-in). Needs
-   * `markerStorage`.
+   * the database or writes, whatever is queued, until `settleFinalClear` lifts it for a sign-in that is later than the
+   * clear. A store created while the marker is present starts closed. Needs `markerStorage`.
    */
   readonly clearIsFinal?: boolean;
-  /** Removes the marker a final clear left: the account signs in again. */
-  readonly liftCleared?: boolean;
   /** Called when another tab clears this account's database (sign-out there). Carries no data. */
   readonly onRemoteClear?: () => void;
   /** Called once when the store falls back to memory. Carries no data. */

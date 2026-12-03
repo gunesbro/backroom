@@ -1,7 +1,13 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createLocalStore, type Limits, type LocalStore, type MessageLike } from './index.ts';
+import {
+  createLocalStore,
+  settleFinalClear,
+  type Limits,
+  type LocalStore,
+  type MessageLike,
+} from './index.ts';
 
 interface Msg extends MessageLike {
   readonly text: string;
@@ -308,13 +314,12 @@ describe('two tabs on one database', () => {
   it('Clear_Final_NoTabCanReopenTheDatabaseUntilASignInLiftsIt', async () => {
     const factory = new IDBFactory();
     const markers = fakeStorage();
-    const make = (extra: { liftCleared?: boolean } = {}) =>
+    const make = () =>
       createLocalStore<Msg>({
         accountId: 'acct',
         indexedDB: factory,
         markerStorage: markers,
         clearIsFinal: true,
-        ...extra,
       });
     const tabA = await make();
     const tabB = await make();
@@ -332,8 +337,17 @@ describe('two tabs on one database', () => {
     await tabA.putPage('c1', 'a', [msg(3)]);
     expect(await factory.databases()).toEqual([]);
 
-    // A sign-in lifts it, for a new instance.
-    const tabC = await make({ liftCleared: true });
+    // A tab created after the clear, without a sign-in after it, starts closed (it does not treat the marker as its own).
+    const tabLate = await make();
+    await tabLate.putPage('c1', 'a', [msg(5)]);
+    expect(await factory.databases()).toEqual([]);
+    const accountId = 'acct';
+    // The sign-in that began before the clear does not lift it (another tab signed out meanwhile); a later one does.
+    expect(await settleFinalClear({ accountId, signedInAt: 1, markerStorage: markers })).toBe('pending');
+    expect(await settleFinalClear({ accountId, signedInAt: Date.now() + 1000, markerStorage: markers })).toBe(
+      'lifted',
+    );
+    const tabC = await make();
     await tabC.putPage('c1', 'a', [msg(4)]);
     expect(await seqsOf(tabC, 'c1', 'a')).toEqual([4]);
   });

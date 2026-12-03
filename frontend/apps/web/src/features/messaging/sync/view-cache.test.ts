@@ -351,7 +351,7 @@ describe('sign-out', () => {
     await clearCache(ACCOUNT, { indexedDB: factory, markerStorage: null });
 
     await closeCaches();
-    const reopened = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
+    const reopened = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, Date.now());
     expect(await reopened.getMessages(SCOPE, 'a')).toBeUndefined();
     expect(await reopened.getMessages(scopeOf('cell-2', 'org-2'), 'x')).toBeUndefined();
     expect(await reopened.getCursors(SCOPE)).toEqual({ conversationSeqs: {} });
@@ -379,31 +379,56 @@ describe('sign-out', () => {
     persist.stop();
   });
 
-  it('CloseAccount_AfterAnotherTabClearedIt_StaysClosedUntilASignInOpensItAgain', async () => {
-    await store.putPage(SCOPE, 'a', [message(1)]);
+  /** A store of this account on a marker storage the test can see, as in a browser tab. */
+  async function withMarkers() {
+    await closeCaches();
+    const markers = new Map<string, string>();
+    const markerStorage = {
+      getItem: (key: string) => markers.get(key) ?? null,
+      setItem: (key: string, value: string) => void markers.set(key, value),
+      removeItem: (key: string) => void markers.delete(key),
+    };
+    const options = { indexedDB: factory, markerStorage };
+    return { options, markers, opened: await openCache(ACCOUNT, options) };
+  }
 
-    closeAccount(ACCOUNT);
-    await store.putPage(SCOPE, 'a', [message(2)]);
-    expect(await store.getMessages(SCOPE, 'a')).toBeUndefined();
-    const stillClosed = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null });
-    await stillClosed.putPage(SCOPE, 'b', [message(1)]);
-    expect(await stillClosed.getMessages(SCOPE, 'b')).toBeUndefined();
+  it('OpenCache_SignInBeforeTheClear_StaysClosedAndASignInAfterItLiftsIt', async () => {
+    const { options, opened } = await withMarkers();
+    await opened.putPage(SCOPE, 'a', [message(1)]);
+    const signedInBefore = Date.now() - 1000;
 
-    const reopened = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
-    await reopened.putPage(SCOPE, 'b', [message(1)]);
-    expect(await reopened.getMessages(SCOPE, 'b')).toHaveLength(1);
+    // Another tab signs out; this tab's token is still valid and a workspace opens now.
+    await clearCache(ACCOUNT, options);
+    await closeCaches();
+    const tabB = await openCache(ACCOUNT, options, signedInBefore);
+    await tabB.putPage(SCOPE, 'b', [message(1)]);
+    expect(await tabB.getMessages(SCOPE, 'b')).toBeUndefined();
+    expect(await factory.databases()).toEqual([]);
+    // Not even without a sign-in time.
+    await closeCaches();
+    expect(await openCache(ACCOUNT, options)).toBeDefined();
+    expect(await factory.databases()).toEqual([]);
+
+    // A fresh sign-in after the clear lifts it.
+    await closeCaches();
+    const fresh = await openCache(ACCOUNT, options, Date.now() + 1000);
+    await fresh.putPage(SCOPE, 'b', [message(1)]);
+    expect(await fresh.getMessages(SCOPE, 'b')).toHaveLength(1);
   });
 
-  it('OpenCache_RemountAfterAnotherTabClearedTheAccount_DoesNotLiftTheClose', async () => {
-    const first = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
-    await first.putPage(SCOPE, 'a', [message(1)]);
+  it('OpenCache_RemountAfterAClearInThisPage_DoesNotLiftTheCloseWithoutANewSignIn', async () => {
+    const { options, opened } = await withMarkers();
+    const signedIn = Date.now() - 1000;
+    await opened.putPage(SCOPE, 'a', [message(1)]);
 
     closeAccount(ACCOUNT);
-    // An organization switch mounts the hook again: it asks to reopen, but the session did not change.
-    const remounted = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
+    await clearCache(ACCOUNT, options);
+    // An organization switch mounts the hook again with the same sign-in time.
+    const remounted = await openCache(ACCOUNT, options, signedIn);
     await remounted.putPage(SCOPE, 'a', [message(2)]);
 
     expect(await remounted.getMessages(SCOPE, 'a')).toBeUndefined();
+    expect(await factory.databases()).toEqual([]);
   });
 
   it('OpenCache_ClosedAccount_OpensNoDatabase', async () => {

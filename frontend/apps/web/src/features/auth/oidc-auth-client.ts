@@ -106,7 +106,8 @@ export function createOidcAuthClient({
         const state = redirectState(user.state);
         path = state.path;
         await adopt(user, state);
-        return toAuthUser(user);
+        // This page's tokens come from a sign-in redirect, never from a refresh: now is when they were first obtained.
+        return toAuthUser(user, now());
       } catch (error) {
         // Keycloak came back to a browser without our redirect state (it was cleared, or the sign-in began in another
         // browser). Its own session is usually still there, so signing in again is quick; once, so it cannot loop.
@@ -267,14 +268,21 @@ export function createOidcAuthClient({
   }
 }
 
-export function toAuthUser(user: Pick<User, 'profile'>): AuthUser {
+/**
+ * `signedInAt` is when the person authenticated: the token's `auth_time` claim when it has one, else `obtainedAt` (when
+ * the tokens of this sign-in were first obtained, not a refresh).
+ */
+export function toAuthUser(user: Pick<User, 'profile'>, obtainedAt?: number): AuthUser {
   const { email = '', name, given_name: givenName, family_name: familyName, sub } = user.profile;
+  const authTime = (user.profile as { auth_time?: unknown }).auth_time;
+  const signedInAt = typeof authTime === 'number' ? authTime * 1000 : obtainedAt;
   const fullName = name?.trim() || [givenName, familyName].filter(Boolean).join(' ').trim() || email;
   return {
     email,
     name: fullName,
     givenName: givenName?.trim() || fullName,
     ...(sub ? { accountId: sub } : {}),
+    ...(signedInAt === undefined ? {} : { signedInAt }),
   };
 }
 

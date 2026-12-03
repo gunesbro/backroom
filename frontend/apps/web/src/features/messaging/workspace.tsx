@@ -261,6 +261,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     cell: organization.cell,
     orgId,
     accountId: user.accountId,
+    signedInAt: user.signedInAt,
     selectedId,
     onRemoved: drop,
   });

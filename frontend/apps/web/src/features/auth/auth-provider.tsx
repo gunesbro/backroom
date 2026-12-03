@@ -41,7 +41,15 @@ export function AuthProvider({ client, children }: { client: AuthClient; childre
         .then(() => client.start())
         .then(
           (user) => {
-            if (mounted.current) setState({ status: 'signed-in', user });
+            // The person has just signed in through the browser: that is the sign-in time (a cell added to a session
+            // that goes on keeps the time of that session).
+            const signedInAt = returnTo ? returnTo.signedInAt : Date.now();
+            if (mounted.current) {
+              setState({
+                status: 'signed-in',
+                user: signedInAt === undefined ? user : { ...user, signedInAt },
+              });
+            }
           },
           (error: unknown) => {
             if (!mounted.current) return;

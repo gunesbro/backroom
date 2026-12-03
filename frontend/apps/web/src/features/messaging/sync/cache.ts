@@ -1,4 +1,9 @@
-import { createLocalStore, type LocalStore, type LocalStoreOptions } from '@backroom/local-store';
+import {
+  createLocalStore,
+  settleFinalClear,
+  type LocalStore,
+  type LocalStoreOptions,
+} from '@backroom/local-store';
 import type { Channel, Message } from '../api';
 
 // The device cache of one account (docs/contracts/phase-2.md, "Client details (step 15)"): one database per account,
@@ -77,8 +82,6 @@ const stores = new Map<string, Entry>();
 /** Accounts whose cache was deleted (sign-out, here or in another tab): nothing is read or written for them until a sign-in opens it again. */
 const closed = new Set<string>();
 const generations = new Map<string, number>();
-/** Accounts whose session this page has opened: only the first open of a session lifts a clear, never a remount. */
-const sessions = new Set<string>();
 const generationOf = (accountId: string) => generations.get(accountId) ?? 0;
 
 type CacheOptions = Pick<LocalStoreOptions, 'indexedDB' | 'markerStorage'>;
@@ -97,14 +100,13 @@ async function budget(): Promise<number> {
   return MAX_CACHE_BYTES;
 }
 
-function createInner(accountId: string, options: CacheOptions, liftCleared = false): Promise<SyncStore> {
+function createInner(accountId: string, options: CacheOptions): Promise<SyncStore> {
   return budget().then((maxBytes) =>
     createLocalStore<Message>({
       accountId,
       ...options,
       // A clear is final for every tab until a real sign-in lifts it.
       clearIsFinal: true,
-      liftCleared,
       onRemoteClear: () => {
         closeAccount(accountId);
       },
@@ -179,19 +181,22 @@ export function closeAccount(accountId: string): void {
 export async function openCache(
   accountId: string,
   options: CacheOptions = {},
-  reopen = false,
+  /** When the person signed in (ms): a clear made before it is lifted, one made after it keeps the account closed. */
+  signedInAt?: number,
 ): Promise<SyncStore> {
-  // Only the first open of a session lifts a close (a sign-in); a remount after another tab cleared the account does not.
-  const lift = reopen && !sessions.has(accountId);
-  if (lift) {
-    sessions.add(accountId);
-    if (closed.delete(accountId)) generations.set(accountId, generationOf(accountId) + 1);
-  }
+  const settled = await settleFinalClear({
+    accountId,
+    signedInAt,
+    ...(options.markerStorage === undefined ? {} : { markerStorage: options.markerStorage }),
+  });
+  if (settled === 'pending') closeAccount(accountId);
+  else if (settled === 'lifted' && closed.delete(accountId))
+    generations.set(accountId, generationOf(accountId) + 1);
 
   if (closed.has(accountId)) return closedStore;
   let entry = stores.get(accountId);
   if (!entry || entry.generation !== generationOf(accountId)) {
-    entry = { generation: generationOf(accountId), store: createInner(accountId, options, lift) };
+    entry = { generation: generationOf(accountId), store: createInner(accountId, options) };
     stores.set(accountId, entry);
   }
 
@@ -205,7 +210,6 @@ export async function openCache(
 export async function clearCache(accountId: string, options: CacheOptions = {}): Promise<void> {
   const known = stores.get(accountId);
   closeAccount(accountId);
-  sessions.delete(accountId);
   stores.delete(accountId);
   const inner = await (known?.store ?? createInner(accountId, options));
   try {
@@ -281,7 +285,6 @@ export async function closeCaches(): Promise<void> {
   stores.clear();
   closed.clear();
   generations.clear();
-  sessions.clear();
   chains.clear();
   for (const entry of open) (await entry.store).close();
 }

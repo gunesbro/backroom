@@ -32,6 +32,43 @@ async function hashAccount(accountId: string): Promise<string | undefined> {
     .slice(0, 32);
 }
 
+const CLEARED_PREFIX = 'backroom-cache-cleared-';
+
+function defaultMarkerStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decides what a final clear (`clearIsFinal`) means for a sign-in. A marker older than the sign-in (the time the
+ * person authenticated, in ms) is removed ('lifted'): the clear belongs to an earlier session. Any other marker, or a
+ * sign-in time that is unknown, keeps the account closed ('pending'): the clear came after this sign-in, as when
+ * another tab signed out. No marker: 'none'.
+ */
+export async function settleFinalClear(options: {
+  accountId: string;
+  signedInAt?: number | undefined;
+  markerStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+}): Promise<'none' | 'lifted' | 'pending'> {
+  const hash = await hashAccount(options.accountId);
+  const storage = options.markerStorage === undefined ? defaultMarkerStorage() : options.markerStorage;
+  if (hash === undefined || !storage) return 'none';
+  try {
+    const value = storage.getItem(`${CLEARED_PREFIX}${hash}`);
+    if (value === null) return 'none';
+    const clearedAt = Number.parseInt(value, 10);
+    if (options.signedInAt === undefined || !Number.isFinite(clearedAt) || clearedAt >= options.signedInAt)
+      return 'pending';
+    storage.removeItem(`${CLEARED_PREFIX}${hash}`);
+    return 'lifted';
+  } catch {
+    return 'pending';
+  }
+}
+
 /** One operation at a time per database across tabs; an in-tab queue where Web Locks are missing. */
 const queues = new Map<string, Promise<unknown>>();
 function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -71,7 +108,7 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
   const dbName = hash === undefined ? undefined : `backroom-cache-${hash}`;
   const lockName = dbName ?? `backroom-cache-memory-${String(++instanceCounter)}`;
   const markerKey = hash === undefined ? undefined : `backroom-cache-purge-${hash}`;
-  const clearedKey = hash === undefined ? undefined : `backroom-cache-cleared-${hash}`;
+  const clearedKey = hash === undefined ? undefined : `${CLEARED_PREFIX}${hash}`;
   const markers =
     options.markerStorage !== undefined
       ? options.markerStorage
@@ -101,15 +138,8 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
       return null;
     }
   }
-  if (options.liftCleared) {
-    try {
-      if (clearedKey !== undefined) markers?.removeItem(clearedKey);
-    } catch {
-      // Best effort; a marker that stays only keeps the cache closed.
-    }
-  }
-  /** The final clear this instance has lived with since it was created; a different one closes it for good. */
-  const acknowledgedClear = readCleared();
+  /** Under a final clear the marker is never acknowledged: a store that finds one is closed, whenever it was created. */
+  const acknowledgedClear = options.clearIsFinal ? null : readCleared();
   let dead = false;
 
   function safeLocalStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
@@ -192,6 +222,10 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
 
   if (!factory || !dbName) {
     fallBack('unavailable');
+  } else if (options.clearIsFinal && readCleared() !== null) {
+    // Cleared for good and not signed in since: no database is opened, whatever is asked of this store.
+    dead = true;
+    dormant = true;
   } else {
     await settlePending();
     const opened = pendingDelete ? undefined : await openIdb();

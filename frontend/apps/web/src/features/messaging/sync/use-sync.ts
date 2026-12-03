@@ -40,6 +40,7 @@ export function useMessageSync({
   cell,
   orgId,
   accountId,
+  signedInAt,
   selectedId,
   onRemoved,
 }: {
@@ -48,6 +49,8 @@ export function useMessageSync({
   orgId: string;
   /** The signed-in account; without one nothing is cached. */
   accountId: string | undefined;
+  /** When the person signed in (ms): a cache cleared before it is used again, one cleared after it stays closed. */
+  signedInAt?: number | undefined;
   selectedId: string | undefined;
   /** The person's membership of a conversation ended: the view closes it. */
   onRemoved: (conversationId: string) => void;
@@ -71,7 +74,7 @@ export function useMessageSync({
         import('./engine'),
         import('./view-cache'),
       ]);
-      const store = await cache.openCache(accountId, {}, true);
+      const store = await cache.openCache(accountId, {}, signedInAt);
       if (isDisposed()) return;
       const context = { queryClient, store, scope: cache.scopeOf(cellId, orgId), orgId };
       const persist = view.watchAndPersist(context);
@@ -139,7 +142,7 @@ export function useMessageSync({
       teardown?.();
       setController(undefined);
     };
-  }, [queryClient, cellId, orgId, accountId]);
+  }, [queryClient, cellId, orgId, accountId, signedInAt]);
 
   useEffect(() => {
     if (controller && selectedId) void controller.openConversation(selectedId);
