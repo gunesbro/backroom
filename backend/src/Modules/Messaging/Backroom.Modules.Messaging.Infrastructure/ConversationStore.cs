@@ -187,7 +187,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
     // row of the outer query, which is the page, and each probe walks the primary key (conversation_id, account_id) of conversation_members.
     // The kind test sits inside the lateral, so a row of another kind probes nothing (a join condition would run the subquery for it and drop the result).
     // The alias q is the page's (or the one entry's) conversation.
-    private const string ParticipantsLateral = """
+    internal const string ParticipantsLateral = """
          LEFT JOIN LATERAL (
             SELECT array_agg(o.account_id ORDER BY o.account_id) AS ids FROM (
                 SELECT pm.account_id FROM messaging.conversation_members pm

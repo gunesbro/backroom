@@ -23,16 +23,19 @@ public sealed class DatabaseSession : IUnitOfWork, IAsyncDisposable
 
     private readonly IOrganizationContext _organizationContext;
     private readonly DatabaseRoleGuard _roleGuard;
+    private readonly UnitOfWorkIsolation _isolation;
     private readonly NpgsqlConnection _connection;
     private NpgsqlTransaction? _transaction;
     private Guid? _organizationId;
     private SessionState _state;
 
-    public DatabaseSession(NpgsqlDataSource dataSource, IOrganizationContext organizationContext, DatabaseRoleGuard roleGuard)
+    public DatabaseSession(NpgsqlDataSource dataSource, IOrganizationContext organizationContext, DatabaseRoleGuard roleGuard, UnitOfWorkIsolation isolation)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(organizationContext);
         ArgumentNullException.ThrowIfNull(roleGuard);
+        ArgumentNullException.ThrowIfNull(isolation);
+        _isolation = isolation;
         _organizationContext = organizationContext;
         _roleGuard = roleGuard;
 
@@ -83,7 +86,8 @@ public sealed class DatabaseSession : IUnitOfWork, IAsyncDisposable
         {
             await _roleGuard.EnsureRoleCannotBypassRowSecurityAsync(_connection, cancellationToken);
 
-            var transaction = await _connection.BeginTransactionAsync(cancellationToken);
+            var transaction = await _connection.BeginTransactionAsync(
+                _isolation.RepeatableRead ? System.Data.IsolationLevel.RepeatableRead : System.Data.IsolationLevel.Unspecified, cancellationToken);
             await using (var command = new NpgsqlCommand(SetOrganizationSql, _connection, transaction))
             {
                 command.Parameters.Add(new NpgsqlParameter<string>

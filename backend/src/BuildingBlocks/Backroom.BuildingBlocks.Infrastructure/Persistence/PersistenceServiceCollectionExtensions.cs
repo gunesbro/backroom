@@ -25,6 +25,7 @@ public static class PersistenceServiceCollectionExtensions
         services.TryAddScoped<OrganizationContext>();
         services.TryAddScoped<IOrganizationContext>(provider => provider.GetRequiredService<OrganizationContext>());
         services.TryAddSingleton<DatabaseRoleGuard>();
+        services.TryAddScoped<UnitOfWorkIsolation>();
         services.TryAddScoped<DatabaseSession>();
         services.TryAddScoped<IUnitOfWork>(provider => provider.GetRequiredService<DatabaseSession>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<DatabaseOptions>, DatabaseOptionsValidator>());

@@ -90,6 +90,14 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// </summary>
     protected virtual int? SendsPerWindow => 10_000;
 
+    /// <summary>The cell's clock; <see langword="null"/> keeps the system clock. A test class overrides it to control time.</summary>
+    protected virtual TimeProvider? Clock => null;
+
+    /// <summary>Lets a test class replace or wrap registrations of the cell, after the modules have added theirs.</summary>
+    protected virtual void ConfigureCellServices(Microsoft.Extensions.DependencyInjection.IServiceCollection services)
+    {
+    }
+
     protected PostgresDatabase Database => database;
 
     protected IServiceProvider Services => _cell.Services;
@@ -129,9 +137,15 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         }
 
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Identifiers.IIdGenerator>(IdScript);
+        if (Clock is { } clock)
+        {
+            builder.Services.AddSingleton(clock);
+        }
+
         builder.Services.AddMessaging();
         builder.Services.AddMessagingFeedConsumers();
         builder.Services.AddMessagingEndpoints();
+        ConfigureCellServices(builder.Services);
         // Development would throw on a bad query string before the filters; production answers through them.
         builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = false);
 
