@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Alert, Brand, Button, Card, Heading, Page, Spinner, Status } from '@backroom/ui';
 import { config } from '@/config';
 import { useLocale, useTranslate } from '@/shared/locale';
+import { runSignOutHooks } from '@/shared/sign-out-hooks';
 import { SignInRequiredError, type AuthClient, type AuthUser } from './auth-client';
 import { cellTarget, CONTROL_PLANE } from './cell-tokens';
 import { AuthContext, type Auth } from './auth-context';
@@ -102,7 +103,12 @@ export function AuthProvider({ client, children }: { client: AuthClient; childre
             getAccessToken: () => client.getAccessToken(CONTROL_PLANE),
             getCellToken: async (cellId: string) => client.getAccessToken(cellTarget(cellId)),
             // If the sign-in server cannot be reached the person stays signed in and can try again.
-            signOut: () => client.signOut().catch(() => undefined),
+            signOut: () => {
+              // What the device holds for the account goes first: the sign-out may leave the page.
+              const hooked = runSignOutHooks({ accountId: state.user.accountId });
+              const out = () => client.signOut().catch(() => undefined);
+              return hooked ? hooked.then(out, out) : out();
+            },
             cellSignIn,
           }
         : null,

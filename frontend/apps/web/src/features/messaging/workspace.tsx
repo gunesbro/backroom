@@ -90,6 +90,7 @@ import { useReadReporting } from './use-read-reporting';
 import { useReadShortcuts } from './use-read-shortcuts';
 import { TypingIndicator } from './typing-indicator';
 import { useLiveUpdates } from './use-live-updates';
+import { useMessageSync } from './sync/use-sync';
 import { useNotifyTyping } from './use-typing';
 import './messaging.css';
 import './channels.css';
@@ -251,13 +252,24 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     },
     [lostAccess],
   );
+  // The local cache and sync (Phase 2 step 15); inert with its flag off.
+  const sync = useMessageSync({
+    api,
+    cell: organization.cell,
+    orgId,
+    accountId: user.accountId,
+    selectedId,
+    onRemoved: drop,
+  });
+  const { purgeStored } = sync;
   /** The server says the conversation cannot be read (any more): forget it and leave it. */
   const gone = useCallback(
     (conversationId: string) => {
       drop(conversationId);
       forgetConversation(queryClient, orgId, conversationId);
+      purgeStored(conversationId);
     },
-    [drop, queryClient, orgId],
+    [drop, queryClient, orgId, purgeStored],
   );
   const noteLeaving = useCallback((conversationId: string, started: boolean) => {
     if (started) leaving.current.add(conversationId);
@@ -292,6 +304,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   const live = useLiveUpdates({
     cell: organization.cell,
     api,
+    sync,
     orgId,
     channelIds,
     selectedId,

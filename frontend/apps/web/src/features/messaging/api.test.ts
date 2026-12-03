@@ -178,6 +178,51 @@ describe('createMessagingApi listMessages', () => {
     expect(page.epoch).toBe('e7');
   });
 
+  it('ListMessages_NewestPage_KeepsTheEpochOfTheAnswerSoTheNextCursorCarriesIt', async () => {
+    answer({ items: [message(9)], next: 9, epoch: 'e9' });
+
+    const page = await api.listMessages('o', 'c', undefined);
+
+    expect(page.epoch).toBe('e9');
+  });
+
+  it('ListMessages_WithAfterAndAnEpoch_SendsItAndKeepsTheAnswersOne', async () => {
+    const fetchSpy = answer({ items: [message(11)], next: null, epoch: 'e9' });
+
+    const page = await api.listMessages('o', 'c', { after: 10, epoch: 'e9' });
+
+    expect(fetchSpy.mock.calls[0]?.[0] as string).toContain('after=10&epoch=e9');
+    expect(page.epoch).toBe('e9');
+  });
+
+  it('ListChanged_AsksWithTheEpochAndReadsTheNextChangedAfter', async () => {
+    const fetchSpy = answer({ items: [message(5)], next: 7, epoch: 'e9' });
+
+    const page = await api.listChanged('o', 'c', 4, 'e9');
+
+    expect(fetchSpy.mock.calls[0]?.[0] as string).toBe(
+      'https://cell.example.test/api/v1/orgs/o/conversations/c/messages?limit=50&changed_after=4&epoch=e9',
+    );
+    expect(page).toMatchObject({ next: 7, epoch: 'e9' });
+    expect(page.messages.map(({ seq }) => seq)).toEqual([5]);
+  });
+
+  it('Sync_DeltaAndSnapshot_AskForTheCursorAndThePageToken', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ epoch: 'e1' }))));
+
+    await api.syncDelta('o', 'cur');
+    await api.syncDelta('o', undefined);
+    await api.syncSnapshot('o', 'tok');
+
+    expect(fetchSpy.mock.calls.map((call) => call[0] as string)).toEqual([
+      'https://cell.example.test/api/v1/orgs/o/sync?limit=500&since=cur',
+      'https://cell.example.test/api/v1/orgs/o/sync?limit=500',
+      'https://cell.example.test/api/v1/orgs/o/sync/snapshot?limit=500&after=tok',
+    ]);
+  });
+
   it('ListMessages_Around_EncodesTheMessageId', async () => {
     const fetchSpy = answer({
       items: [],

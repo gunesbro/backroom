@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { ConnectionStatus, RealtimeClient, RealtimeEventName, RealtimeEvents } from '@backroom/realtime';
 import { AuthProvider } from '@/features/auth';
 import { LocaleProvider } from '@/shared/locale-provider';
-import { fakeAuthClient } from '@/testing/fakes';
+import { fakeAuthClient, noSyncApi } from '@/testing/fakes';
 import { ApiError } from '@/shared/http';
 import {
   MessagingApiContext,
@@ -182,6 +182,7 @@ function fakeApi(
     pinMessage: vi.fn(() => Promise.resolve()),
     unpinMessage: vi.fn(() => Promise.resolve()),
     listPins: vi.fn(() => Promise.resolve({ messages: [], next: null })),
+    ...noSyncApi,
     listMembers: () =>
       Promise.resolve({
         members: [

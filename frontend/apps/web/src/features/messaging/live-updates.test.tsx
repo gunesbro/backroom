@@ -12,7 +12,7 @@ import {
 } from '@backroom/realtime';
 import { AuthProvider } from '@/features/auth';
 import { LocaleProvider } from '@/shared/locale-provider';
-import { fakeAuthClient } from '@/testing/fakes';
+import { fakeAuthClient, noSyncApi } from '@/testing/fakes';
 import { preloadWorkspaceModules } from './preload-for-tests';
 import { MessagingApiContext, type Message, type MessageCursor, type MessagingApi } from './api';
 import { applyLiveMessage, catchUpChannel, MAX_CATCH_UP_PAGES } from './live-cache';
@@ -159,6 +159,7 @@ function fakeApi(count = 3, extra: Partial<MessagingApi> = {}) {
     pinMessage: vi.fn(() => Promise.resolve()),
     unpinMessage: vi.fn(() => Promise.resolve()),
     listPins: vi.fn(() => Promise.resolve({ messages: [], next: null })),
+    ...noSyncApi,
     listMembers: () =>
       Promise.resolve({
         members: [

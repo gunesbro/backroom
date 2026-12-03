@@ -29,6 +29,7 @@ import {
 } from '@/features/invitations';
 import { isLivekitSpikeEnabled, LIVEKIT_SPIKE_HASH, LivekitSpike } from '@/features/livekit-spike';
 import {
+  clearLocalCache,
   createMessagingApi,
   createRealtimeFactory,
   MessagingApiContext,
@@ -47,6 +48,7 @@ import {
 import { createStatusApi, StatusApiContext, type StatusApi } from '@/features/presence';
 import { ApiError, type AccessTokenSource } from '@/shared/http';
 import { readItem, writeItem } from '@/shared/storage';
+import { onSignOut } from '@/shared/sign-out-hooks';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { useTranslate } from '@/shared/locale';
 import { messages } from './messages';
@@ -151,6 +153,14 @@ export function App({
   const [queryClient] = useState(() => createQueryClient(auth.signIn));
   // Emoji are images on the page; a copy takes them as characters.
   useEffect(installEmojiCopy, []);
+  // Signing out deletes what the device holds for the account (the local cache), in every organization and cell.
+  useEffect(
+    () =>
+      config.syncEnabled
+        ? onSignOut(({ accountId }) => (accountId ? clearLocalCache(accountId) : undefined))
+        : undefined,
+    [],
+  );
 
   if (isLivekitSpikeEnabled && hash === LIVEKIT_SPIKE_HASH) {
     return (

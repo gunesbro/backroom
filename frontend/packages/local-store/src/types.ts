@@ -4,9 +4,9 @@ export interface MessageLike {
   /** Commit-ordered sequence number inside one conversation; id and seq are one-to-one. */
   readonly seq: number;
   /** Version used when merging; defaults to seq. A copy with a lower version never replaces a higher one. */
-  readonly versionSeq?: number;
+  readonly versionSeq?: number | undefined;
   /** Set on a tombstone (deleted message). A tombstone always wins and live content is never restored over it. */
-  readonly deletedAt?: string | number | null;
+  readonly deletedAt?: string | number | null | undefined;
 }
 
 export interface Cursors {

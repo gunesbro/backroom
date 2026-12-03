@@ -137,4 +137,30 @@ describe('useChannelMessages', () => {
     expect(result.current.data?.pages[0]?.messages[0]?.seq).toBe(200);
     expect(result.current.data?.pages.every((page) => page.messages.length > 0)).toBe(true);
   });
+
+  it('FetchNextPage_AfterTheNewestPage_SendsTheEpochOfThatPageWithTheBeforeCursor', async () => {
+    const first = (epoch: string) => ({ messages: [message(200), message(199)], next: 199, epoch });
+    const calls: MessageCursor[] = [];
+    const api = {
+      listMessages: vi.fn((_org: string, _channel: string, cursor: MessageCursor) => {
+        calls.push(cursor);
+        return Promise.resolve(
+          cursor === undefined ? first('e5') : { messages: [message(198)], next: null, epoch: 'e5' },
+        );
+      }),
+    } as unknown as MessagingApi;
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useChannelMessages(api, 'org', 'ch'), { wrapper });
+    await waitFor(() => {
+      expect(result.current.data?.pages).toHaveLength(1);
+    });
+
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+
+    expect(calls).toEqual([undefined, { before: 199, epoch: 'e5' }]);
+  });
 });

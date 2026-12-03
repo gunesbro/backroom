@@ -1,0 +1,165 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { config } from '@/config';
+import type { Cell, MessagingApi } from '../api';
+import type { SyncTrigger } from './engine';
+
+/** The tab was hidden at least this long: it syncs when it comes back. */
+export const VISIBLE_SYNC_AFTER_MS = 5 * 60_000;
+
+/** What the workspace and the live updates use; every method does nothing useful with the sync flag off. */
+export interface MessageSync {
+  /** Runs the action now, or after the sync that is under way (live events must not be applied under a sync). */
+  defer: (action: () => void) => void;
+  /** Syncs now (coalesced with a run that is under way); resolves when it is over, whatever happened. */
+  run: (trigger: SyncTrigger) => Promise<void>;
+  /** The person lost a conversation (a 403 or 404 on it): its cached content is deleted from the device too. */
+  purgeStored: (conversationId: string) => void;
+}
+
+const OFF: MessageSync = {
+  defer: (action) => {
+    action();
+  },
+  run: () => Promise.resolve(),
+  purgeStored: () => undefined,
+};
+
+type Controller = MessageSync & {
+  openConversation: (conversationId: string) => Promise<void>;
+};
+
+/**
+ * The local cache and sync of one organization (Phase 2 step 15). With the flag off it is inert: nothing is loaded,
+ * IndexedDB is not opened and no sync call is made. With it on, the sync code is loaded when the workspace opens, the
+ * sidebar is drawn from the device cache at once, the sync runs, and the open conversation is drawn from the cache
+ * and caught up. Later syncs are triggered by `run` (a reconnect) and by the tab coming back after a long absence.
+ */
+export function useMessageSync({
+  api,
+  cell,
+  orgId,
+  accountId,
+  selectedId,
+  onRemoved,
+}: {
+  api: MessagingApi;
+  cell: Cell;
+  orgId: string;
+  /** The signed-in account; without one nothing is cached. */
+  accountId: string | undefined;
+  selectedId: string | undefined;
+  /** The person's membership of a conversation ended: the view closes it. */
+  onRemoved: (conversationId: string) => void;
+}): MessageSync {
+  const queryClient = useQueryClient();
+  const [controller, setController] = useState<Controller>();
+  const latest = useRef({ api, selectedId, onRemoved });
+  useEffect(() => {
+    latest.current = { api, selectedId, onRemoved };
+  });
+  const cellId = cell.id;
+
+  useEffect(() => {
+    if (!config.syncEnabled || !accountId) return;
+    let disposedFlag = false;
+    const isDisposed = () => disposedFlag;
+    let teardown: (() => void) | undefined;
+    void (async () => {
+      const [cache, { createSyncEngine }, view] = await Promise.all([
+        import('./cache'),
+        import('./engine'),
+        import('./view-cache'),
+      ]);
+      const store = await cache.openCache(accountId);
+      if (isDisposed()) return;
+      const context = { queryClient, store, scope: cache.scopeOf(cellId, orgId), orgId };
+      const persist = view.watchAndPersist(context);
+      const running = new Set<string>();
+      async function catchUp(conversationId: string) {
+        if (running.has(conversationId)) return;
+        running.add(conversationId);
+        try {
+          const result = await view.catchUpCached(context, latest.current.api, conversationId);
+          if (isDisposed()) return;
+          if (result === 'done') await view.markSynced(store, context.scope, conversationId);
+          else if (result === 'gone') await engine.purgeConversation(conversationId);
+          else if (result === 'resync') void engine.run('manual');
+        } finally {
+          running.delete(conversationId);
+        }
+      }
+      const engine = createSyncEngine({
+        api: latest.current.api,
+        queryClient,
+        store,
+        scope: context.scope,
+        orgId,
+        onRemoved: (conversationId) => {
+          latest.current.onRemoved(conversationId);
+        },
+        onChanged: (ids) => {
+          const open = latest.current.selectedId;
+          if (open && ids.includes(open)) void catchUp(open);
+        },
+      });
+
+      const controllerNow: Controller = {
+        defer: engine.defer,
+        run: engine.run,
+        purgeStored: (conversationId) => {
+          void store.purgeConversation(context.scope, conversationId);
+        },
+        openConversation: async (conversationId) => {
+          const seeded = await view.seedMessages(context, conversationId);
+          if (isDisposed()) return;
+          if (seeded) persist.seeded(conversationId, seeded);
+          const entry = (await cache.readMeta(store, context.scope))[conversationId];
+          const behind = entry?.synced !== undefined && entry.changeSeq > entry.synced;
+          if (seeded || behind) await catchUp(conversationId);
+        },
+      };
+
+      // The sidebar first (no network), then the sync; the open conversation is drawn by the effect below.
+      await view.seedList(context);
+      if (isDisposed()) return;
+      teardown = () => {
+        persist.stop();
+        engine.dispose();
+      };
+      setController(controllerNow);
+      void engine.run('start');
+    })();
+
+    return () => {
+      disposedFlag = true;
+      teardown?.();
+      setController(undefined);
+    };
+  }, [queryClient, cellId, orgId, accountId]);
+
+  useEffect(() => {
+    if (controller && selectedId) void controller.openConversation(selectedId);
+  }, [controller, selectedId]);
+
+  useEffect(() => {
+    if (!controller) return;
+    let hiddenAt: number | undefined = document.visibilityState === 'hidden' ? Date.now() : undefined;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt ??= Date.now();
+        return;
+      }
+
+      const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
+      hiddenAt = undefined;
+      if (away >= VISIBLE_SYNC_AFTER_MS) void controller.run('visible');
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [controller]);
+
+  return useMemo(() => controller ?? OFF, [controller]);
+}
