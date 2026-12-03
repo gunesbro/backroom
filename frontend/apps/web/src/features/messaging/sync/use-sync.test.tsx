@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionStatus, RealtimeClient } from '@backroom/realtime';
 import { AuthProvider } from '@/features/auth';
 import { fakeAuthClient } from '@/testing/fakes';
+import { ApiError } from '@/shared/http';
 import type { Channel, Message, MessagingApi } from '../api';
 import { conversationsKey, messagesKey, type ConversationPages, type MessagePages } from '../queries';
 import { RealtimeContext } from '../realtime-context';
 import { forgetSeqs, rememberSeq } from '../seq-memory';
 import { useLiveUpdates } from '../use-live-updates';
-import { closeCaches, openCache, scopeOf, writeList, writeMeta } from './cache';
+import { closeCaches, openCache, readList, scopeOf, writeList, writeMeta } from './cache';
 import type { DeltaPage } from './types';
 import { useMessageSync } from './use-sync';
 
@@ -121,6 +122,41 @@ describe('useMessageSync', () => {
     const action = vi.fn();
     result.current.defer(action);
     expect(action).toHaveBeenCalledOnce();
+  });
+
+  it('PurgeStored_BeforeTheCacheIsOpen_DeletesTheContentAndTheListEntry', async () => {
+    await prime();
+    const api = fakeApi();
+    api.syncDelta.mockImplementation(() => new Promise(() => undefined));
+    const { result } = render(api);
+
+    result.current.purgeStored('a');
+
+    const store = await openCache(ACCOUNT);
+    await waitFor(async () => {
+      expect(await store.getMessages(SCOPE, 'a')).toBeUndefined();
+      expect((await readList(store, SCOPE))?.conversations.map(({ id }) => id)).toEqual(['b']);
+    });
+  });
+
+  it('Start_ServerHasNoSync_StopsWritingTheCacheAndDeletesIt', async () => {
+    await prime();
+    const api = fakeApi();
+    api.syncDelta.mockRejectedValue(new ApiError(404, 'messaging.sync_unavailable'));
+    render(api, { selectedId: 'a' });
+    const store = await openCache(ACCOUNT);
+    await waitFor(async () => {
+      expect(await store.getMessages(SCOPE, 'a')).toBeUndefined();
+    });
+
+    // The screen goes on showing messages; nothing of it is written back any more.
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'a'), {
+      pages: [{ messages: [message(5)], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(await store.getMessages(SCOPE, 'a')).toBeUndefined();
   });
 
   it('Start_NoAccountId_CachesNothing', async () => {

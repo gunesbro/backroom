@@ -84,6 +84,8 @@ export interface LocalStoreOptions {
   readonly now?: () => number;
   /** Where the "purge pending" marker is kept (an account hash only); defaults to localStorage in a browser, null disables it. */
   readonly markerStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
+  /** Called when another tab clears this account's database (sign-out there). Carries no data. */
+  readonly onRemoteClear?: () => void;
   /** Called once when the store falls back to memory. Carries no data. */
   readonly onFallback?: (reason: 'unavailable' | 'error') => void;
 }

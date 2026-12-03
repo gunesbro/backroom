@@ -9,6 +9,7 @@ import { conversationsKey, messagesKey, type ConversationPages, type MessagePage
 import { forgetSeqs, lastSeenSeq } from '../seq-memory';
 import {
   clearCache,
+  closeAccount,
   closeCaches,
   MAX_CACHED_CONVERSATIONS,
   MAX_MESSAGES_PER_CONVERSATION,
@@ -71,6 +72,12 @@ describe('cache-first', () => {
 
     const data = queryClient.getQueryData<ConversationPages>(conversationsKey(ORG));
     expect(data?.pages[0]?.conversations.map(({ id }) => id)).toEqual(['a', 'b']);
+  });
+
+  it('SeedList_WithAnIncompleteList_DrawsNothingBecauseTheRestCouldNotBeLoaded', async () => {
+    await writeList(store, SCOPE, { conversations: [channel('a')], complete: false, epoch: 'e1' });
+
+    expect(await seedList(context)).toBe(false);
   });
 
   it('SeedList_WhenTheReadCameFirst_LeavesItAlone', async () => {
@@ -219,6 +226,7 @@ describe('write-back', () => {
       pages: [{ conversations: [channel('a')], next: null, epoch: 'e1' }],
       pageParams: [undefined],
     });
+    await store.setCursors(SCOPE, { epoch: 'e1' });
     const persist = watchAndPersist(context);
     show('a', [1, 2, 3]);
     await settle();
@@ -235,6 +243,7 @@ describe('write-back', () => {
       pages: [{ conversations: [channel('a')], next: null, epoch: 'e1' }],
       pageParams: [undefined],
     });
+    await store.setCursors(SCOPE, { epoch: 'e1' });
     const persist = watchAndPersist(context);
     show('a', [1, 2, 3]);
     await settle();
@@ -246,11 +255,41 @@ describe('write-back', () => {
     persist.stop();
   });
 
+  it('Persist_PageOfAnotherEpochThanTheCache_IsNotWritten', async () => {
+    queryClient.setQueryData<ConversationPages>(conversationsKey(ORG), {
+      pages: [{ conversations: [channel('a')], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await store.setCursors(SCOPE, { epoch: 'e2' });
+    const persist = watchAndPersist(context);
+    show('a', [1, 2]);
+    await settle();
+
+    expect(await store.getMessages(SCOPE, 'a')).toBeUndefined();
+    persist.stop();
+  });
+
+  it('Persist_ConversationRemovedFromTheList_IsNotWrittenAgainAndLeavesNoBookkeeping', async () => {
+    await store.setCursors(SCOPE, { epoch: 'e1' });
+    queryClient.setQueryData<ConversationPages>(conversationsKey(ORG), {
+      pages: [{ conversations: [], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    const persist = watchAndPersist(context);
+    show('a', [1, 2]);
+    await settle();
+
+    expect(await store.getMessages(SCOPE, 'a')).toBeUndefined();
+    expect(await readMeta(store, SCOPE)).toEqual({});
+    persist.stop();
+  });
+
   it('Persist_ThreadAndDetachedWindow_AreNotWritten', async () => {
     queryClient.setQueryData<ConversationPages>(conversationsKey(ORG), {
       pages: [{ conversations: [channel('a')], next: null, epoch: 'e1' }],
       pageParams: [undefined],
     });
+    await store.setCursors(SCOPE, { epoch: 'e1' });
     const persist = watchAndPersist(context);
     show('thread-1', [1, 2]);
     show('a', [40, 41], { around: 'm40' });
@@ -312,10 +351,60 @@ describe('sign-out', () => {
     await clearCache(ACCOUNT, { indexedDB: factory, markerStorage: null });
 
     await closeCaches();
-    const reopened = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null });
+    const reopened = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
     expect(await reopened.getMessages(SCOPE, 'a')).toBeUndefined();
     expect(await reopened.getMessages(scopeOf('cell-2', 'org-2'), 'x')).toBeUndefined();
     expect(await reopened.getCursors(SCOPE)).toEqual({ conversationSeqs: {} });
+  });
+
+  it('ClearCache_WithWritesStillComingIn_LeavesNoDatabaseBehind', async () => {
+    queryClient.setQueryData<ConversationPages>(conversationsKey(ORG), {
+      pages: [{ conversations: [channel('a')], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await store.setCursors(SCOPE, { epoch: 'e1' });
+    const persist = watchAndPersist(context);
+
+    const clearing = clearCache(ACCOUNT, { indexedDB: factory, markerStorage: null });
+    // Live events keep arriving during the sign-out window; their write-back must not wake the database.
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'a'), {
+      pages: [{ messages: [message(1)], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await store.putPage(SCOPE, 'a', [message(1)]);
+    await clearing;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(await factory.databases()).toEqual([]);
+    persist.stop();
+  });
+
+  it('CloseAccount_AfterAnotherTabClearedIt_StaysClosedUntilASignInOpensItAgain', async () => {
+    await store.putPage(SCOPE, 'a', [message(1)]);
+
+    closeAccount(ACCOUNT);
+    await store.putPage(SCOPE, 'a', [message(2)]);
+    expect(await store.getMessages(SCOPE, 'a')).toBeUndefined();
+    const stillClosed = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null });
+    await stillClosed.putPage(SCOPE, 'b', [message(1)]);
+    expect(await stillClosed.getMessages(SCOPE, 'b')).toBeUndefined();
+
+    const reopened = await openCache(ACCOUNT, { indexedDB: factory, markerStorage: null }, true);
+    await reopened.putPage(SCOPE, 'b', [message(1)]);
+    expect(await reopened.getMessages(SCOPE, 'b')).toHaveLength(1);
+  });
+
+  it('Scopes_OfTwoOrganizations_DoNotSeeEachOthersCursorsMessagesOrBookkeeping', async () => {
+    const other = scopeOf('cell-1', 'org-2');
+    await store.setCursors(SCOPE, { epoch: 'e1', feedCursor: 'one' });
+    await store.putPage(SCOPE, 'a', [message(1)]);
+    await writeMeta(store, SCOPE, { a: { changeSeq: 1, lastMessageSeq: 1 } });
+
+    expect(await store.getCursors(other)).toEqual({ conversationSeqs: {} });
+    expect(await store.getMessages(other, 'a')).toBeUndefined();
+    expect(await readMeta(store, other)).toEqual({});
+    await store.purgeCell(other);
+    expect(await store.getMessages(SCOPE, 'a')).toHaveLength(1);
   });
 
   it('SignOutHooks_RegisteredHook_RunsBeforeTheSignOutLeaves', async () => {

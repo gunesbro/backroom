@@ -22,7 +22,8 @@ export async function seedList({ queryClient, store, scope, orgId }: Scope): Pro
   const key = conversationsKey(orgId);
   if (queryClient.getQueryData(key)) return false;
   const list = await readList(store, scope);
-  if (!list || list.conversations.length === 0 || queryClient.getQueryData(key)) return false;
+  // An incomplete list has no way to load the rest, so only a complete one is drawn.
+  if (!list?.complete || list.conversations.length === 0 || queryClient.getQueryData(key)) return false;
   queryClient.setQueryData<ConversationPages>(key, {
     pages: [{ conversations: list.conversations, next: null, epoch: list.epoch }],
     pageParams: [undefined],
@@ -178,12 +179,16 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
   const persistMessages = (conversationId: string) => {
     single(conversationId, async () => {
       const data = queryClient.getQueryData<MessagePages>(messagesKey(orgId, conversationId));
-      const listed = queryClient
-        .getQueryData<ConversationPages>(listKey)
-        ?.pages.some((page) => page.conversations.some(({ id }) => id === conversationId));
+      const isListed = () =>
+        queryClient
+          .getQueryData<ConversationPages>(listKey)
+          ?.pages.some((page) => page.conversations.some(({ id }) => id === conversationId)) === true;
+      const listed = isListed();
       // Only conversations of the list (never a thread), only the view of the newest messages, and only a page with
       // an epoch: its seqs belong to one.
       if (!data || !listed || isDetached(data) || data.pages[0]?.epoch === undefined) return;
+      // The seqs of a page belong to its epoch: they are written only where the cache holds the same one.
+      if ((await store.getCursors(scope)).epoch !== data.pages[0].epoch) return;
       const messages = newestFirstOf(data);
       const newest = messages[0];
       const oldest = messages.at(-1);
@@ -202,6 +207,14 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
       } else {
         await store.putPage(scope, conversationId, messages);
         written.set(conversationId, { min: oldest.seq, max: newest.seq });
+      }
+
+      // Access ended while this was being written (the list no longer has it): nothing of it stays.
+      if (!isListed()) {
+        written.delete(conversationId);
+        saved.delete(conversationId);
+        await store.purgeConversation(scope, conversationId);
+        return;
       }
 
       for (const message of changed) seen.add(message);

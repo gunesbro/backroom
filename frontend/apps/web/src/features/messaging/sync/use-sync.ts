@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { config } from '@/config';
 import type { Cell, MessagingApi } from '../api';
@@ -25,7 +25,7 @@ const OFF: MessageSync = {
   purgeStored: () => undefined,
 };
 
-type Controller = MessageSync & {
+type Controller = Omit<MessageSync, 'purgeStored'> & {
   openConversation: (conversationId: string) => Promise<void>;
 };
 
@@ -71,7 +71,7 @@ export function useMessageSync({
         import('./engine'),
         import('./view-cache'),
       ]);
-      const store = await cache.openCache(accountId);
+      const store = await cache.openCache(accountId, {}, true);
       if (isDisposed()) return;
       const context = { queryClient, store, scope: cache.scopeOf(cellId, orgId), orgId };
       const persist = view.watchAndPersist(context);
@@ -98,6 +98,11 @@ export function useMessageSync({
         onRemoved: (conversationId) => {
           latest.current.onRemoved(conversationId);
         },
+        onUnavailable: () => {
+          // The cell has no sync: nothing more is written, and the hook is as if the flag were off.
+          persist.stop();
+          if (!isDisposed()) setController(undefined);
+        },
         onChanged: (ids) => {
           const open = latest.current.selectedId;
           if (open && ids.includes(open)) void catchUp(open);
@@ -107,10 +112,8 @@ export function useMessageSync({
       const controllerNow: Controller = {
         defer: engine.defer,
         run: engine.run,
-        purgeStored: (conversationId) => {
-          void store.purgeConversation(context.scope, conversationId);
-        },
         openConversation: async (conversationId) => {
+          if (engine.unavailable) return;
           const seeded = await view.seedMessages(context, conversationId);
           if (isDisposed()) return;
           if (seeded) persist.seeded(conversationId, seeded);
@@ -161,5 +164,22 @@ export function useMessageSync({
     };
   }, [controller]);
 
-  return useMemo(() => controller ?? OFF, [controller]);
+  // Every removal (live, own leave, a 403 or 404) deletes the conversation's cached content, whether or not the cache of
+  // this session is open yet: a start must never draw it again.
+  const purgeStored = useCallback(
+    (conversationId: string) => {
+      if (!config.syncEnabled || !accountId) return;
+      void import('./cache')
+        .then((cache) =>
+          cache.purgeStoredConversation(accountId, cache.scopeOf(cellId, orgId), conversationId),
+        )
+        .catch(() => undefined);
+    },
+    [accountId, cellId, orgId],
+  );
+
+  return useMemo(
+    () => ({ defer: (controller ?? OFF).defer, run: (controller ?? OFF).run, purgeStored }),
+    [controller, purgeStored],
+  );
 }

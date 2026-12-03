@@ -15,7 +15,13 @@ import {
   writeMeta,
   type SyncStore,
 } from './cache';
-import { createSyncEngine, MAX_PENDING_RETRIES, PENDING_RETRY_MS, type SyncEngine } from './engine';
+import {
+  createSyncEngine,
+  MAX_DEFERRED_EVENTS,
+  MAX_PENDING_RETRIES,
+  PENDING_RETRY_MS,
+  type SyncEngine,
+} from './engine';
 import type { DeltaPage, SnapshotPage, SyncConversation } from './types';
 
 // The sync engine against a fake cell: walks, pending, resync, removal, coalescing and the live event gate.
@@ -330,7 +336,96 @@ describe('removal', () => {
     expect((await readList(store, SCOPE))?.conversations.map(({ id }) => id)).toEqual(['b']);
   });
 });
+describe('conversations joined while a run is under way', () => {
+  const joinDuringWalk = () => {
+    queryClient.setQueryData<ConversationPages>(conversationsKey(ORG), {
+      pages: [{ conversations: [channel('a'), channel('b'), channel('c')], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'c'), {
+      pages: [{ messages: [message(1)], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+  };
+  const listIds = () =>
+    queryClient
+      .getQueryData<ConversationPages>(conversationsKey(ORG))
+      ?.pages.flatMap((page) => page.conversations.map(({ id }) => id));
 
+  it('Run_DeltaThatDoesNotListAConversationJoinedMeanwhile_DoesNotCallItLost', async () => {
+    await prime();
+    api.syncDelta.mockImplementationOnce(() => {
+      joinDuringWalk();
+      return Promise.resolve(delta({ conversations: [conv('a'), conv('b')] }));
+    });
+    await start().run('start');
+
+    expect(removed).toEqual([]);
+    expect(listIds()).toEqual(['a', 'b', 'c']);
+    expect(queryClient.getQueryData(messagesKey(ORG, 'c'))).toBeDefined();
+  });
+
+  it('Run_SnapshotThatDoesNotListAConversationJoinedMeanwhile_KeepsItInTheList', async () => {
+    await prime();
+    api.syncDelta.mockRejectedValueOnce(new ApiError(409, 'messaging.resync_required'));
+    api.syncSnapshot.mockImplementationOnce(() => {
+      joinDuringWalk();
+      return Promise.resolve(snapshot({ conversations: [snapConv('a'), snapConv('b')] }));
+    });
+    await start().run('start');
+
+    expect(removed).toEqual([]);
+    expect(listIds()).toEqual(['a', 'b', 'c']);
+  });
+});
+
+it('Defer_MoreEventsThanTheBound_DropsTheRestAndRunsAgainToRederiveThem', async () => {
+  await prime();
+  let release: (() => void) | undefined;
+  api.syncDelta.mockImplementationOnce(
+    () =>
+      new Promise<DeltaPage>((resolve) => {
+        release = () => {
+          resolve(delta({ conversations: [conv('a'), conv('b')] }));
+        };
+      }),
+  );
+  api.syncDelta.mockResolvedValue(delta({ conversations: [conv('a'), conv('b')] }));
+  const running = start().run('reconnect');
+  let applied = 0;
+  for (let index = 0; index < MAX_DEFERRED_EVENTS + 5; index += 1) {
+    engine.defer(() => {
+      applied += 1;
+    });
+  }
+
+  await vi.waitFor(() => {
+    expect(release).toBeDefined();
+  });
+  release?.();
+  await running;
+
+  expect(applied).toBe(MAX_DEFERRED_EVENTS);
+  // The first run, and one more because events were dropped.
+  expect(api.syncDelta).toHaveBeenCalledTimes(2);
+});
+
+it('Run_ServerHasNoSync_TellsTheHolderToStopWritingTheCache', async () => {
+  await prime();
+  const stop = vi.fn();
+  api.syncDelta.mockRejectedValue(new ApiError(404, 'messaging.sync_unavailable'));
+  engine = createSyncEngine({
+    api: api as unknown as MessagingApi,
+    queryClient,
+    store,
+    scope: SCOPE,
+    orgId: ORG,
+    onUnavailable: stop,
+  });
+  await engine.run('start');
+
+  expect(stop).toHaveBeenCalledOnce();
+});
 describe('triggers', () => {
   it('Run_TriggeredWhileRunning_CoalescesIntoOneMoreRun', async () => {
     await prime();

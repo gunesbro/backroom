@@ -289,6 +289,22 @@ describe('two tabs on one database', () => {
     expect(await seqsOf(tabA, 'c1', 'a')).toEqual([2]);
   });
 
+  it('Clear_InOneTab_TellsTheOtherTabsHolderThatItWasCleared', async () => {
+    const factory = new IDBFactory();
+    const tabA = await open(factory);
+    const cleared = vi.fn();
+    const tabB = await createLocalStore<Msg>({
+      accountId: 'acct',
+      indexedDB: factory,
+      onRemoteClear: cleared,
+    });
+    await tabA.clear();
+    await vi.waitFor(() => {
+      expect(cleared).toHaveBeenCalledOnce();
+    });
+    tabB.close();
+  });
+
   it('Purge_InOneTab_DropsTheCopyOfAMemoryFallbackTab', async () => {
     const tabA = await open(null);
     const tabB = await open(null);

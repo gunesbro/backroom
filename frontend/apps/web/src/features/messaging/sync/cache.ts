@@ -72,7 +72,14 @@ export function writeMeta(store: SyncStore, scope: string, meta: MetaMap): Promi
   return store.setKv(scope, META_KEY, meta);
 }
 
-const stores = new Map<string, Promise<SyncStore>>();
+type Entry = { generation: number; store: Promise<SyncStore> };
+const stores = new Map<string, Entry>();
+/** Accounts whose cache was deleted (sign-out, here or in another tab): nothing is read or written for them until a sign-in opens it again. */
+const closed = new Set<string>();
+const generations = new Map<string, number>();
+const generationOf = (accountId: string) => generations.get(accountId) ?? 0;
+
+type CacheOptions = Pick<LocalStoreOptions, 'indexedDB' | 'markerStorage'>;
 
 /** The cache budget: 200 MB, or a fifth of what the browser grants this origin when that is less. */
 async function budget(): Promise<number> {
@@ -88,47 +95,131 @@ async function budget(): Promise<number> {
   return MAX_CACHE_BYTES;
 }
 
+function createInner(accountId: string, options: CacheOptions): Promise<SyncStore> {
+  return budget().then((maxBytes) =>
+    createLocalStore<Message>({
+      accountId,
+      ...options,
+      onRemoteClear: () => {
+        closeAccount(accountId);
+      },
+      limits: {
+        maxMessagesPerConversation: MAX_MESSAGES_PER_CONVERSATION,
+        maxConversations: MAX_CACHED_CONVERSATIONS,
+        maxBytes,
+        maxKvValueBytes: MAX_ENTRY_BYTES,
+      },
+    }),
+  );
+}
+
+/**
+ * The store as one holder of it sees it: once the account is closed (or opened again by a later sign-in) every call
+ * does nothing and reads find nothing. A write that was queued before the close runs before the deletion; none starts
+ * after it, so nothing of a signed-out account is written back (the underlying store would wake its database).
+ */
+function guarded(accountId: string, inner: SyncStore, generation: number): SyncStore {
+  const alive = () => !closed.has(accountId) && generationOf(accountId) === generation;
+  return {
+    get kind() {
+      return inner.kind;
+    },
+    getMessages: (cell, conv) => (alive() ? inner.getMessages(cell, conv) : Promise.resolve(undefined)),
+    putPage: (cell, conv, messages) => (alive() ? inner.putPage(cell, conv, messages) : Promise.resolve()),
+    mergeMessages: (cell, conv, messages) =>
+      alive() ? inner.mergeMessages(cell, conv, messages) : Promise.resolve(),
+    getCursors: (cell) => (alive() ? inner.getCursors(cell) : Promise.resolve({ conversationSeqs: {} })),
+    setCursors: (cell, patch) => (alive() ? inner.setCursors(cell, patch) : Promise.resolve()),
+    getKv: (cell, key) => (alive() ? inner.getKv(cell, key) : Promise.resolve(undefined)),
+    setKv: (cell, key, value) => (alive() ? inner.setKv(cell, key, value) : Promise.resolve(false)),
+    deleteKv: (cell, key) => (alive() ? inner.deleteKv(cell, key) : Promise.resolve()),
+    purgeConversation: (cell, conv) => (alive() ? inner.purgeConversation(cell, conv) : Promise.resolve()),
+    purgeCell: (cell) => (alive() ? inner.purgeCell(cell) : Promise.resolve()),
+    clear: () => inner.clear(),
+    close: () => {
+      inner.close();
+    },
+  };
+}
+
+/** Marks the account closed: every holder of its store stops reading and writing, at once. */
+export function closeAccount(accountId: string): void {
+  closed.add(accountId);
+  generations.set(accountId, generationOf(accountId) + 1);
+}
+
 /**
  * The account's cache, opened once and shared by every organization. Only called with the sync flag on: nothing
  * opens IndexedDB otherwise. If the browser has none (or refuses it) the store keeps its data in memory for the
- * session, so the app works the same and nothing stays on the device.
+ * session, so the app works the same and nothing stays on the device. `reopen` (a sign-in) lifts a close; without it a
+ * closed account gets a store that does nothing.
  */
-export function openCache(
+export async function openCache(
   accountId: string,
-  options: Pick<LocalStoreOptions, 'indexedDB' | 'markerStorage'> = {},
+  options: CacheOptions = {},
+  reopen = false,
 ): Promise<SyncStore> {
-  let store = stores.get(accountId);
-  if (!store) {
-    store = budget().then((maxBytes) =>
-      createLocalStore<Message>({
-        accountId,
-        ...options,
-        limits: {
-          maxMessagesPerConversation: MAX_MESSAGES_PER_CONVERSATION,
-          maxConversations: MAX_CACHED_CONVERSATIONS,
-          maxBytes,
-          maxKvValueBytes: MAX_ENTRY_BYTES,
-        },
-      }),
-    );
-    stores.set(accountId, store);
+  if (reopen && closed.has(accountId)) {
+    closed.delete(accountId);
+    generations.set(accountId, generationOf(accountId) + 1);
   }
 
-  return store;
+  let entry = stores.get(accountId);
+  if (!entry || entry.generation !== generationOf(accountId)) {
+    entry = { generation: generationOf(accountId), store: createInner(accountId, options) };
+    stores.set(accountId, entry);
+  }
+
+  return guarded(accountId, await entry.store, entry.generation);
 }
 
-/** Deletes the account's cache on this device (sign-out): every organization and cell in it. */
-export async function clearCache(
+/**
+ * Deletes the account's cache on this device (sign-out): every organization and cell in it. The account is closed
+ * first, so nothing that is still running writes it back, and its database is closed and forgotten afterwards.
+ */
+export async function clearCache(accountId: string, options: CacheOptions = {}): Promise<void> {
+  const known = stores.get(accountId);
+  closeAccount(accountId);
+  stores.delete(accountId);
+  const inner = await (known?.store ?? createInner(accountId, options));
+  try {
+    await inner.clear();
+  } finally {
+    inner.close();
+  }
+}
+
+/** Deletes one conversation's cached content (access lost), also before the cache of this session is open. */
+export async function purgeStoredConversation(
   accountId: string,
-  options: Pick<LocalStoreOptions, 'indexedDB' | 'markerStorage'> = {},
+  scope: string,
+  conversationId: string,
 ): Promise<void> {
-  const store = await openCache(accountId, options);
-  await store.clear();
+  const store = await openCache(accountId);
+  await store.purgeConversation(scope, conversationId);
+  const list = await readList(store, scope);
+  if (list?.conversations.some(({ id }) => id === conversationId)) {
+    await writeList(store, scope, {
+      ...list,
+      conversations: list.conversations.filter(({ id }) => id !== conversationId),
+    });
+  }
+
+  const meta = await readMeta(store, scope);
+  if (conversationId in meta) {
+    await writeMeta(
+      store,
+      scope,
+      Object.fromEntries(Object.entries(meta).filter(([id]) => id !== conversationId)),
+    );
+  }
 }
 
 /** Closes the open caches (tests, and a page that is going away). */
 export async function closeCaches(): Promise<void> {
   const open = [...stores.values()];
   stores.clear();
-  for (const store of await Promise.all(open)) store.close();
+  closed.clear();
+  generations.clear();
+  for (const entry of open) (await entry.store).close();
 }

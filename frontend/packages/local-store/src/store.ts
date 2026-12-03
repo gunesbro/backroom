@@ -235,6 +235,7 @@ export async function createLocalStore<M extends MessageLike = MessageLike>(
           backend.close();
           backend = createMemoryBackend();
           dormant = factory !== undefined && factory !== null;
+          options.onRemoteClear?.();
           return;
         }
         if (notice.type === 'open') {

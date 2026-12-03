@@ -35,6 +35,8 @@ export type EngineOptions = {
   onRemoved?: ((conversationId: string) => void) | undefined;
   /** Cached conversations whose changes moved at this sync (the open one is caught up at once). */
   onChanged?: ((conversationIds: readonly string[]) => void) | undefined;
+  /** The server has no sync: the holder stops writing the cache. */
+  onUnavailable?: (() => void) | undefined;
   /** Waits; the only timer. Rejects when the signal aborts. Tests replace it. */
   wait?: ((ms: number, signal: AbortSignal) => Promise<void>) | undefined;
 };
@@ -209,9 +211,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
   }
 
   /** The state of the query cache and the device cache after a delta. */
-  async function applyDelta(walk: DeltaWalk, meta: MetaMap): Promise<void> {
+  async function applyDelta(walk: DeltaWalk, meta: MetaMap, known: ReadonlySet<string>): Promise<void> {
     const compact = new Map(walk.conversations.map((item) => [item.conversationId, item]));
-    const known = await knownIds(meta);
     const removed = new Set<string>(walk.removedIds);
     for (const id of known) if (!compact.has(id)) removed.add(id);
     await purgeIds([...removed]);
@@ -288,7 +289,12 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
     if (moved.length > 0) options.onChanged?.(moved);
   }
 
-  async function applySnapshot(walk: SnapshotWalk, meta: MetaMap, epochChanged: boolean): Promise<void> {
+  async function applySnapshot(
+    walk: SnapshotWalk,
+    meta: MetaMap,
+    epochChanged: boolean,
+    known: ReadonlySet<string>,
+  ): Promise<void> {
     if (epochChanged) {
       // The seqs of the old epoch are no use: nothing cached of this organization is trusted, on disk or on screen.
       await store.purgeCell(scope);
@@ -301,7 +307,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
     }
 
     const ids = new Set(walk.conversations.map(({ id }) => id));
-    const known = await knownIds(meta);
+    // Only what was known before the walk began can have been lost; a conversation joined meanwhile is not in it.
     await purgeIds([...known].filter((id) => !ids.has(id)));
 
     const items: Channel[] = walk.conversations.filter(shownInList).map((item) => ({
@@ -314,8 +320,11 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       ...(config.readStateEnabled && item.readState ? { readState: toReadState(item.readState) } : {}),
       ...(item.participantAccountIds ? { participantAccountIds: item.participantAccountIds } : {}),
     }));
+    const joined = (listedConversations(queryClient, orgId)?.items ?? []).filter(
+      ({ id }) => !ids.has(id) && !known.has(id),
+    );
     queryClient.setQueryData<ConversationPages>(conversationsKey(orgId), {
-      pages: [{ conversations: items, next: null, epoch: walk.epoch }],
+      pages: [{ conversations: [...items, ...joined], next: null, epoch: walk.epoch }],
       pageParams: [undefined],
     });
 
@@ -339,17 +348,23 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
     if (moved.length > 0) options.onChanged?.(moved);
   }
 
-  async function resync(signal: AbortSignal, storedEpoch: string | undefined): Promise<void> {
+  async function resync(
+    signal: AbortSignal,
+    storedEpoch: string | undefined,
+    known: ReadonlySet<string>,
+  ): Promise<void> {
     const meta = await readMeta(store, scope);
     const walk = await walkSnapshot(signal);
-    await applySnapshot(walk, meta, storedEpoch !== undefined && storedEpoch !== walk.epoch);
+    await applySnapshot(walk, meta, storedEpoch !== undefined && storedEpoch !== walk.epoch, known);
     await store.setCursors(scope, { epoch: walk.epoch, feedCursor: walk.cursor });
   }
 
   async function runOnce(signal: AbortSignal): Promise<void> {
     const cursors = await store.getCursors(scope);
+    // What is known now, before any page is asked for: only these can be found missing from the answer.
+    const known = await knownIds(await readMeta(store, scope));
     if (cursors.feedCursor === undefined || cursors.epoch === undefined) {
-      await resync(signal, cursors.epoch);
+      await resync(signal, cursors.epoch, known);
       return;
     }
 
@@ -362,7 +377,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       }
     } catch (error) {
       if (isResync(error) || error instanceof WalkTooLong) {
-        await resync(signal, cursors.epoch);
+        await resync(signal, cursors.epoch, known);
         return;
       }
 
@@ -370,11 +385,11 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
     }
 
     if (walk.epoch !== cursors.epoch) {
-      await resync(signal, cursors.epoch);
+      await resync(signal, cursors.epoch, known);
       return;
     }
 
-    await applyDelta(walk, await readMeta(store, scope));
+    await applyDelta(walk, await readMeta(store, scope), known);
     // Only now: a run that failed before this point is repeated from the same cursor.
     await store.setCursors(scope, { feedCursor: walk.cursor });
   }
@@ -386,6 +401,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       if (isUnavailable(error)) {
         // The server has no sync: nothing on this device can be checked, so nothing stays on it.
         unavailable = true;
+        options.onUnavailable?.();
         await store.purgeCell(scope);
         return;
       }

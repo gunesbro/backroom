@@ -237,8 +237,11 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   /** Conversations the person is leaving themself: losing them needs no notice. */
   const leaving = useRef(new Set<string>());
   const lostAccess = t('lostAccess');
+  // Set once the sync hook below exists: every removal deletes the conversation's cached content from the device.
+  const purgeStoredRef = useRef<(conversationId: string) => void>(() => undefined);
   const drop = useCallback(
     (conversationId: string) => {
+      purgeStoredRef.current(conversationId);
       const own = leaving.current.delete(conversationId);
       if (!own && selectedRef.current === conversationId) setNotice(lostAccess);
       setDropped(conversationId);
@@ -262,6 +265,9 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     onRemoved: drop,
   });
   const { purgeStored } = sync;
+  useLayoutEffect(() => {
+    purgeStoredRef.current = purgeStored;
+  });
   /** The server says the conversation cannot be read (any more): forget it and leave it. */
   const gone = useCallback(
     (conversationId: string) => {
