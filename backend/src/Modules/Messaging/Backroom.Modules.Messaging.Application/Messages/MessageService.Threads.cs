@@ -214,8 +214,11 @@ internal sealed partial class MessageService
         // The replier's own read state in the thread moves to the reply (a thread has its own read state).
         await readStateService.AdvanceOnSendAsync(organizationId, authorAccountId, threadId, seq, cancellationToken);
 
+        // Every reply can concern its thread's followers, so it always marks itself pending (docs/adr/0011).
+        var postedEventId = ids.NewId();
+        await feedPending.RecordAsync(organizationId, postedEventId, now, cancellationToken);
         await outbox.AddAsync(
-            new MessagePosted(ids.NewId(), organizationId, now, conversationId, reply.Id, authorAccountId, now, access.Kind, seq, threadId, BroadcastMessageId: broadcastId),
+            new MessagePosted(postedEventId, organizationId, now, conversationId, reply.Id, authorAccountId, now, access.Kind, seq, threadId, BroadcastMessageId: broadcastId),
             cancellationToken);
 
         // Thread events go to the parent's group with the thread id; replies are always MessagePosted.v2 (no client that knows only v1

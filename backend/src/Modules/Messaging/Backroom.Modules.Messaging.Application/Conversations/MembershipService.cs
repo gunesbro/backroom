@@ -26,6 +26,7 @@ internal sealed partial class MembershipService(
     MemberRemoval removal,
     ICellEpoch cellEpoch,
     IOutbox outbox,
+    Feed.FeedPending feedPending,
     AfterCommitLiveEvents liveEvents,
     IIdGenerator ids,
     IOrganizationContext context,
@@ -405,8 +406,15 @@ internal sealed partial class MembershipService(
 
     private async Task AnnounceAddedAsync(Guid organizationId, Guid conversationId, Guid accountId, Guid addedBy, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        var eventId = ids.NewId();
+        if (accountId != addedBy)
+        {
+            // Being added by someone else produces an "added" feed row (docs/adr/0011, "Pending events").
+            await feedPending.RecordAsync(organizationId, eventId, now, cancellationToken);
+        }
+
         await outbox.AddAsync(
-            new ConversationMemberAdded(ids.NewId(), organizationId, now, conversationId, accountId, addedBy),
+            new ConversationMemberAdded(eventId, organizationId, now, conversationId, accountId, addedBy),
             cancellationToken);
         liveEvents.Add(new MembershipChangedPayload(organizationId, accountId, conversationId, MembershipChangedPayload.Added));
     }
@@ -419,8 +427,15 @@ internal sealed partial class MembershipService(
             return false;
         }
 
+        var eventId = ids.NewId();
+        if (accountId != actorAccountId)
+        {
+            // Being removed by someone else produces a "removed" feed row.
+            await feedPending.RecordAsync(organizationId, eventId, now, cancellationToken);
+        }
+
         await outbox.AddAsync(
-            new ConversationMemberRemoved(ids.NewId(), organizationId, now, conversationId, accountId, actorAccountId),
+            new ConversationMemberRemoved(eventId, organizationId, now, conversationId, accountId, actorAccountId),
             cancellationToken);
         liveEvents.AddRemoval(organizationId, conversationId, accountId);
         liveEvents.Add(new MembershipChangedPayload(organizationId, accountId, conversationId, MembershipChangedPayload.Removed));

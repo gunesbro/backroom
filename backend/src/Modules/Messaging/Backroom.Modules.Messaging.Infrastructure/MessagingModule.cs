@@ -2,6 +2,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Backroom.BuildingBlocks.Application.Identifiers;
+using Backroom.BuildingBlocks.Infrastructure.Maintenance;
+using Backroom.Modules.Messaging.Application.Feed;
+using Backroom.Modules.Notifications.Contracts;
+using Backroom.Modules.Organization.Contracts;
 using Backroom.BuildingBlocks.Infrastructure.Messaging;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Messaging.Application.Channels;
@@ -16,6 +20,9 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 
 public static class MessagingModule
 {
+    /// <summary>The flag that turns the activity feed on (docs/contracts/phase-2.md, "Server details (step 13)"); the worker registers the feed writer only with it.</summary>
+    public const string ActivityFeedFlag = ActivityFeed.Flag;
+
     /// <summary>The module's organization-scoped schema, for the migrator.</summary>
     public static IServiceCollection AddMessagingDatabase(this IServiceCollection services) =>
         services.AddModuleDbContext<MessagingDbContext>(MessagingDbContext.Schema, organizationScoped: true);
@@ -49,6 +56,10 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new ReadStateFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ReadStateFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ThreadsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ThreadsFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new DirectMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[DirectMessagesFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new ActivityFeed(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ActivityFeed.Flag], out var enabled) && enabled));
+        services.TryAddScoped<IFeedStore, FeedStore>();
+        services.TryAddScoped<FeedPending>();
+        services.TryAddScoped<FeedWriter>();
         services.TryAddScoped<IChannelStore, ChannelStore>();
         services.TryAddScoped<IThreadStore, ThreadStore>();
         services.TryAddScoped<IConversationStore, ConversationStore>();
@@ -66,6 +77,31 @@ public static class MessagingModule
         services.TryAddScoped<ReadStateService>();
         services.TryAddScoped<MessageService>();
         services.TryAddScoped<ThreadService>();
+        return services;
+    }
+
+    /// <summary>
+    /// Worker role, behind <c>Features:ActivityFeed</c> (the host decides): the feed writer (<c>message-posted</c>, <c>message-edited</c>, the member events and
+    /// <c>organization.invitation-accepted</c> → feed rows, <c>feed_pending</c>, <c>messaging.activity-added.v1</c> and the live <c>ActivityAdded</c>) and the
+    /// <c>mention_settings</c> projection of <c>notifications.settings-changed</c>. Needs <see cref="AddMessaging"/>.
+    /// </summary>
+    public static IServiceCollection AddMessagingFeedConsumers(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return services
+            .AddIntegrationEventHandler<MessagePosted, MessagePostedFeedHandler>(MessagingDbContext.Schema)
+            .AddIntegrationEventHandler<MessageEdited, MessageEditedFeedHandler>(MessagingDbContext.Schema)
+            .AddIntegrationEventHandler<ConversationMemberAdded, MemberAddedFeedHandler>(MessagingDbContext.Schema)
+            .AddIntegrationEventHandler<ConversationMemberRemoved, MemberRemovedFeedHandler>(MessagingDbContext.Schema)
+            .AddIntegrationEventHandler<InvitationAcceptedEvent, InvitationAcceptedFeedHandler>(MessagingDbContext.Schema)
+            .AddIntegrationEventHandler<SettingsChanged, MentionSettingsHandler>(MessagingDbContext.Schema);
+    }
+
+    /// <summary>Worker role: the maintenance job that deletes feed rows after 30 days (docs/adr/0010). Needs <c>AddMaintenanceJobRunner</c>.</summary>
+    public static IServiceCollection AddMessagingJobs(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddMaintenanceJob<ActivityRetentionJob>();
         return services;
     }
 }

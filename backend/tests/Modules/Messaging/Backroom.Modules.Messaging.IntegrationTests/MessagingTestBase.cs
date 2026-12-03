@@ -81,6 +81,9 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// <summary><c>Features:DirectMessages</c> for the cell of this test class.</summary>
     protected virtual bool DirectMessagesEnabled => false;
 
+    /// <summary><c>Features:ActivityFeed</c> for the cell of this test class.</summary>
+    protected virtual bool ActivityFeedEnabled => false;
+
     /// <summary>
     /// <c>Messaging:RateLimits:SendsPerWindow</c> for the cell of this test class. Raised by default, because many tests send more than
     /// the contract's 20 messages in 10 seconds; <c>null</c> keeps the contract's value (<see cref="SendRateLimitTests"/>).
@@ -119,6 +122,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Configuration["Features:ReadState"] = ReadStateEnabled ? "true" : "false";
         builder.Configuration["Features:Threads"] = ThreadsEnabled ? "true" : "false";
         builder.Configuration["Features:DirectMessages"] = DirectMessagesEnabled ? "true" : "false";
+        builder.Configuration["Features:ActivityFeed"] = ActivityFeedEnabled ? "true" : "false";
         if (SendsPerWindow is { } sendsPerWindow)
         {
             builder.Configuration["Messaging:RateLimits:SendsPerWindow"] = sendsPerWindow.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -126,6 +130,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
 
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Identifiers.IIdGenerator>(IdScript);
         builder.Services.AddMessaging();
+        builder.Services.AddMessagingFeedConsumers();
         builder.Services.AddMessagingEndpoints();
         // Development would throw on a bad query string before the filters; production answers through them.
         builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = false);
@@ -313,6 +318,38 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         }
 
         return events;
+    }
+
+    /// <summary>
+    /// Delivers an event the way the consumer host does: one unit of work in the event's organization, the inbox row first (a redelivery is skipped and
+    /// changes nothing), the handler, the commit, then the handler's after-commit work. Returns whether the handler ran.
+    /// </summary>
+    internal async Task<bool> DeliverAsync<TEvent, THandler>(TEvent integrationEvent)
+        where TEvent : Backroom.BuildingBlocks.Domain.Events.IIntegrationEvent
+        where THandler : class, Backroom.BuildingBlocks.Application.Messaging.IIntegrationEventHandler<TEvent>
+    {
+        await using var scope = _cell.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<OrganizationContext>().Enter(integrationEvent.OrgId);
+        var session = scope.ServiceProvider.GetRequiredService<DatabaseSession>();
+        await session.BeginAsync(CancellationToken);
+        await using (var inbox = new NpgsqlCommand(
+            "INSERT INTO messaging.inbox (event_id, handler, org_id, processed_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING", session.Connection, session.Transaction))
+        {
+            inbox.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = integrationEvent.EventId });
+            inbox.Parameters.Add(new NpgsqlParameter<string> { TypedValue = typeof(THandler).Name });
+            inbox.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = integrationEvent.OrgId });
+            inbox.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
+            if (await inbox.ExecuteNonQueryAsync(CancellationToken) != 1)
+            {
+                await session.RollbackAsync(CancellationToken);
+                return false;
+            }
+        }
+
+        await scope.ServiceProvider.GetRequiredService<THandler>().HandleAsync(integrationEvent, CancellationToken);
+        await session.CommitAsync(CancellationToken);
+        await scope.ServiceProvider.GetRequiredService<Backroom.BuildingBlocks.Application.Messaging.AfterCommitActions>().RunAsync(CancellationToken);
+        return true;
     }
 
     protected async Task InOrganizationAsync(Guid organizationId, Func<IServiceProvider, Task> work)

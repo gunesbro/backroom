@@ -95,6 +95,15 @@ internal static class CellModules
                 builder.Services.AddNotificationConsumers();
             }
 
+            // The feed writer and the mention settings projection (Phase 2 step 13), behind a flag; the retention job runs whatever the flag says, so rows
+            // written while it was on still go after 30 days.
+            if (builder.Configuration.GetValue<bool>(MessagingModule.ActivityFeedFlag))
+            {
+                builder.Services.AddMessagingFeedConsumers();
+            }
+
+            builder.Services.AddMessagingJobs();
+
             // The modules registered their event handlers and outbox schemas above. Consumers before the relay,
             // so their queues are declared before events are published.
             builder.Services.AddRabbitMq().BindConfiguration(RabbitMqOptions.SectionName);

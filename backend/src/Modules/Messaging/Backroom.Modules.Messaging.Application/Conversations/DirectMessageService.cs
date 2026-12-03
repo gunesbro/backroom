@@ -28,6 +28,7 @@ internal sealed partial class DirectMessageService(
     ReadStateFeature readState,
     ICellEpoch cellEpoch,
     IOutbox outbox,
+    Feed.FeedPending feedPending,
     AfterCommitLiveEvents liveEvents,
     IIdGenerator ids,
     IOrganizationContext context,
@@ -135,7 +136,14 @@ internal sealed partial class DirectMessageService(
             await outbox.AddAsync(new ConversationCreated(ids.NewId(), organizationId, now, conversationId, kind, accountId), cancellationToken);
             foreach (var participant in participants.Order())
             {
-                await outbox.AddAsync(new ConversationMemberAdded(ids.NewId(), organizationId, now, conversationId, participant, accountId), cancellationToken);
+                var addedEventId = ids.NewId();
+                if (participant != accountId && kind != ConversationKinds.Dm)
+                {
+                    // A group DM adds the others (an "added" feed row); opening a 1:1 DM adds nobody.
+                    await feedPending.RecordAsync(organizationId, addedEventId, now, cancellationToken);
+                }
+
+                await outbox.AddAsync(new ConversationMemberAdded(addedEventId, organizationId, now, conversationId, participant, accountId), cancellationToken);
                 liveEvents.Add(new MembershipChangedPayload(organizationId, participant, conversationId, MembershipChangedPayload.Added));
             }
 
