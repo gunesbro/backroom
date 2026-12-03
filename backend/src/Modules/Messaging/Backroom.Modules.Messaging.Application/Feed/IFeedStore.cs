@@ -9,8 +9,8 @@ internal interface IFeedStore
     /// <summary>Records that an event that will produce feed rows was committed; the writer removes it with the rows.</summary>
     Task AddPendingAsync(Guid organizationId, Guid eventId, DateTimeOffset at, CancellationToken cancellationToken);
 
-    /// <summary>Removes the event's pending row (in the transaction that writes its rows, or finds there is nothing to write).</summary>
-    Task CompletePendingAsync(Guid organizationId, Guid eventId, CancellationToken cancellationToken);
+    /// <summary>Removes the event's pending row (in the transaction that writes its rows, or finds there is nothing to write). Returns how many rows it removed: zero means the event was not recorded as pending.</summary>
+    Task<int> CompletePendingAsync(Guid organizationId, Guid eventId, CancellationToken cancellationToken);
 
     /// <summary>The accounts the message mentions (at most 50 by the send rules).</summary>
     Task<IReadOnlyList<Guid>> MentionedAccountsAsync(Guid organizationId, Guid messageId, CancellationToken cancellationToken);

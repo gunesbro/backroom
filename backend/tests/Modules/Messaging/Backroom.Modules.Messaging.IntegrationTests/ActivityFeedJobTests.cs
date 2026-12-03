@@ -12,7 +12,7 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 
 /// <summary>
 /// The feed retention job (docs/adr/0011, "Content and retention"; docs/adr/0010): rows older than 30 days go in bounded batches, as the
-/// maintenance role, which can read no content column of the table. The cursor rows and the pending marks stay.
+/// maintenance role, which can read no content column of the table. The cursor rows stay; pending marks older than the retention go with the rows.
 /// </summary>
 [Collection(CellCollection.Name)]
 public sealed class ActivityFeedJobTests(PostgresDatabase database, KeycloakRealm keycloak) : ActivityFeedTestBase(database, keycloak)
@@ -37,7 +37,12 @@ public sealed class ActivityFeedJobTests(PostgresDatabase database, KeycloakReal
         await AddRowAsync(first, account, 100, s_now - ActivityFeed.Retention + TimeSpan.FromSeconds(1));
         await AddRowAsync(second, account, 101, s_now.AddDays(-1));
         await ExecuteAsync("INSERT INTO messaging.activity_cursors (org_id, account_id, last_seq) VALUES ($1, $2, 101)", second, account);
-        await ExecuteAsync("INSERT INTO messaging.feed_pending (org_id, event_id, created_at) VALUES ($1, $2, $3)", second, Guid.CreateVersion7(), s_now.AddDays(-90));
+        for (var n = 0; n < 4; n++)
+        {
+            await ExecuteAsync("INSERT INTO messaging.feed_pending (org_id, event_id, created_at) VALUES ($1, $2, $3)", second, Guid.CreateVersion7(), s_now.AddDays(-90 - n));
+        }
+
+        await ExecuteAsync("INSERT INTO messaging.feed_pending (org_id, event_id, created_at) VALUES ($1, $2, $3)", second, Guid.CreateVersion7(), s_now.AddDays(-1));
 
         var batches = new List<int>();
         var job = new ActivityRetentionJob(_time, NullLogger<ActivityRetentionJob>.Instance, batchSize: 3);
@@ -52,10 +57,10 @@ public sealed class ActivityFeedJobTests(PostgresDatabase database, KeycloakReal
         }
         while (handled == job.BatchSize);
 
-        batches.Should().Equal(3, 3, 1);
+        batches.Should().Equal(3, 3, 1); // the four old pending marks go in the same batches (3, then 1)
         (await CountAsync("SELECT count(*) FROM messaging.activity WHERE account_id = $1", account)).Should().Be(2);
         (await CountAsync("SELECT count(*) FROM messaging.activity_cursors WHERE account_id = $1", account)).Should().Be(1, "numbers never go back");
-        (await CountAsync("SELECT count(*) FROM messaging.feed_pending WHERE org_id = $1", second)).Should().Be(1, "a stuck event keeps its mark until it is replayed");
+        (await CountAsync("SELECT count(*) FROM messaging.feed_pending WHERE org_id = $1", second)).Should().Be(1, "old marks go, a recent one stays");
         var backlog = await job.MeasureBacklogAsync(connection, CancellationToken);
         backlog.Count.Should().Be(0);
     }
@@ -71,7 +76,6 @@ public sealed class ActivityFeedJobTests(PostgresDatabase database, KeycloakReal
             "SELECT message_id FROM messaging.activity LIMIT 1",
             "SELECT actor_account_id FROM messaging.activity LIMIT 1",
             "SELECT 1 FROM messaging.activity_cursors LIMIT 1",
-            "SELECT 1 FROM messaging.feed_pending LIMIT 1",
             "SELECT 1 FROM messaging.mention_settings LIMIT 1",
         ];
         foreach (var sql in forbidden)

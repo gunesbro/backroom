@@ -36,22 +36,34 @@ internal sealed partial class FeedWriter(
 
     /// <summary>
     /// Writes one row per entry and removes the event's pending row. Entries need no particular order or uniqueness: an account is
-    /// written once (its first entry), and the rows are written in account order.
+    /// written once (its first entry), and the rows are written in account order. Past <see cref="MaxRecipients"/> the entries of the higher
+    /// precedence stay (mention, quoted reply, thread reply, direct message), then the lower account ids.
+    /// With <paramref name="requiresPending"/> (every event that the sending transaction records) the rows are written only if that
+    /// transaction recorded the event as pending: the app and the worker read the flag separately, and an event the app did not mark
+    /// (flag off there, or an old event replayed) must not produce rows the app's own direct writes already cover.
     /// </summary>
     public async Task WriteAsync(
         Guid organizationId, Guid sourceEventId, IEnumerable<FeedEntry> entries, Guid? conversationId, Guid? messageId, Guid actorAccountId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool requiresPending = true)
     {
         ArgumentNullException.ThrowIfNull(entries);
+
+        // The writer's own marker leaves with the rows (or finds there are none): the sync flag clears as soon as the writer has caught up.
+        if (await store.CompletePendingAsync(organizationId, sourceEventId, cancellationToken) == 0 && requiresPending)
+        {
+            return;
+        }
+
         var distinct = entries
             .DistinctBy(entry => entry.AccountId)
-            .OrderBy(entry => entry.AccountId)
             .ToList();
         if (distinct.Count > MaxRecipients)
         {
             LogCapped(logger, sourceEventId, organizationId, distinct.Count);
-            distinct.RemoveRange(MaxRecipients, distinct.Count - MaxRecipients);
+            distinct = distinct.OrderBy(entry => Rank(entry.Kind)).ThenBy(entry => entry.AccountId).Take(MaxRecipients).ToList();
         }
+
+        distinct.Sort((left, right) => left.AccountId.CompareTo(right.AccountId));
 
         var now = StoredTime.Now(timeProvider);
         var written = new List<WrittenFeedRow>(distinct.Count);
@@ -61,8 +73,6 @@ internal sealed partial class FeedWriter(
             written.AddRange(await store.WriteAsync(organizationId, batch, conversationId, messageId, actorAccountId, now, cancellationToken));
         }
 
-        // The writer's own marker leaves with the rows (or finds there are none): the sync flag clears as soon as the writer has caught up.
-        await store.CompletePendingAsync(organizationId, sourceEventId, cancellationToken);
         if (written.Count == 0)
         {
             return;
@@ -91,6 +101,15 @@ internal sealed partial class FeedWriter(
 
         LogWritten(logger, sourceEventId, organizationId, written.Count);
     }
+
+    private static int Rank(string kind) => kind switch
+    {
+        ActivityKinds.Mention => 0,
+        ActivityKinds.QuotedReply => 1,
+        ActivityKinds.ThreadReply => 2,
+        ActivityKinds.DirectMessage => 3,
+        _ => 4,
+    };
 
     private async Task PublishAsync(List<ActivityAddedPayload> payloads, CancellationToken cancellationToken)
     {

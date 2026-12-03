@@ -25,6 +25,6 @@ internal sealed class InvitationAcceptedFeedHandler(IOrganizationMembershipCheck
         }
 
         await writer.WriteAsync(
-            integrationEvent.OrgId, integrationEvent.EventId, entries, null, null, integrationEvent.AccountId, cancellationToken);
+            integrationEvent.OrgId, integrationEvent.EventId, entries, null, null, integrationEvent.AccountId, cancellationToken, requiresPending: false);
     }
 }

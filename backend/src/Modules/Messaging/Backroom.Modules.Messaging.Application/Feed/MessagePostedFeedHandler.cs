@@ -66,7 +66,14 @@ internal sealed class MessagePostedFeedHandler(IFeedStore store, IConversationRe
             }
         }
 
+        // A retry that comes after an edit already gave someone a mention row for this message must not add a second row (queues are independent).
         candidates.Remove(integrationEvent.AuthorAccountId);
+        var already = await store.AccountsWithRowForMessageAsync(organizationId, integrationEvent.MessageId, candidates.Keys.Take(FeedWriter.MaxRecipients).ToList(), cancellationToken);
+        foreach (var account in already)
+        {
+            candidates.Remove(account);
+        }
+
         var readers = await conversations.ReadersAsync(organizationId, conversationId, candidates.Keys, cancellationToken);
         await writer.WriteAsync(
             organizationId,

@@ -88,12 +88,12 @@ internal sealed class FeedStore(DatabaseSession session) : IFeedStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task CompletePendingAsync(Guid organizationId, Guid eventId, CancellationToken cancellationToken)
+    public async Task<int> CompletePendingAsync(Guid organizationId, Guid eventId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(CompletePendingSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = eventId });
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<Guid>> MentionedAccountsAsync(Guid organizationId, Guid messageId, CancellationToken cancellationToken)

@@ -1,5 +1,6 @@
 using System.Net;
 using AwesomeAssertions;
+using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Contracts;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
@@ -37,5 +38,21 @@ public sealed class ActivityFeedFlagTests(PostgresDatabase database, KeycloakRea
         var direct = (await ActivityEventsAsync(organizationId)).Should().ContainSingle().Subject;
         direct["kind"]!.GetValue<string>().Should().Be(ActivityKinds.QuotedReply);
         (await QuerySingleAsync("SELECT count(*) FROM messaging.activity WHERE org_id = $1", organizationId))[0].Should().Be(0L);
+    }
+
+    [Fact]
+    public async Task Writer_WhenTheWorkerHasTheFlagOnAndTheAppDoesNot_WritesNoRowAndNoSecondQuotedReplyAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var original = (await SendMessageAsync(organizationId, channelId, Bob, "question"))["id"]!.GetValue<Guid>();
+        using var reply = await PostAsync(
+            $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages", Alice, new { clientMessageId = Guid.NewGuid(), text = "answer", replyToMessageId = original });
+        reply.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        // The worker side of the cell runs the writer (the test cell registers it whatever the flag says).
+        await PumpAsync<MessagePosted, MessagePostedFeedHandler>(organizationId);
+
+        (await QuerySingleAsync("SELECT count(*) FROM messaging.activity WHERE org_id = $1", organizationId))[0].Should().Be(0L);
+        (await ActivityEventsAsync(organizationId)).Should().ContainSingle("only the send's own quoted reply event exists");
     }
 }
