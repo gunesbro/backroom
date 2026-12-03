@@ -316,6 +316,7 @@
         "dependencies": {
           "Backroom.BuildingBlocks.Application": "[1.0.0, )",
           "Backroom.Modules.Messaging.Contracts": "[1.0.0, )",
+          "Backroom.Modules.Notifications.Contracts": "[1.0.0, )",
           "Backroom.Modules.Organization.Contracts": "[1.0.0, )",
           "Backroom.Modules.Permissions.Contracts": "[1.0.0, )",
           "Backroom.Modules.Realtime.Contracts": "[1.0.0, )"
@@ -349,6 +350,12 @@
           "Backroom.Modules.Messaging.Contracts": "[1.0.0, )",
           "Backroom.Modules.Presence.Contracts": "[1.0.0, )",
           "Backroom.Modules.Realtime.Contracts": "[1.0.0, )"
+        }
+      },
+      "backroom.modules.notifications.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
         }
       },
       "backroom.modules.notifications.infrastructure": {

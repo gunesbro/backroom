@@ -27,7 +27,7 @@ Contract: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (fl
 
 ## Publishes
 
-- `organization.member-added.v1`, `organization.member-removed.v1`, `organization.invitation-created.v1` (also on resend), `organization.invitation-ready.v1`, `organization.invitation-revoked.v1`. None carries the code.
+- `organization.member-added.v1`, `organization.member-removed.v1`, `organization.invitation-created.v1` (also on resend), `organization.invitation-ready.v1`, `organization.invitation-revoked.v1`, `organization.invitation-accepted.v1` (`InvitationAcceptedEvent`: invitation, inviter and accepting account ids, written in the acceptance transaction, also when the account was a member already; Messaging's feed writer gives the inviter a row, Phase 2 step 13). None carries the code.
 
 ## Rules
 

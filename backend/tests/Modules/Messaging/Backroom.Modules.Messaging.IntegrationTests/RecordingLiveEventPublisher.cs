@@ -292,6 +292,29 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
 
     public Task PublishAsync(NotificationRequestedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
+    private readonly List<ActivityAddedPayload> _activity = [];
+
+    public IReadOnlyList<ActivityAddedPayload> Activity
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _activity];
+            }
+        }
+    }
+
+    public Task PublishAsync(ActivityAddedPayload payload, CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            _activity.Add(payload);
+        }
+
+        return Task.CompletedTask;
+    }
+
     public Task PublishAsync(FileRejectedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public IReadOnlyList<(Guid OrgId, Guid ConversationId, Guid AccountId)> Removals

@@ -14,6 +14,12 @@
         "resolved": "10.0.15",
         "contentHash": "mQWzQqmw2DX3Ofm9S46WkFVRFmKyy6bMwsToAoDdQcK1paSQ6LT8BY3O4VXm1dRTSEIn/4x5A+Q4tzD9jgwJ9Q=="
       },
+      "Microsoft.Extensions.TimeProvider.Testing": {
+        "type": "Direct",
+        "requested": "[10.11.1, )",
+        "resolved": "10.11.1",
+        "contentHash": "+ao8Sj5oSSANi3rM1JN0u/76bTE61Afxb2idMhlLjB84Z/bFArnUQeRrXOqzqaqj8bxqPQQUKXwv3jai+IN+GA=="
+      },
       "xunit.v3": {
         "type": "Direct",
         "requested": "[4.0.3, )",
@@ -433,6 +439,7 @@
         "dependencies": {
           "Backroom.BuildingBlocks.Application": "[1.0.0, )",
           "Backroom.Modules.Messaging.Contracts": "[1.0.0, )",
+          "Backroom.Modules.Notifications.Contracts": "[1.0.0, )",
           "Backroom.Modules.Organization.Contracts": "[1.0.0, )",
           "Backroom.Modules.Permissions.Contracts": "[1.0.0, )",
           "Backroom.Modules.Realtime.Contracts": "[1.0.0, )",
@@ -458,6 +465,12 @@
           "Backroom.BuildingBlocks.Presentation": "[1.0.0, )",
           "Backroom.Modules.Messaging.Application": "[1.0.0, )",
           "Backroom.Modules.Permissions.Contracts": "[1.0.0, )"
+        }
+      },
+      "backroom.modules.notifications.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
         }
       },
       "backroom.modules.organization.application": {

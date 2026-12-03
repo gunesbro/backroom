@@ -67,6 +67,7 @@
   </Folder>
   <Folder Name="/src/Modules/Notifications/">
     <Project Path="src/Modules/Notifications/Backroom.Modules.Notifications.Application/Backroom.Modules.Notifications.Application.csproj" />
+    <Project Path="src/Modules/Notifications/Backroom.Modules.Notifications.Contracts/Backroom.Modules.Notifications.Contracts.csproj" />
     <Project Path="src/Modules/Notifications/Backroom.Modules.Notifications.Infrastructure/Backroom.Modules.Notifications.Infrastructure.csproj" />
     <Project Path="src/Modules/Notifications/Backroom.Modules.Notifications.Presentation/Backroom.Modules.Notifications.Presentation.csproj" />
   </Folder>

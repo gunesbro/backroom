@@ -19,8 +19,9 @@ public sealed class CellMaintenanceRegistrationTests
         builder.Services.Should().Contain(descriptor => descriptor.ImplementationType == typeof(MaintenanceJobRunner));
         using var provider = builder.Services.BuildServiceProvider();
         var jobs = provider.GetServices<IMaintenanceJob>().ToList();
-        jobs.Select(job => job.Name).Should().BeEquivalentTo(["organization.invitation-expiry", "organization.invitation-retention", "email.delivery-stale-pending", "email.delivery-retention"]);
-        jobs.Should().OnlyContain(job => job.BatchSize == 250);
+        jobs.Select(job => job.Name).Should().BeEquivalentTo(["organization.invitation-expiry", "organization.invitation-retention", "email.delivery-stale-pending", "email.delivery-retention", "messaging.activity-retention"]);
+        jobs.Where(job => job.Name != "messaging.activity-retention").Should().OnlyContain(job => job.BatchSize == 250);
+        jobs.Single(job => job.Name == "messaging.activity-retention").BatchSize.Should().Be(1000, "the feed is the largest table the jobs clean");
     }
 
     [Fact]
@@ -32,5 +33,20 @@ public sealed class CellMaintenanceRegistrationTests
 
         builder.Services.Should().NotContain(descriptor => descriptor.ImplementationType == typeof(MaintenanceJobRunner));
         builder.Services.Should().NotContain(descriptor => descriptor.ServiceType == typeof(IMaintenanceJob));
+    }
+
+    [Theory]
+    [InlineData(true, CellRole.Worker, true)]
+    [InlineData(false, CellRole.Worker, false)]
+    [InlineData(true, CellRole.App, false)]
+    public void AddCellModules_WithTheActivityFeedFlag_RegistersTheFeedWriterOnlyInTheWorker(bool flag, CellRole role, bool registered)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration["MaintenanceJobs:ConnectionString"] = "Host=db;Username=backroom_maintenance";
+        builder.Configuration["Features:ActivityFeed"] = flag ? "true" : "false";
+
+        builder.AddCellModules(role);
+
+        builder.Services.Any(descriptor => descriptor.ServiceType.Name == "MessagePostedFeedHandler").Should().Be(registered);
     }
 }

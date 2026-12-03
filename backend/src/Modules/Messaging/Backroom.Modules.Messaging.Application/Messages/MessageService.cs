@@ -8,6 +8,7 @@ using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
+using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.ReadStates;
 using Backroom.Modules.Messaging.Application.Threads;
@@ -48,6 +49,7 @@ internal sealed partial class MessageService(
     MessagePins messagePins,
     ReadStateService readStateService,
     ThreadsFeature threads,
+    FeedPending feedPending,
     IThreadStore threadStore,
     IOrganizationPermissionCheck permissions,
     IMemberNames memberNames,
@@ -260,8 +262,17 @@ internal sealed partial class MessageService(
         // Sending advances the sender's own read state in this transaction (docs/adr/0011, "Own messages"; behind Features:ReadState).
         await readStateService.AdvanceOnSendAsync(organizationId, authorAccountId, conversationId, seq, cancellationToken);
 
+        // Only a send that can produce feed rows (a quote of someone else, a mention, a DM) marks itself pending (docs/adr/0011); the feed writer
+        // removes the mark with the rows. A channel message that mentions and quotes nobody costs the feed nothing.
+        var postedEventId = ids.NewId();
+        if (feedPending.Enabled
+            && ((quotedAuthor is { } quoted && quoted != authorAccountId) || mentionedReaders.Count > 0 || access.Kind is ConversationKinds.Dm or ConversationKinds.GroupDm))
+        {
+            await feedPending.RecordAsync(organizationId, postedEventId, now, cancellationToken);
+        }
+
         await outbox.AddAsync(
-            new MessagePosted(ids.NewId(), organizationId, now, conversationId, message.Id, authorAccountId, now, access.Kind, seq, ReplyToAuthorAccountId: quotedAuthor),
+            new MessagePosted(postedEventId, organizationId, now, conversationId, message.Id, authorAccountId, now, access.Kind, seq, ReplyToAuthorAccountId: quotedAuthor),
             cancellationToken);
         if (sync.Enabled)
         {
@@ -279,8 +290,9 @@ internal sealed partial class MessageService(
 
         // The quoted message's author is told (docs/contracts/phase-2.md, flow 2): not when replying to oneself, and only if they can still read the
         // conversation. Ids only; Notifications applies the person's settings and the read check again.
-        // No mention feed producer exists yet, so a mentioned author still gets this item; once it does (step 13), the mention wins and this is skipped for them.
-        if (quotedAuthor is { } author && author != authorAccountId
+        // With Features:ActivityFeed on, the feed writer decides instead (a mention wins over the quote, one row per person) and writes this
+        // event itself, so nobody is notified twice.
+        if (!feedPending.Enabled && quotedAuthor is { } author && author != authorAccountId
             && (await conversations.FilterReadersAsync(organizationId, conversationId, [author], cancellationToken)).Count > 0)
         {
             await outbox.AddAsync(

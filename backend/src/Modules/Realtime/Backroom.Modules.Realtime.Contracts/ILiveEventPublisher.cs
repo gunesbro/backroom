@@ -53,6 +53,9 @@ public interface ILiveEventPublisher
     /// </summary>
     Task PublishAsync(NotificationRequestedPayload payload, CancellationToken cancellationToken);
 
+    /// <summary>Sends <c>ActivityAdded</c> to the account group of the payload's account and to nobody else.</summary>
+    Task PublishAsync(ActivityAddedPayload payload, CancellationToken cancellationToken);
+
     /// <summary>Sends <c>ConversationUpdated</c> to the conversation's group (its subscribed readers only).</summary>
     Task PublishAsync(ConversationUpdatedPayload payload, CancellationToken cancellationToken);
 

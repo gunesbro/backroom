@@ -43,6 +43,13 @@ public sealed partial class InvitationTests
         added["account_id"]!.GetValue<Guid>().Should().Be(accountId);
         added["role"]!.GetValue<string>().Should().Be(SystemRoles.Member);
         added["version"]!.GetValue<long>().Should().Be(1);
+
+        // The inviter hears of it through Messaging's feed: ids only.
+        var accepted = (await OutboxAsync(organizationId)).Where(entry => entry.Type == InvitationAcceptedEvent.EventType).Should().ContainSingle().Subject.Payload.AsObject();
+        accepted.Select(property => property.Key).Should().BeEquivalentTo(["event_id", "org_id", "occurred_at", "invitation_id", "inviter_account_id", "account_id"]);
+        accepted["invitation_id"]!.GetValue<Guid>().Should().Be(invitationId);
+        accepted["inviter_account_id"]!.GetValue<Guid>().Should().Be(await AccountAsync(Alice));
+        accepted["account_id"]!.GetValue<Guid>().Should().Be(accountId);
     }
 
     [Fact]
@@ -198,6 +205,7 @@ public sealed partial class InvitationTests
         var result = await AcceptAsync(organizationId, Accepted(invitationId, accountId));
 
         result.Error!.Code.Should().Be("organization.member_deactivated");
+        (await OutboxAsync(organizationId)).Should().NotContain(entry => entry.Type == InvitationAcceptedEvent.EventType, "a refused acceptance announces nothing");
         (await QuerySingleAsync("SELECT status, version FROM organization.members WHERE org_id = $1 AND account_id = $2", organizationId, accountId))
             .Should().Equal("deactivated", 1L);
         (await OutboxAsync(organizationId)).Should().NotContain(entry => entry.Type == MemberAdded.EventType);
@@ -248,6 +256,7 @@ public sealed partial class InvitationTests
             "SELECT display_name, email, locale, status, version FROM organization.members WHERE org_id = $1 AND account_id = $2",
             organizationId, accountId)).Should().Equal("Kim Test", Kim, "tr-TR", "active", 2L);
         (await RolesOfAsync(organizationId, accountId)).Should().Equal([SystemRoles.Member], "the stale Admin and Owner roles are gone");
+        (await OutboxAsync(organizationId)).Should().ContainSingle(entry => entry.Type == InvitationAcceptedEvent.EventType);
         (await RolesOfAsync(organizationId, await AccountAsync(Alice))).Should().Equal(SystemRoles.Owner);
         (await OutboxAsync(organizationId)).Where(entry => entry.Type == MemberAdded.EventType)
             .Should().ContainSingle().Which.Payload["version"]!.GetValue<long>().Should().Be(2);

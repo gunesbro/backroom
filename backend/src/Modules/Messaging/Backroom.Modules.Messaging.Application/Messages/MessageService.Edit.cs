@@ -118,8 +118,15 @@ internal sealed partial class MessageService
         }
 
         var added = readers.Where(reader => !before.Contains(reader)).ToArray();
+        var editedEventId = ids.NewId();
+        if (added.Length > 0)
+        {
+            // A new mention will produce a feed row (docs/adr/0011, "Pending events").
+            await feedPending.RecordAsync(organizationId, editedEventId, now, cancellationToken);
+        }
+
         await outbox.AddAsync(
-            new MessageEdited(ids.NewId(), organizationId, now, head.ConversationId, messageId, change.ChangeSeq, added),
+            new MessageEdited(editedEventId, organizationId, now, head.ConversationId, messageId, change.ChangeSeq, added),
             cancellationToken);
         var liveBlocks = MessageBlocks.ToLive(parsed.Blocks);
         var editedAt = now.ToString("O", CultureInfo.InvariantCulture);

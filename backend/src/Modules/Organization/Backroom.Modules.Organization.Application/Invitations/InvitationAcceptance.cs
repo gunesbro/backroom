@@ -84,6 +84,7 @@ internal sealed partial class InvitationAcceptance(
             case "active":
                 // Already in: the role stays as it is, and the inviter's rights do not matter.
                 await MarkAcceptedAsync(invitation, cancellationToken);
+                await AnnounceAcceptedAsync(invitation, organizationId, pending.CreatedBy, cancellationToken);
                 LogAlreadyMember(logger, invitation.InvitationId, organizationId, invitation.AccountId);
                 return Result.Success;
             case "deactivated":
@@ -109,8 +110,18 @@ internal sealed partial class InvitationAcceptance(
 
         await roles.AssignRoleAsync(organizationId, invitation.AccountId, pending.Role, cancellationToken);
         await outbox.AddAsync(new MemberAdded(Guid.CreateVersion7(now), organizationId, now, invitation.AccountId, pending.Role, version), cancellationToken);
+        await AnnounceAcceptedAsync(invitation, organizationId, pending.CreatedBy, cancellationToken);
         LogAccepted(logger, invitation.InvitationId, organizationId, invitation.AccountId, version);
         return Result.Success;
+    }
+
+    // The inviter is told through Messaging's feed (ids only); written with the acceptance, so it is published if and only if the acceptance commits.
+    private async Task AnnounceAcceptedAsync(AcceptedInvitation invitation, Guid organizationId, Guid inviterAccountId, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        await outbox.AddAsync(
+            new InvitationAcceptedEvent(Guid.CreateVersion7(now), organizationId, now, invitation.InvitationId, inviterAccountId, invitation.AccountId),
+            cancellationToken);
     }
 
     // Under the lock nothing else changes the invitation, so it is still pending.
