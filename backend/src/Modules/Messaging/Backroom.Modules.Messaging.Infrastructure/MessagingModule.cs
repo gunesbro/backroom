@@ -59,7 +59,6 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new ActivityFeed(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ActivityFeed.Flag], out var enabled) && enabled));
         services.TryAddScoped<IFeedStore, FeedStore>();
         services.TryAddScoped<FeedPending>();
-        services.TryAddScoped<FeedWriter>();
         services.TryAddScoped<IChannelStore, ChannelStore>();
         services.TryAddScoped<IThreadStore, ThreadStore>();
         services.TryAddScoped<IConversationStore, ConversationStore>();
@@ -88,6 +87,7 @@ public static class MessagingModule
     public static IServiceCollection AddMessagingFeedConsumers(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
+        services.TryAddScoped<FeedWriter>();
         return services
             .AddIntegrationEventHandler<MessagePosted, MessagePostedFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<MessageEdited, MessageEditedFeedHandler>(MessagingDbContext.Schema)
