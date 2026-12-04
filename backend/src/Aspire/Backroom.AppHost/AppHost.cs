@@ -129,6 +129,8 @@ for (var i = 0; i < cells.Count; i++)
         // The activity feed writer (docs/contracts/phase-2.md, flow 3; step 13): the app records feed_pending and leaves quoted replies to the writer;
         // behind a flag, on in development (the worker needs it too).
         .WithEnvironment("Features__ActivityFeed", "true")
+        // Forwarding messages (docs/contracts/phase-2.md, flow 2; step 16): behind a flag; on in development (the worker needs it too).
+        .WithEnvironment("Features__Forwarding", "true")
         // Typing indicator (docs/contracts/phase-2.md, flow 2; step 10): the hub method is behind a flag; on in development.
         .WithEnvironment("Features__Typing", "true")
         .WithWebOrigins()
@@ -167,6 +169,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Cell__Role", "worker")
         // The feed writer's consumers (docs/contracts/phase-2.md, flow 3; step 13), behind a flag; on in development.
         .WithEnvironment("Features__ActivityFeed", "true")
+        // Copies follow their original (docs/contracts/phase-2.md, flow 2; step 16), behind a flag; on in development.
+        .WithEnvironment("Features__Forwarding", "true")
         // The worker decides notifications on messaging.activity-added.v1 (flag as on the app role).
         .WithEnvironment("Features__Notifications", "true")
         .WithEnvironment("Authentication__Authority", authority)

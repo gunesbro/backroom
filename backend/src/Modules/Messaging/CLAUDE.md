@@ -11,7 +11,7 @@ Contracts: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (f
 
 ## Owns
 
-- Schema `messaging`: `activity`, `activity_cursors`, `feed_pending`, `mention_settings` and `inbox` (step 13), `thread_followers` (step 12), `read_states` (step 11), `reactions` and `pins` (step 10), `conversations` (Phase 1 `channels`), `conversation_members`, `messages` (with `reply_to_message_id`), `message_mentions`, `message_links`, `outbox`. No table is added by private channels (step 7) or by DMs (step 8).
+- Schema `messaging`: `activity`, `activity_cursors`, `feed_pending`, `mention_settings` and `inbox` (step 13), `thread_followers` (step 12), `read_states` (step 11), `reactions` and `pins` (step 10), `conversations` (Phase 1 `channels`), `conversation_members`, `messages` (with `reply_to_message_id`, `forward_of_message_id` and `forward_note_blocks`), `message_mentions`, `message_links`, `outbox`. No table is added by private channels (step 7), DMs (step 8) or forwarding (step 16).
 
 ## Publishes / depends on
 
@@ -211,3 +211,13 @@ Contracts: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (f
 - Migration `20261205100000_AddMentionsAccountIndex`: `message_mentions_account_idx (org_id, account_id, message_id DESC)` (message ids are UUIDv7). No other table.
 - Tests: `SyncDeltaTests`, `SyncSnapshotTests` (including the isolation level of the unit of work), `SyncPrivacyTests` (tagged `Privacy`), `SyncPendingTests` (`FakeTimeProvider` through `MessagingTestBase.Clock`), `SyncFlagTests`, `SyncReadStateOffTests`, `SyncQueryTests` (plans and timings on 600 conversations, 500 feed rows, 5,000 mentions). No BenchmarkDotNet project exists in the repository yet, so there is no sync benchmark.
 - Not done: the web client (step 15), mute, star and sidebar sections in the snapshot (step 17), the history boundary in counts, mentions and the feed (step 20), a smaller delta of changed conversations only (the compact state is repeated on every sync).
+
+## Phase 2 step 16: forwarding (server; human review)
+
+Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md), "Server details (step 16)". Behind `Features:Forwarding` (off by default, read once at start, `ForwardingFeature`; on in the dev AppHost, app and worker).
+
+- `POST .../messages/{id}/forward` (`ForwardService`, `Forwarding/`): checks in the contract's order (body, flag, read access to the original, kind, note, epoch, targets), then one transaction: advisory lock of the original (class `FWDM`), the target conversation rows in ascending PostgreSQL `uuid` order (`ForwardIds.LockOrder`, never `Guid.CompareTo`), the cap of 100 live copies counted under the lock, one copy per distinct target. Copies take `client_message_id` from `ForwardIds.ClientMessageId` (SHA-256 of request id, original and target), so a retry returns the stored copies. DM targets go through `DirectMessageService.OpenAsync`.
+- Schema (migration `20261206100000_AddForwardedCopies`): `messages.forward_of_message_id`, `forward_note_blocks`, `messages_forward_idx` (partial, live copies), the tombstone check now allows a live copy without `blocks`. No new table. A copy stores only its note (`text` null without one); its content is read from the original, per reader, in `WithForwardsAsync` (one `ForwardOriginsSql` statement per page, none without a copy). `MessageEntry.ForwardOfMessageId`, `NoteBlocks`, `Forward` (`ForwardView`).
+- Worker: `MessageEditedHandler` (one handler for the feed writer's part and `ForwardedCopyRefresher`, because an event has one queue per module schema) and `MessageDeletedHandler`; `AddMessagingForwardConsumers` is registered behind the flag. The refresher bumps each live copy's `version_seq` and its conversation's `change_seq` in batches of 100 and announces `MessageEdited` with `forward` after the commit.
+- A copy cannot be edited (`409 messaging.message_not_editable`); a forward of a copy forwards its original (the forwarder must read it). Rate limit `ForwardRateLimitPolicy` (10 calls a minute).
+- Not done: attachments of the original (step 22), the plan history boundary (step 20), search (step 26), the web client.

@@ -1,3 +1,5 @@
+using Backroom.Modules.Messaging.Application.Forwarding;
+
 namespace Backroom.Modules.Messaging.Application.Messages;
 
 /// <summary>Messages in the current unit of work, which row-level security limits to the entered organization.</summary>
@@ -8,6 +10,27 @@ internal interface IMessageStore
     /// (the unique index decides, so concurrent repeats cannot both be stored).
     /// </summary>
     Task<string?> AddAsync(NewMessage message, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Adds a forwarded copy (Phase 2 step 16); <see langword="false"/> if the author had already stored that client message id in the conversation (the unique
+    /// index decides). The caller holds the conversation row lock and took the number.
+    /// </summary>
+    Task<bool> AddForwardAsync(NewForward copy, CancellationToken cancellationToken);
+
+    /// <summary>The originals among <paramref name="originalIds"/> as the forward shape of their copies needs them, for the reader: one statement of primary-key probes, at most 100 ids.</summary>
+    Task<IReadOnlyList<ForwardOrigin>> ListForwardOriginsAsync(IReadOnlyCollection<Guid> originalIds, Guid readerAccountId, CancellationToken cancellationToken);
+
+    /// <summary>The copies the author stored with these client message ids (<paramref name="conversationIds"/> and <paramref name="clientMessageIds"/> pair up): one statement on the unique index.</summary>
+    Task<IReadOnlyList<ForwardedCopyRef>> FindCopiesAsync(Guid authorAccountId, IReadOnlyList<Guid> conversationIds, IReadOnlyList<Guid> clientMessageIds, CancellationToken cancellationToken);
+
+    /// <summary>How many live (not deleted) copies the original has, counted up to <see cref="ForwardingFeature.MaxCopiesPerOriginal"/> + 1.</summary>
+    Task<int> CountLiveCopiesAsync(Guid originalId, CancellationToken cancellationToken);
+
+    /// <summary>The original's live copies after (<paramref name="afterConversationId"/>, <paramref name="afterId"/>) in conversation order, at most <paramref name="count"/>.</summary>
+    Task<IReadOnlyList<ForwardedCopy>> ListLiveCopiesAsync(Guid originalId, Guid afterConversationId, Guid afterId, int count, CancellationToken cancellationToken);
+
+    /// <summary>Takes the transaction-level advisory lock that serializes the forwards of one original (only the forward path takes it).</summary>
+    Task LockOriginalAsync(Guid originalId, CancellationToken cancellationToken);
 
     /// <summary>Records that the message mentions the accounts (each once), all of whom can read the conversation.</summary>
     Task AddMentionsAsync(Guid organizationId, Guid conversationId, Guid messageId, IReadOnlyCollection<Guid> accountIds, CancellationToken cancellationToken);

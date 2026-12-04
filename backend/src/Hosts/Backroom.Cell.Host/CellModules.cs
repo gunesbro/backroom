@@ -102,6 +102,12 @@ internal static class CellModules
                 builder.Services.AddMessagingFeedConsumers();
             }
 
+            // Copies follow their original (Phase 2 step 16), behind a flag.
+            if (builder.Configuration.GetValue<bool>(MessagingModule.ForwardingFlag))
+            {
+                builder.Services.AddMessagingForwardConsumers();
+            }
+
             builder.Services.AddMessagingJobs();
 
             // The modules registered their event handlers and outbox schemas above. Consumers before the relay,

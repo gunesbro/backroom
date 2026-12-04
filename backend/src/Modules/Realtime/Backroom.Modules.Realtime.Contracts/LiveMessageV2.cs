@@ -9,6 +9,8 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// plain values, the same shape as the JSON of the HTTP API; the publisher has validated it. <paramref name="Text"/> is
 /// the plain text (never escaped; clients escape when they render).
 /// </summary>
+/// <param name="Forward">Set on a forwarded copy (Phase 2 step 16): what it shows of its original; <c>Blocks</c> are empty and <c>Text</c> is the note's.</param>
+/// <param name="NoteBlocks">The blocks of a forwarded copy's note, if it has one.</param>
 /// <param name="BroadcastOf">Set on a <c>thread_broadcast</c> row ("also send to channel", Phase 2 step 12): the reply it shows and its thread.</param>
 [MessagePackObject]
 public sealed record LiveMessageV2(
@@ -22,4 +24,6 @@ public sealed record LiveMessageV2(
     [property: Key("text")] string Text,
     [property: Key("createdAt")] DateTimeOffset CreatedAt,
     [property: Key("replyTo")] LiveQuote? ReplyTo = null,
-    [property: Key("broadcastOf")] LiveBroadcast? BroadcastOf = null);
+    [property: Key("broadcastOf")] LiveBroadcast? BroadcastOf = null,
+    [property: Key("forward")] LiveForward? Forward = null,
+    [property: Key("noteBlocks")] IReadOnlyList<object>? NoteBlocks = null);

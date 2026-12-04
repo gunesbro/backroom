@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Backroom.BuildingBlocks.Application.Identifiers;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.Modules.Messaging.Application.Feed;
+using Backroom.Modules.Messaging.Application.Forwarding;
 using Backroom.Modules.Notifications.Contracts;
 using Backroom.Modules.Organization.Contracts;
 using Backroom.BuildingBlocks.Infrastructure.Messaging;
@@ -23,6 +24,9 @@ public static class MessagingModule
 {
     /// <summary>The flag that turns the activity feed on (docs/contracts/phase-2.md, "Server details (step 13)"); the worker registers the feed writer only with it.</summary>
     public const string ActivityFeedFlag = ActivityFeed.Flag;
+
+    /// <summary>The flag that turns forwarding on (docs/contracts/phase-2.md, "Server details (step 16)"); the worker refreshes copies only with it.</summary>
+    public const string ForwardingFlag = ForwardingFeature.Flag;
 
     /// <summary>The module's organization-scoped schema, for the migrator.</summary>
     public static IServiceCollection AddMessagingDatabase(this IServiceCollection services) =>
@@ -57,6 +61,7 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new ThreadsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ThreadsFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new DirectMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[DirectMessagesFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ActivityFeed(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ActivityFeed.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new ForwardingFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ForwardingFeature.Flag], out var enabled) && enabled));
         services.TryAddScoped<IFeedStore, FeedStore>();
         services.TryAddScoped<ISyncStore, SyncStore>();
         services.TryAddScoped<FeedPending>();
@@ -76,6 +81,8 @@ public static class MessagingModule
         services.TryAddScoped<ConversationManagementService>();
         services.TryAddScoped<ReadStateService>();
         services.TryAddScoped<MessageService>();
+        services.TryAddScoped<ForwardService>();
+        services.TryAddScoped<ForwardedCopyRefresher>();
         services.TryAddScoped<ThreadService>();
         services.TryAddScoped<SyncService>();
         return services;
@@ -90,13 +97,36 @@ public static class MessagingModule
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<FeedWriter>();
+        AddMessageEditedHandler(services);
         return services
             .AddIntegrationEventHandler<MessagePosted, MessagePostedFeedHandler>(MessagingDbContext.Schema)
-            .AddIntegrationEventHandler<MessageEdited, MessageEditedFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<ConversationMemberAdded, MemberAddedFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<ConversationMemberRemoved, MemberRemovedFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<InvitationAcceptedEvent, InvitationAcceptedFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<SettingsChanged, MentionSettingsHandler>(MessagingDbContext.Schema);
+    }
+
+    /// <summary>
+    /// Worker role, behind <c>Features:Forwarding</c> (the host decides): copies follow their original (<c>message-edited</c> and <c>message-deleted</c> →
+    /// <c>version_seq</c> of each live copy and the live <c>MessageEdited</c> to its conversation). Needs <see cref="AddMessaging"/>.
+    /// </summary>
+    public static IServiceCollection AddMessagingForwardConsumers(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        AddMessageEditedHandler(services);
+        return services.AddIntegrationEventHandler<MessageDeleted, MessageDeletedHandler>(MessagingDbContext.Schema);
+    }
+
+    // One handler for the event in the module's schema, whichever of the two consumer sets is registered first.
+    private static void AddMessageEditedHandler(IServiceCollection services)
+    {
+        services.TryAddScoped<FeedWriter>();
+        services.TryAddScoped<MessageEditedFeedHandler>();
+        services.TryAddScoped<ForwardedCopyRefresher>();
+        if (!services.Any(descriptor => descriptor.ServiceType == typeof(MessageEditedHandler)))
+        {
+            services.AddIntegrationEventHandler<MessageEdited, MessageEditedHandler>(MessagingDbContext.Schema);
+        }
     }
 
     /// <summary>Worker role: the maintenance job that deletes feed rows after 30 days (docs/adr/0010). Needs <c>AddMaintenanceJobRunner</c>.</summary>

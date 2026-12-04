@@ -12,6 +12,8 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// <param name="Epoch">The cell epoch the numbers belong to.</param>
 /// <param name="ThreadId">Set when the message is a reply in a thread (Phase 2 step 12): the thread's conversation id. <c>ConversationId</c> is then the
 /// thread's parent (thread events go to the parent's group) and the numbers are the thread's own. Absent for every other message.</param>
+/// <param name="Forward">Set for a forwarded copy whose original changed (Phase 2 step 16): the copy's new shape (<c>Blocks</c> empty, <c>Text</c> the note's).
+/// A deleted original arrives this way too, with <c>Deleted</c> set; the copy itself is not deleted.</param>
 [MessagePackObject]
 public sealed record MessageEditedPayload(
     [property: Key("orgId")] Guid OrgId,
@@ -23,4 +25,5 @@ public sealed record MessageEditedPayload(
     [property: Key("text")] string Text,
     [property: Key("editedAt")] string EditedAt,
     [property: Key("epoch")] string Epoch,
-    [property: Key("threadId")] Guid? ThreadId = null);
+    [property: Key("threadId")] Guid? ThreadId = null,
+    [property: Key("forward")] LiveForward? Forward = null);

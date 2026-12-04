@@ -165,9 +165,31 @@ internal sealed partial class MessageService
         }
 
         // The pin comes with the page statement; with the pins flag off the field is absent (the same rule as reactions).
-        return messagePins.Enabled || !withReactions.Any(entry => entry.Pinned is not null)
+        var withPins = messagePins.Enabled || !withReactions.Any(entry => entry.Pinned is not null)
             ? withReactions
             : [.. withReactions.Select(entry => entry with { Pinned = null })];
+        return await WithForwardsAsync(accountId, withPins, cancellationToken);
+    }
+
+    /// <summary>
+    /// What the forwarded copies of a page show of their originals, as <paramref name="accountId"/> sees them (docs/contracts/phase-2.md, "Server details (step 16)"):
+    /// one statement for the whole page, none when it has no copy. Not behind the flag: copies that exist always render.
+    /// </summary>
+    private async Task<IReadOnlyList<MessageEntry>> WithForwardsAsync(Guid accountId, IReadOnlyList<MessageEntry> entries, CancellationToken cancellationToken)
+    {
+        var originals = entries.Where(entry => entry.ForwardOfMessageId is not null).Select(entry => entry.ForwardOfMessageId!.Value).Distinct().ToArray();
+        if (originals.Length == 0)
+        {
+            return entries;
+        }
+
+        var origins = (await messages.ListForwardOriginsAsync(originals, accountId, cancellationToken)).ToDictionary(origin => origin.Id);
+        return
+        [
+            .. entries.Select(entry => entry.ForwardOfMessageId is { } original
+                ? entry with { Forward = ForwardView.For(origins.GetValueOrDefault(original)) }
+                : entry),
+        ];
     }
 
     private async Task<IReadOnlyList<MessageEntry>> WithReactionsCoreAsync(Guid accountId, IReadOnlyList<MessageEntry> entries, CancellationToken cancellationToken)
