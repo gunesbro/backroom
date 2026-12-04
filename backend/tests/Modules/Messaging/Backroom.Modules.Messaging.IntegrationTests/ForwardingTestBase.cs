@@ -67,12 +67,18 @@ public abstract class ForwardingTestBase(PostgresDatabase database, KeycloakReal
     }
 
     /// <summary>Stores <paramref name="count"/> copies of the original in the conversation without the API (numbers from 1000 on), to fill an original up to its cap.</summary>
-    protected async Task SeedCopiesAsync(Guid organizationId, Guid conversationId, Guid author, Guid originalId, int count) => await ExecuteAsync(
-        """
-        INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, forward_of_message_id)
-        SELECT gen_random_uuid(), $1, $2, 1000 + g, 1000 + g, $3, gen_random_uuid(), now(), $4 FROM generate_series(1, $5::int) AS g
-        """,
-        organizationId, conversationId, author, originalId, count);
+    protected async Task SeedCopiesAsync(Guid organizationId, Guid conversationId, Guid author, Guid originalId, int count)
+    {
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, forward_of_message_id)
+            SELECT gen_random_uuid(), $1, $2, 1000 + g, 1000 + g, $3, gen_random_uuid(), now(), $4 FROM generate_series(1, $5::int) AS g
+            """,
+            organizationId, conversationId, author, originalId, count);
+        await ExecuteAsync(
+            "UPDATE messaging.conversations SET change_seq = GREATEST(change_seq, 1000 + $2::int), last_message_seq = GREATEST(last_message_seq, 1000 + $2::int) WHERE org_id = $1 AND id = $3",
+            organizationId, count, conversationId);
+    }
 
     protected async Task<long> CopyCountAsync(Guid organizationId) =>
         (long)(await QuerySingleAsync("SELECT count(*) FROM messaging.messages WHERE org_id = $1 AND forward_of_message_id IS NOT NULL", organizationId))[0]!;
