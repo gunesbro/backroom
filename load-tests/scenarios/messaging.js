@@ -89,7 +89,7 @@ export function reader() {
   for (let page = 0; page < HISTORY_PAGES && res.status === 200; page++) {
     const next = res.json('next');
     if (next === null || next === undefined) break;
-    res = historyPage(org, channelId, token, { before: next, limit: PAGE_SIZE });
+    res = historyPage(org, channelId, token, { before: next, epoch: res.json('epoch'), limit: PAGE_SIZE });
     nextPageMs.add(res.timings.duration);
     check(res, { 'next page ok': (r) => r.status === 200 });
   }

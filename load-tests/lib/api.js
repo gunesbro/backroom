@@ -17,11 +17,12 @@ export function sendMessage(org, channelId, token, textLength) {
   });
 }
 
-/** Newest first. `before` is the `next` of the previous page. */
-export function historyPage(org, channelId, token, { before, after, limit }) {
+/** Newest first. `before` is the `next` of the previous page; `epoch` is the one the cell answered with (required with `before` and `after`). */
+export function historyPage(org, channelId, token, { before, after, epoch, limit }) {
   const query = [`limit=${limit}`];
   if (before !== undefined && before !== null) query.push(`before=${before}`);
   if (after !== undefined && after !== null) query.push(`after=${after}`);
+  if (epoch !== undefined && epoch !== null) query.push(`epoch=${epoch}`);
   return http.get(`${base(org)}/conversations/${channelId}/messages?${query.join('&')}`, {
     headers: authHeaders(token),
     tags: { kind: 'history' },

@@ -42,12 +42,12 @@ node load-tests/tools/loadtest.mjs cleanup        # deletes the Keycloak users; 
 | Part | What it does | Metric |
 | --- | --- | --- |
 | `senders` | `SEND_RATE` messages per second (arrival rate) to random public channels, 1 to 4000 characters; `SEND_TARGET=one` sends them all to one channel (the worst case for the per-channel sequence lock) | `send_ms` |
-| `readers` | `READ_RATE` per second: first page (`limit` 50, newest first), then `HISTORY_PAGES` older pages by keyset (`before={next}`) | `history_first_page_ms`, `history_next_page_ms` |
+| `readers` | `READ_RATE` per second: first page (`limit` 50, newest first), then `HISTORY_PAGES` older pages by keyset (`before={next}&epoch={epoch}`) | `history_first_page_ms`, `history_next_page_ms` |
 | `listeners` | `LISTENERS` SignalR connections (MessagePack, WebSockets) subscribed to every channel of their organization | `ws_ready_ms`, `message_visible_ms` |
 
 Senders are picked at random among the provisioned users, and the cell allows each account 20 sends per 10 seconds per organization (`429 messaging.rate_limited`). With few users and a high `SEND_RATE` (especially `SEND_TARGET=one`, which uses only the first organization's users), provision more users, or run the cells in Development with a raised `Messaging__RateLimits__SendsPerWindow` (up to 10,000; every other environment refuses more than 20), so the run measures the send path and not the limiter.
 
-`message_visible_ms` is the time from the sender stamping the message ("lt:<epoch ms>:" at the start of its text) to a listener receiving the `MessagePosted` frame. The hub speaks MessagePack only; `lib/signalr.js` encodes the handshake, `SubscribeConversation` and pings itself and does not decode the frames, it only finds the stamp in the bytes. Gaps: sender and listener must share a clock (one load generator machine, or synchronized clocks), and the measure includes the network between the generator and the stack, so run the generator near the stack for budget numbers.
+`message_visible_ms` is the time from the sender stamping the message ("lt:<epoch ms>:" at the start of its text) to a listener receiving the `MessagePosted.v2` frame. The hub speaks MessagePack only; `lib/signalr.js` encodes the handshake, `SubscribeConversation` and pings itself and does not decode the frames, it only finds the stamp in the bytes. Gaps: sender and listener must share a clock (one load generator machine, or synchronized clocks), and the measure includes the network between the generator and the stack, so run the generator near the stack for budget numbers.
 
 ### `catch-up`
 

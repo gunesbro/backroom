@@ -21,7 +21,6 @@ export type {
   MembershipChanged,
   MessageDeleted,
   MessageEdited,
-  MessagePosted,
   MessagePostedV2,
   PinChanged,
   PresenceChanged,

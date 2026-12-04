@@ -377,7 +377,7 @@ public sealed class ConversationGroupTests(PostgresDatabase database, KeycloakRe
     // Straight to the conversation's group: the send route serves public channels only until the conversation routes arrive (step 3).
     private Task PublishMessageAsync(Guid organizationId, Guid conversationId, string text) =>
         NodeA.Services.GetRequiredService<ILiveEventPublisher>().PublishAsync(
-            new MessagePostedPayload(organizationId, conversationId, new LiveMessage(Guid.CreateVersion7(), 1, Guid.NewGuid(), Guid.NewGuid(), text, DateTimeOffset.UtcNow)),
+            new MessagePostedV2Payload(organizationId, conversationId, new LiveMessageV2(Guid.CreateVersion7(), 1, 1, "text", Guid.NewGuid(), Guid.NewGuid(), [], text, DateTimeOffset.UtcNow), 1, "1"),
             CancellationToken);
 
     private async Task<string> AccountGroupAsync(Guid organizationId, string username) =>

@@ -64,7 +64,7 @@ export default function () {
   let after = Math.max(0, latest - LAG);
   let guard = 0;
   while (guard++ < 20) {
-    const res = historyPage(org, channelId, token, { after, limit: PAGE_SIZE });
+    const res = historyPage(org, channelId, token, { after, epoch: newest.json('epoch'), limit: PAGE_SIZE });
     pageMs.add(res.timings.duration);
     if (!check(res, { 'catch-up page ok': (r) => r.status === 200 })) {
       catchUpFailed.add(1);

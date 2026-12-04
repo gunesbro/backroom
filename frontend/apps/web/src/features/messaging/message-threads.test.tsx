@@ -740,7 +740,7 @@ describe('Live thread events', () => {
     expect(within(rowOf(log, 'message 3')).getByRole('button', { name: /3 replies/ })).toBeInTheDocument();
   });
 
-  it('MessagePostedV2_OfAPlainMessage_IsAddedOnceEvenWhenV1AlsoComes', async () => {
+  it('MessagePostedV2_OfAPlainMessage_IsAddedOnceWhenItComesTwice', async () => {
     const realtime = fakeRealtime();
     renderWorkspace(fakeApi(), realtime.client);
     const log = await openLog();
@@ -753,14 +753,15 @@ describe('Live thread events', () => {
       createdAt: '2026-11-22T10:30:00Z',
     };
 
-    realtime.emit('MessagePosted.v2', {
+    const event = {
       orgId: ORG,
       conversationId: GENERAL.id,
       changeSeq: 9,
       epoch: 'e1',
       message: { ...message9, versionSeq: 9, kind: 'text', blocks: paragraph('a live post') },
-    });
-    realtime.emit('MessagePosted', { orgId: ORG, channelId: GENERAL.id, message: message9 });
+    };
+    realtime.emit('MessagePosted.v2', event);
+    realtime.emit('MessagePosted.v2', event);
 
     expect(await within(log).findAllByText('a live post')).toHaveLength(1);
   });

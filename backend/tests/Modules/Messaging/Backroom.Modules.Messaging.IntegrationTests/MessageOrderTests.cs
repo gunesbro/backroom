@@ -33,7 +33,7 @@ public sealed class MessageOrderTests(PostgresDatabase database, KeycloakRealm k
         var second = await SendMessageAsync(organizationId, channelId, Alice, "committed second, lower id");
 
         var body = await ReadJsonAsync(await GetAsync(
-            $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages?after={first["seq"]!.GetValue<long>()}", Alice));
+            $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages?after={first["seq"]!.GetValue<long>()}&epoch={TestCellEpoch.Initial}", Alice));
 
         first["id"]!.GetValue<Guid>().CompareTo(second["id"]!.GetValue<Guid>()).Should().BePositive();
         second["seq"]!.GetValue<long>().Should().Be(first["seq"]!.GetValue<long>() + 1);
@@ -98,7 +98,7 @@ public sealed class MessageOrderTests(PostgresDatabase database, KeycloakRealm k
         var channelId = await CreateChannelAsync(organizationId, Alice, "Iletisim");
 
         var sent = await SendMessageAsync(organizationId, channelId, Alice, "I i ı İ ISPARTA");
-        var listed = await ReadJsonAsync(await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages?after=0", Alice));
+        var listed = await ReadJsonAsync(await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages?after=0&epoch={TestCellEpoch.Initial}", Alice));
 
         sent["text"]!.GetValue<string>().Should().Be("I i ı İ ISPARTA");
         listed["items"]![0]!["text"]!.GetValue<string>().Should().Be("I i ı İ ISPARTA");

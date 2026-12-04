@@ -544,8 +544,8 @@ public sealed class MessageReactionTests(PostgresDatabase database, KeycloakReal
         }
 
         var basePath = $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages";
-        var before = await GetJsonAsync($"{basePath}?before=3", Alice);
-        var after = await GetJsonAsync($"{basePath}?after=0", Alice);
+        var before = await GetJsonAsync($"{basePath}?before=3&epoch={s_epoch}", Alice);
+        var after = await GetJsonAsync($"{basePath}?after=0&epoch={s_epoch}", Alice);
         var changed = await GetJsonAsync($"{basePath}?epoch={s_epoch}&changed_after=0", Alice);
         var around = await GetJsonAsync($"{basePath}?around={messageId}", Alice);
 

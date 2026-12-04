@@ -4,14 +4,14 @@ using Backroom.Testing.Postgres;
 
 namespace Backroom.Modules.Messaging.IntegrationTests;
 
-/// <summary>With <c>Features:MessageSync</c> on (the epoch is required on <c>before</c> and <c>after</c>), the cursors of an around read continue with the answer's epoch.</summary>
+/// <summary>The epoch is required on <c>before</c> and <c>after</c>, and the cursors of an around read continue with the answer's epoch.</summary>
 [Collection(CellCollection.Name)]
-public sealed class MessageAroundSyncFlagTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
+public sealed class MessageAroundSyncTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
 {
-    protected override bool MessageSyncEnabled => true;
+
 
     [Fact]
-    public async Task Around_TheCursors_ContinueWithTheEpochWhileTheFlagIsOnAsync()
+    public async Task Around_TheCursors_ContinueWithTheEpochAsync()
     {
         var organizationId = await ProvisionForAsync(Alice);
         var channelId = await CreateChannelAsync(organizationId, Alice, "General");

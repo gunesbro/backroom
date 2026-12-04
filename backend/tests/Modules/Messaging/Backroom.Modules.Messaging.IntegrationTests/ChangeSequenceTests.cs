@@ -39,8 +39,7 @@ public sealed class ChangeSequenceTests(PostgresDatabase database, KeycloakRealm
             .Should().Equal(2L, 2L);
         (await QuerySingleAsync("SELECT seq, version_seq FROM messaging.messages WHERE id = $1", second["id"]!.GetValue<Guid>()))
             .Should().Equal(2L, 2L);
-        Publisher.Messages.Should().HaveCount(2, "without the flag the Phase 1 event is sent");
-        Publisher.MessagesV2.Should().BeEmpty();
+        Publisher.Messages.Should().HaveCount(2);
     }
 
     [Fact]
@@ -136,22 +135,6 @@ public sealed class ChangeSequenceTests(PostgresDatabase database, KeycloakRealm
 
         response.StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await ReadJsonAsync(response))["code"]!.GetValue<string>().Should().Be("messaging.resync_required");
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("after=1")]
-    [InlineData("before=2")]
-    [InlineData("limit=1")]
-    public async Task List_WithoutTheEpochWhileTheFlagIsOff_StillAnswersPhase1ReadsAsync(string query)
-    {
-        var (organizationId, channelId) = await ChannelAsync();
-        await SendManyAsync(organizationId, channelId, 2);
-
-        using var response = await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages?{query}", Alice);
-
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        (await ReadJsonAsync(response))["epoch"]!.GetValue<string>().Should().Be(s_epoch);
     }
 
     [Theory]

@@ -35,9 +35,8 @@ export type LiveMessage = {
   broadcastOf?: LiveBroadcast | null | undefined;
 };
 
-export type MessagePosted = { orgId: string; channelId: string; message: LiveMessage };
 /**
- * To the conversation's group (docs/contracts/phase-2.md, "Live events"): the replacement of `MessagePosted`. A reply in
+ * To the conversation's group (docs/contracts/phase-2.md, "Live events"): every new message, reply and reference row. A reply in
  * a thread always comes as this event: `conversationId` is then the thread's parent (the group the event goes to),
  * `threadId` the thread (its conversation id) and `seq` the reply's number in the thread. A reference row of the parent
  * ("also send to channel") has `message.kind` `thread_broadcast` and `message.broadcastOf`, and no `threadId`.
@@ -215,7 +214,6 @@ export type SeenChanged = {
 export type ReadStatesReset = { orgId: string; accountId: string; epoch: string };
 
 export type RealtimeEvents = {
-  MessagePosted: MessagePosted;
   'MessagePosted.v2': MessagePostedV2;
   ThreadSummaryChanged: ThreadSummaryChanged;
   ChannelCreated: ChannelCreated;
@@ -236,7 +234,6 @@ export type RealtimeEvents = {
 export type RealtimeEventName = keyof RealtimeEvents;
 
 export const EVENT_NAMES: readonly RealtimeEventName[] = [
-  'MessagePosted',
   'MessagePosted.v2',
   'ThreadSummaryChanged',
   'ChannelCreated',

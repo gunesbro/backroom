@@ -42,13 +42,13 @@ public sealed class MessagingTests(EndToEndEnvironment environment)
 
         var received = await live.NextMessageAsync(CancellationToken);
         received.OrgId.Should().Be(organization.Id);
-        received.ChannelId.Should().Be(channelId);
+        received.ConversationId.Should().Be(channelId);
         received.Message.ClientMessageId.Should().Be(clientMessageId);
         received.Message.Text.Should().Be("Hello from the end-to-end test");
 
         // A client that missed live events resumes after the last sequence number it saw.
         var catchUp = await Api.GetAsync(
-            environment.Http, organization.Api($"conversations/{channelId}/messages?after={received.Message.Seq - 1}"), readerToken.Value, CancellationToken);
+            environment.Http, organization.Api($"conversations/{channelId}/messages?after={received.Message.Seq - 1}&epoch={received.Epoch}"), readerToken.Value, CancellationToken);
         catchUp.Status.Should().Be(HttpStatusCode.OK);
         var first = catchUp.Json["items"]!.AsArray()[0]!;
         first["id"]!.GetValue<Guid>().Should().Be(received.Message.Id);

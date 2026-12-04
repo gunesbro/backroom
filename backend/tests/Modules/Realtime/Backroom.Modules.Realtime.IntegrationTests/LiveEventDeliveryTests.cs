@@ -30,7 +30,7 @@ public sealed class LiveEventDeliveryTests(PostgresDatabase database, KeycloakRe
 
         var received = await bob.NextMessageAsync();
         received.OrgId.Should().Be(organizationId);
-        received.ChannelId.Should().Be(channelId);
+        received.ConversationId.Should().Be(channelId);
         received.Message.Id.Should().Be(sent["id"]!.GetValue<Guid>());
         received.Message.Seq.Should().Be(1);
         received.Message.ClientMessageId.Should().Be(sent["clientMessageId"]!.GetValue<Guid>());
@@ -69,7 +69,7 @@ public sealed class LiveEventDeliveryTests(PostgresDatabase database, KeycloakRe
         await NodeA.Services.GetRequiredService<ILiveEventPublisher>().PublishAsync(
             new MessagePostedV2Payload(organizationId, channelId, message, 6, "12"), CancellationToken);
 
-        var received = await bob.NextMessageV2Async();
+        var received = await bob.NextMessageAsync();
         received.OrgId.Should().Be(organizationId);
         received.ConversationId.Should().Be(channelId);
         received.ChangeSeq.Should().Be(6);
@@ -147,14 +147,14 @@ public sealed class LiveEventDeliveryTests(PostgresDatabase database, KeycloakRe
     [Fact]
     public void LivePayloads_Serialized_UseCamelCaseKeysAsTheContractListsThem()
     {
-        var payload = new MessagePostedPayload(
-            Guid.NewGuid(), Guid.NewGuid(), new LiveMessage(Guid.NewGuid(), 7, Guid.NewGuid(), Guid.NewGuid(), "x", DateTimeOffset.UtcNow));
+        var payload = new MessagePostedV2Payload(
+            Guid.NewGuid(), Guid.NewGuid(), new LiveMessageV2(Guid.NewGuid(), 7, 7, "text", Guid.NewGuid(), Guid.NewGuid(), [], "x", DateTimeOffset.UtcNow), 7, "1");
 
         var cancellationToken = TestContext.Current.CancellationToken;
         var json = MessagePackSerializer.ConvertToJson(MessagePackSerializer.Serialize(payload, cancellationToken: cancellationToken), cancellationToken: cancellationToken);
 
-        json.Should().Contain("\"orgId\"").And.Contain("\"channelId\"").And.Contain("\"message\"")
+        json.Should().Contain("\"orgId\"").And.Contain("\"conversationId\"").And.Contain("\"message\"")
             .And.Contain("\"id\"").And.Contain("\"seq\"").And.Contain("\"clientMessageId\"")
-            .And.Contain("\"authorAccountId\"").And.Contain("\"text\"").And.Contain("\"createdAt\"");
+            .And.Contain("\"versionSeq\"").And.Contain("\"changeSeq\"").And.Contain("\"epoch\"").And.Contain("\"authorAccountId\"").And.Contain("\"text\"").And.Contain("\"createdAt\"");
     }
 }

@@ -8,9 +8,6 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// </summary>
 public interface ILiveEventPublisher
 {
-    /// <summary>Sends <c>MessagePosted</c> to the conversation's group.</summary>
-    Task PublishAsync(MessagePostedPayload payload, CancellationToken cancellationToken);
-
     /// <summary>Sends <c>MessagePosted.v2</c> to the conversation's group.</summary>
     Task PublishAsync(MessagePostedV2Payload payload, CancellationToken cancellationToken);
 
