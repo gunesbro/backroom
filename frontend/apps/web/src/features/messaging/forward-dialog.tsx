@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from 'react';
-import { useMutation, useQueries } from '@tanstack/react-query';
+import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
 import { formatMessageTime } from '@backroom/i18n';
 import { Alert, Avatar, Button, Dialog, Icon, Spinner, Status } from '@backroom/ui';
 import { config } from '@/config';
@@ -229,6 +229,18 @@ export function ForwardDialog({
     const at = channelEntries.findIndex((entry) => entry.conversation?.id === conversationId);
     return counts[at]?.data?.memberCount;
   };
+  // "Özel kanal · 8 üye" when the conversation's details are known (read before, never fetched for the list).
+  const queryClient = useQueryClient();
+  const privateSubtitle = (conversationId: string) => {
+    const count = queryClient.getQueryData<{ memberCount: number }>(
+      conversationKey(orgId, conversationId),
+    )?.memberCount;
+    return count === undefined
+      ? t('privateChannel')
+      : count === 1
+        ? t('forwardPrivateMembersOne')
+        : t('forwardPrivateMembers', { count });
+  };
   const peopleLabels = chosen.filter((entry) => !channelEntries.includes(entry)).map((entry) => entry.label);
   const seesLines = [
     ...channelEntries.map((entry) => {
@@ -236,7 +248,9 @@ export function ForwardDialog({
       const values = { name: entry.label, suffix: turkishLocativeKi(entry.label) };
       return count === undefined
         ? t('forwardSeesChannelAll', values)
-        : t('forwardSeesChannel', { ...values, count });
+        : count === 1
+          ? t('forwardSeesChannelOne', values)
+          : t('forwardSeesChannel', { ...values, count });
     }),
     ...(peopleLabels.length > 0 ? [t('forwardSees', { name: peopleLabels.join(', ') })] : []),
   ];
@@ -306,13 +320,34 @@ export function ForwardDialog({
                 setSearch(event.target.value);
               }}
             />
+            <p id={hintId} className="ph-field__hint bm-picker__hint">
+              {full
+                ? t('forwardLimit', { count: MAX_FORWARD_TARGETS })
+                : matches.length > MAX_SHOWN
+                  ? t('morePeopleMatch', { count: MAX_SHOWN })
+                  : ''}
+            </p>
+            {/* Said politely while typing: how many places match. */}
+            <p className="bm-sr-only" role="status">
+              {search.trim() === ''
+                ? ''
+                : matches.length === 0
+                  ? t('forwardNoMatch')
+                  : matches.length === 1
+                    ? t('forwardMatchOne')
+                    : t('forwardMatches', { count: matches.length })}
+            </p>
             {members.isPending && (
               <Status>
                 <Spinner />
                 {t('loading')}
               </Status>
             )}
-            {shown.length === 0 && !members.isPending && <p className="ph-muted">{t('forwardNoMatch')}</p>}
+            {shown.length === 0 && !members.isPending && (
+              <p className="ph-muted" aria-hidden="true">
+                {t('forwardNoMatch')}
+              </p>
+            )}
             <ul className="bm-picker__list bm-forward-targets">
               {shown.map((entry) => {
                 const checked = chosenKeys.has(entry.key);
@@ -342,7 +377,7 @@ export function ForwardDialog({
                       <span className="bm-picker__name">{entry.label}</span>
                       <small className="ph-muted bm-forward-targets__kind">
                         {kind === 'private_channel'
-                          ? t('privateChannel')
+                          ? privateSubtitle(entry.conversation?.id ?? '')
                           : kind === 'group_dm'
                             ? t('forwardGroupDm')
                             : kind === 'dm' || kind === undefined
@@ -354,13 +389,6 @@ export function ForwardDialog({
                 );
               })}
             </ul>
-            <p id={hintId} className="ph-field__hint bm-picker__hint">
-              {full
-                ? t('forwardLimit', { count: MAX_FORWARD_TARGETS })
-                : matches.length > MAX_SHOWN
-                  ? t('morePeopleMatch', { count: MAX_SHOWN })
-                  : ''}
-            </p>
           </fieldset>
           <div className="ph-field">
             <span className="ph-field__label" id={noteId}>

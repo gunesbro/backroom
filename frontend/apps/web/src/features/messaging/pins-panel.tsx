@@ -6,7 +6,7 @@ import { EmojiText } from '@/features/emoji';
 import { ApiError } from '@/shared/http';
 import { useTranslate } from '@/shared/locale';
 import type { Message, MessagingApi } from './api';
-import { messages } from './messages';
+import { messages, type MessageKey } from './messages';
 import { usePins } from './queries';
 
 /** A row before it is measured: its pinned-by line, the author line and up to three lines of text. */
@@ -17,6 +17,14 @@ const excerpt = (text: string): string =>
   text.length > MAX_LABEL_CHARS ? `${text.slice(0, MAX_LABEL_CHARS)}…` : text;
 /** The next page is read when the view comes within this many items of the end. */
 const LOAD_AHEAD = 4;
+
+/** What a pinned message says: a copy shows the original's text (or that it was deleted) after its note. */
+function pinText(message: Message, t: (key: MessageKey) => string): string {
+  const forward = message.forward;
+  if (!forward) return message.text;
+  const original = forward.deleted ? t('forwardedDeleted') : (forward.text ?? '');
+  return message.text === '' ? original : `${message.text} · ${original}`;
+}
 
 /**
  * The conversation's pinned messages, newest pin first (docs/contracts/phase-2.md, "Pins"), in a panel over the
@@ -164,7 +172,7 @@ export function PinsPanel({
                     className="bm-pins__open"
                     aria-label={t('pinOpenLabel', {
                       name: nameOf(message.authorAccountId),
-                      text: excerpt(message.text),
+                      text: excerpt(pinText(message, t)),
                     })}
                     title={t('goToMessage')}
                     onClick={() => {
@@ -179,7 +187,7 @@ export function PinsPanel({
                     </span>
                     {/* Plain text, never markup: React escapes it; emoji are drawn as images of our set. */}
                     <span className="bm-pins__text">
-                      <EmojiText text={message.text} />
+                      <EmojiText text={pinText(message, t)} />
                     </span>
                   </button>
                 </li>

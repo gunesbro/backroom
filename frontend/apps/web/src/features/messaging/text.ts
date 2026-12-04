@@ -89,12 +89,30 @@ const FRONT_VOWELS = new Set(['e', 'i', 'ö', 'ü']);
 const BACK_VOWELS = new Set(['a', 'ı', 'o', 'u']);
 const VOICELESS = new Set(['ç', 'f', 'h', 'k', 'p', 's', 'ş', 't']);
 
+/** The ending a number takes by how its last word is said: sıfır, bir, iki, üç, dört, beş, altı, yedi, sekiz, dokuz. */
+const KI_BY_DIGIT = ['daki', 'deki', 'deki', 'teki', 'teki', 'teki', 'daki', 'deki', 'deki', 'daki'] as const;
+/** The same for the round tens: on, yirmi, otuz, kırk, elli, altmış, yetmiş, seksen, doksan. */
+const KI_BY_TENS = ['daki', 'deki', 'daki', 'taki', 'deki', 'taki', 'teki', 'deki', 'daki'] as const;
+
 /**
  * The Turkish "-daki" after a name and an apostrophe ("# duyurular'daki"): the vowel follows the last vowel of the name
- * (front: -deki, back: -daki) and the consonant its last letter (voiceless: -t). A name that ends in anything but a
- * letter, or has no vowel, takes "-daki": how it is said cannot be known.
+ * (front: -deki, back: -daki) and the consonant its last letter (voiceless: -t). A name that ends in digits follows how
+ * the number is said (3: üç, -teki; 10: on, -daki; 100: yüz and 1000: bin, -deki). A name without a vowel, or that ends
+ * in a sign that is neither a letter nor a digit, follows its last vowel (or, with none, takes "-daki"): how it is said
+ * cannot be known.
  */
 export function turkishLocativeKi(name: string): string {
+  const trailing = /(\d+)$/u.exec(name)?.[1];
+  if (trailing !== undefined) {
+    const number = trailing.replace(/^0+(?=\d)/u, '');
+    const last = Number(number.at(-1));
+    if (last !== 0) return KI_BY_DIGIT[last] ?? 'daki';
+    // A round number: by its largest spoken round part, a hundred or a thousand ends in -z/-n ("yüz", "bin"), else by tens.
+    if (number.length === 1) return 'daki';
+    if (number.endsWith('00')) return 'deki';
+    return KI_BY_TENS[Number(number.at(-2)) - 1] ?? 'daki';
+  }
+
   const lower = name.toLocaleLowerCase('tr-TR');
   const chars = Array.from(lower);
   const letters = chars.filter((char) => /\p{L}/u.test(char));

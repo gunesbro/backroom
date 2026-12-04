@@ -4,7 +4,8 @@ import type { Message } from './api';
 export function canForward(message: Message): boolean {
   return (
     !message.deletedAt &&
-    !message.forward?.deleted &&
+    // A copy is forwarded as its original: a reader who cannot read it (no link) would be refused.
+    (!message.forward || (!message.forward.deleted && !!message.forward.originalMessageId)) &&
     (message.kind === undefined || message.kind === 'text' || message.kind === 'thread_broadcast')
   );
 }

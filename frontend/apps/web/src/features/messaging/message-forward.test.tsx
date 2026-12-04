@@ -19,7 +19,20 @@ import { Workspace } from './workspace';
 
 // Forwarding (Phase 2, step 16): the action, the dialog, the copy in the list and its live updates, against a fake cell.
 
-const flags = vi.hoisted(() => ({ forwarding: true }));
+const flags = vi.hoisted(() => ({ forwarding: true, readState: false }));
+/** How many times each message body was drawn, by its text (a row drawn again draws its body again). */
+const drawn = vi.hoisted(() => new Map<string, number>());
+
+vi.mock('./rich-text/message-blocks', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./rich-text/message-blocks')>();
+  return {
+    ...original,
+    MessageBody: (props: Parameters<typeof original.MessageBody>[0]) => {
+      drawn.set(props.text, (drawn.get(props.text) ?? 0) + 1);
+      return original.MessageBody(props);
+    },
+  };
+});
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
@@ -31,6 +44,9 @@ vi.mock('@/config', async (importOriginal) => {
       dmsEnabled: true,
       get forwardingEnabled() {
         return flags.forwarding;
+      },
+      get readStateEnabled() {
+        return flags.readState;
       },
     },
   };
@@ -150,7 +166,16 @@ function fakeApi(
   members: typeof MEMBERS = MEMBERS,
 ) {
   const api: MessagingApi = {
-    listConversations: () => Promise.resolve({ conversations: [GENERAL, RANDOM, ANNOUNCE, DM], next: null }),
+    listConversations: () =>
+      Promise.resolve({
+        conversations: [GENERAL, RANDOM, ANNOUNCE, DM].map((conversation) =>
+          flags.readState
+            ? { ...conversation, readState: { lastReadSeq: 0, version: 0, unreadCount: 0 } }
+            : conversation,
+        ),
+        next: null,
+        ...(flags.readState ? { epoch: 'e1' } : {}),
+      }),
     browseChannels: () => Promise.resolve({ channels: [GENERAL, RANDOM], next: null }),
     joinConversation: vi.fn(),
     leaveConversation: vi.fn(),
@@ -254,6 +279,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   flags.forwarding = true;
+  flags.readState = false;
+  drawn.clear();
 });
 
 afterEach(() => {
@@ -518,6 +545,62 @@ describe('Forward dialog', () => {
     expect(within(dialog).getByPlaceholderText('Kişi, grup veya kanal ara…')).toBeInTheDocument();
   });
 
+  it('Search_AnnouncesHowManyPlacesMatch', async () => {
+    renderWorkspace(fakeApi());
+    const dialog = await openDialog(await openLog());
+
+    fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'can' } });
+    expect(within(dialog).getByRole('status', { name: '' })).toBeDefined();
+    expect(await within(dialog).findByText('1 match')).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'o' } });
+    expect(await within(dialog).findByText('2 matches')).toBeInTheDocument();
+  });
+
+  it('Confirmation_ForAChannelOfOnePerson_UsesTheSingular', async () => {
+    renderWorkspace(
+      fakeApi({
+        getConversation: (_org: string, id: string) =>
+          Promise.resolve({
+            id,
+            kind: 'public_channel' as const,
+            name: id === RANDOM.id ? 'random' : 'general',
+            description: null,
+            createdAt: GENERAL.createdAt,
+            archivedAt: null,
+            memberCount: id === RANDOM.id ? 1 : 120,
+            ownerAccountId: null,
+            role: 'member' as const,
+          }),
+      }),
+    );
+    const dialog = await openDialog(await openLog());
+
+    pick(dialog, /^random/);
+
+    expect(
+      await within(dialog).findByText('1 person in # random will see this message.'),
+    ).toBeInTheDocument();
+  });
+
+  it('ForwardAction_OnACopyWithoutALink_IsNotOffered', async () => {
+    renderWorkspace(
+      fakeApi({}, [
+        message(1),
+        copy(2, {
+          source: { kind: 'private_channel' },
+          originalMessageId: undefined,
+          originalConversationId: undefined,
+        }),
+      ]),
+    );
+    const log = await openLog();
+
+    const row = hover(rowOf(log, 'Release is ready.'));
+    await row.findByRole('button', { name: 'Add reaction' });
+    expect(row.queryByRole('button', { name: 'Forward' })).not.toBeInTheDocument();
+  });
+
   it('Note_IsSentAsBlocks_AndOverTheLimitDisablesTheButton', async () => {
     const api = fakeApi();
     renderWorkspace(api);
@@ -595,7 +678,7 @@ describe('Forward dialog', () => {
     );
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-      'You cannot post in Can Ozturk any more. Remove it and try again.',
+      'Can Ozturk: you cannot post there any more. Remove it and try again.',
     );
   });
 
@@ -799,6 +882,49 @@ describe('Forwarded copy', () => {
     const results = await axe.run(log, { rules: NO_CONTRAST });
 
     expect(results.violations.map((violation) => violation.id)).toEqual([]);
+  });
+});
+
+describe('Rows', () => {
+  it('Rows_WhenAMessageArrivesAndTheListChanges_AreNotDrawnAgain', async () => {
+    flags.readState = true;
+    const realtime = fakeRealtime();
+    const api = fakeApi({
+      putReadState: vi.fn(() => Promise.resolve({ lastReadSeq: 0, version: 0, epoch: 'e1' })),
+    });
+    renderWorkspace(api, realtime.client);
+    const log = await openLog();
+    await settle();
+    const post = async (seq: number) => {
+      realtime.emit('MessagePosted.v2', {
+        orgId: ORG,
+        conversationId: GENERAL.id,
+        changeSeq: seq,
+        epoch: 'e1',
+        message: {
+          id: `m-${String(seq)}`,
+          seq,
+          clientMessageId: `client-${String(seq)}`,
+          authorAccountId: VELI_ID,
+          text: `new ${String(seq)}`,
+          blocks: paragraph(`new ${String(seq)}`),
+          createdAt: '2026-11-22T10:05:00Z',
+          kind: 'text',
+        },
+      });
+      await within(log).findByText(`new ${String(seq)}`);
+      await settle();
+    };
+    // The first arrival settles what the list keeps (the row keys).
+    await post(9);
+    const before = drawn.get('message 3');
+    expect(before).toBeGreaterThan(0);
+
+    await post(10);
+
+    // One draw per arrival comes from the row object itself (it is new once the list changes); a changed list or view
+    // that rewrote `forwarding` drew every row a second time.
+    expect(drawn.get('message 3')).toBeLessThanOrEqual((before ?? 0) + 1);
   });
 });
 

@@ -304,6 +304,11 @@ type Key =
   | 'forwarded'
   | 'goToOriginal'
   | 'forwardedDeleted'
+  | 'forwardSeesChannelOne'
+  | 'forwardPrivateMembers'
+  | 'forwardPrivateMembersOne'
+  | 'forwardMatches'
+  | 'forwardMatchOne'
   | 'emptyDm';
 
 export type MessageKey = Key;
@@ -606,7 +611,7 @@ export const messages: Messages<Key> = {
     forwardSees: '{name} will see this message.',
     forwardSeesChannel: '{count} people in # {name} will see this message.',
     forwardSeesChannelAll: 'Everyone in # {name} will see this message.',
-    forwardTargetGone: 'You cannot post in {name} any more. Remove it and try again.',
+    forwardTargetGone: '{name}: you cannot post there any more. Remove it and try again.',
     forwardTargetGoneUnnamed:
       'You cannot post in one of the places you chose any more. Remove it and try again.',
     forwardTargetProblem: '{name}: {problem}',
@@ -624,6 +629,11 @@ export const messages: Messages<Key> = {
     forwarded: 'Forwarded',
     goToOriginal: 'Go to original message',
     forwardedDeleted: 'The forwarded message was deleted by its owner.',
+    forwardSeesChannelOne: '1 person in # {name} will see this message.',
+    forwardPrivateMembers: 'Private channel · {count} members',
+    forwardPrivateMembersOne: 'Private channel · 1 member',
+    forwardMatches: '{count} matches',
+    forwardMatchOne: '1 match',
     emptyDm: 'No messages yet. Say hello.',
   },
   tr: {
@@ -923,7 +933,7 @@ export const messages: Messages<Key> = {
     forwardSees: '{name} bu mesajı görecek.',
     forwardSeesChannel: "# {name}'{suffix} {count} kişi bu mesajı görecek.",
     forwardSeesChannelAll: "# {name}'{suffix} herkes bu mesajı görecek.",
-    forwardTargetGone: '{name} içine artık mesaj gönderemezsin. Hedefi kaldırıp tekrar dene.',
+    forwardTargetGone: '{name}: artık buraya mesaj gönderemezsin. Hedefi kaldırıp tekrar dene.',
     forwardTargetGoneUnnamed:
       'Seçtiğin yerlerden birine artık mesaj gönderemezsin. Hedefi kaldırıp tekrar dene.',
     forwardTargetProblem: '{name}: {problem}',
@@ -939,6 +949,11 @@ export const messages: Messages<Key> = {
     forwarded: 'İletildi',
     goToOriginal: 'Orijinal mesaja git',
     forwardedDeleted: 'İletilen mesaj, sahibi tarafından silindi.',
+    forwardSeesChannelOne: "# {name}'{suffix} 1 kişi bu mesajı görecek.",
+    forwardPrivateMembers: 'Özel kanal · {count} üye',
+    forwardPrivateMembersOne: 'Özel kanal · 1 üye',
+    forwardMatches: '{count} eşleşme',
+    forwardMatchOne: '1 eşleşme',
     emptyDm: 'Henüz mesaj yok. Merhaba de!',
   },
 };

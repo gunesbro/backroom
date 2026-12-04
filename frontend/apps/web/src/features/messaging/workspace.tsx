@@ -461,10 +461,18 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   const clearJumpRequest = useCallback(() => {
     setJumpRequest(undefined);
   }, []);
+  // Read through refs, so these callbacks (and the `forwarding` of every row) stay the same while the list and the view
+  // change with every incoming message.
+  const channelsRef = useRef(channels.channels);
+  const viewRef = useRef(view);
+  useLayoutEffect(() => {
+    channelsRef.current = channels.channels;
+    viewRef.current = view;
+  });
   /** Opens a conversation by id: from the list if it is there, else by the id alone (a public channel not joined, a new DM). */
   const openConversation = useCallback(
     (conversationId: string) => {
-      const known = channels.channels.find((channel) => channel.id === conversationId);
+      const known = channelsRef.current.find((channel) => channel.id === conversationId);
       const channel = known ?? { id: conversationId, name: '', createdAt: new Date().toISOString() };
       clearActivity(channel.id);
       setChosen(channel);
@@ -472,17 +480,17 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
       setView('channel');
       setNotice('');
     },
-    [channels.channels, clearActivity],
+    [clearActivity],
   );
   /** The original of a forwarded copy: its conversation opens, and the message (or its thread) is shown there. */
   const goToMessage = useCallback(
     (request: JumpRequest) => {
       setJumpRequest(request);
-      if (request.conversationId !== selectedRef.current || view !== 'channel') {
+      if (request.conversationId !== selectedRef.current || viewRef.current !== 'channel') {
         openConversation(request.conversationId);
       }
     },
-    [openConversation, view],
+    [openConversation],
   );
   const forwarded = useCallback(
     (result: Forwarded) => {
@@ -1474,7 +1482,12 @@ function ChannelView({
   // Threads (Phase 2 step 12): offered once a message of the channel carries `kind` (the server has threads on). A thread
   // opens in a side panel, only when the person asks for it; its root stays as it was when opened if it is not loaded.
   const threadsAvailable = config.threadsEnabled && confirmed.some((message) => message.kind !== undefined);
-  const [thread, setThread] = useState<{ rootId?: string; threadId?: string; root?: Message }>();
+  const [thread, setThread] = useState<{
+    rootId?: string;
+    threadId?: string;
+    root?: Message;
+    focusId?: string;
+  }>();
   /** The message whose summary (or row) takes the focus back when the panel closes. */
   const threadOpener = useRef<string>(undefined);
   const openThread = useCallback((message: Message) => {
@@ -1492,19 +1505,24 @@ function ChannelView({
   useLayoutEffect(() => {
     confirmedRef.current = confirmed;
   });
-  const openThreadById = useCallback((openId: string, fromMessageId: string, rootMessageId?: string) => {
-    threadOpener.current = fromMessageId;
-    setPinsOpen(false);
-    // The reference row names the thread and (on a server that sends it) its root; a root that is not loaded is read
-    // below. Without the root's id it is known only if it is among the loaded messages.
-    const root = confirmedRef.current.find((message) =>
-      rootMessageId === undefined ? message.thread?.threadId === openId : message.id === rootMessageId,
-    );
-    setThread({
-      threadId: openId,
-      ...(root ? { rootId: root.id, root } : rootMessageId === undefined ? {} : { rootId: rootMessageId }),
-    });
-  }, []);
+  const openThreadById = useCallback(
+    (openId: string, fromMessageId: string, rootMessageId?: string, focusId?: string) => {
+      threadOpener.current = fromMessageId;
+      setPinsOpen(false);
+      // The reference row names the thread and (on a server that sends it) its root; a root that is not loaded is read
+      // below. Without the root's id it is known only if it is among the loaded messages.
+      const root = confirmedRef.current.find((message) =>
+        rootMessageId === undefined ? message.thread?.threadId === openId : message.id === rootMessageId,
+      );
+      setThread({
+        threadId: openId,
+        ...(root ? { rootId: root.id, root } : rootMessageId === undefined ? {} : { rootId: rootMessageId }),
+        // The reply to show and mark in the panel (the original of a forwarded copy).
+        ...(focusId === undefined ? {} : { focusId }),
+      });
+    },
+    [],
+  );
   const threading = useMemo<MessageThreading | undefined>(
     () => (threadsAvailable ? { open: openThread, openThread: openThreadById } : undefined),
     [threadsAvailable, openThread, openThreadById],
@@ -1563,7 +1581,12 @@ function ChannelView({
     onJumpRequestHandled();
     if (jumpRequest.threadId !== undefined && jumpRequest.rootMessageId !== undefined) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      openThreadById(jumpRequest.threadId, jumpRequest.rootMessageId, jumpRequest.rootMessageId);
+      openThreadById(
+        jumpRequest.threadId,
+        jumpRequest.rootMessageId,
+        jumpRequest.rootMessageId,
+        jumpRequest.messageId,
+      );
     } else {
       listRef.current?.jumpTo(jumpRequest.messageId);
     }
@@ -1808,6 +1831,7 @@ function ChannelView({
             editingId={activeEditingId}
             reacting={threadReacting}
             pinning={threadPinning}
+            focusMessageId={shownThread.focusId}
             onClose={closeThread}
           />
         </Suspense>
