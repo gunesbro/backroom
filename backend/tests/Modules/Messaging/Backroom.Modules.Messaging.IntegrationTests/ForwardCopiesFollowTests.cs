@@ -139,8 +139,7 @@ public sealed class ForwardRefreshLockTests(PostgresDatabase database, KeycloakR
         await using (var insert = new NpgsqlCommand(
             """
             INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, forward_of_message_id)
-            VALUES (gen_random_uuid(), $1, $2, 1001, 1001, $3, gen_random_uuid(), now(), $4);
-            UPDATE messaging.conversations SET change_seq = 1001, last_message_seq = 1001 WHERE id = $2
+            VALUES (gen_random_uuid(), $1, $2, 1001, 1001, $3, gen_random_uuid(), now(), $4)
             """,
             connection, transaction))
         {
@@ -149,6 +148,12 @@ public sealed class ForwardRefreshLockTests(PostgresDatabase database, KeycloakR
             insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = alice });
             insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = original });
             await insert.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        await using (var counters = new NpgsqlCommand("UPDATE messaging.conversations SET change_seq = 1001, last_message_seq = 1001 WHERE id = $1", connection, transaction))
+        {
+            counters.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = other });
+            await counters.ExecuteNonQueryAsync(CancellationToken);
         }
 
         await transaction.CommitAsync(CancellationToken);

@@ -41,7 +41,8 @@ public sealed class ForwardQueryTests(PostgresDatabase database, KeycloakRealm k
                 await analyze.ExecuteNonQueryAsync(CancellationToken);
             }
 
-            await using (var select = new NpgsqlCommand("SELECT forward_of_message_id FROM messaging.messages WHERE forward_of_message_id IS NOT NULL", connection))
+            await using var select = new NpgsqlCommand("SELECT DISTINCT forward_of_message_id FROM messaging.messages WHERE org_id = $1 AND forward_of_message_id IS NOT NULL", connection);
+            select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
             await using (var reader = await select.ExecuteReaderAsync(CancellationToken))
             {
                 while (await reader.ReadAsync(CancellationToken))
