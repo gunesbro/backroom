@@ -51,9 +51,6 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
 
     internal TestCellEpoch CellEpoch { get; } = new();
 
-    /// <summary><c>Features:MessageSync</c> for the cell of this test class.</summary>
-    protected virtual bool MessageSyncEnabled => false;
-
     /// <summary><c>Features:ConversationMemberRemoval</c> for the cell of this test class.</summary>
     protected virtual bool MemberRemovalEnabled => true;
 
@@ -120,7 +117,6 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Services.AddOrganization();
         builder.Services.AddSingleton<ILiveEventPublisher>(Publisher);
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Cells.ICellEpoch>(CellEpoch);
-        builder.Configuration["Features:MessageSync"] = MessageSyncEnabled ? "true" : "false";
         builder.Configuration["Features:ConversationMemberRemoval"] = MemberRemovalEnabled ? "true" : "false";
         builder.Configuration["Features:RichText"] = RichTextEnabled ? "true" : "false";
         builder.Configuration["Features:MessageEdit"] = MessageEditEnabled ? "true" : "false";

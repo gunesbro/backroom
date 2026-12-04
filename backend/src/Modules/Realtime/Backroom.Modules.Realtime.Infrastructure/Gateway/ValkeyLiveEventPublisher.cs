@@ -40,13 +40,6 @@ internal sealed partial class ValkeyLiveEventPublisher : ILiveEventPublisher, ID
         _slots = new SemaphoreSlim(_options.MaxConcurrentPublishes, _options.MaxConcurrentPublishes);
     }
 
-    public Task PublishAsync(MessagePostedPayload payload, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(payload);
-        return PublishAsync(
-            LiveEventNames.MessagePosted, GroupNames.Conversation(_options.CellId, payload.OrgId, payload.ChannelId), payload, payload.OrgId, cancellationToken);
-    }
-
     public Task PublishAsync(MessagePostedV2Payload payload, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(payload);

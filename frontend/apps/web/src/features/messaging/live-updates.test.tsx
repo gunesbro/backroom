@@ -40,7 +40,6 @@ const message = (seq: number, extra: Partial<Message> = {}): Message => ({
 /** A hub client the test drives by hand. */
 function fakeRealtime() {
   const listeners: { [K in RealtimeEventName]: ((payload: RealtimeEvents[K]) => void)[] } = {
-    MessagePosted: [],
     'MessagePosted.v2': [],
     ThreadSummaryChanged: [],
     ChannelCreated: [],
@@ -258,9 +257,27 @@ describe('Live updates in the open channel', () => {
     renderLive(fakeApi(3).api, live.client);
     const log = await openLog();
 
-    live.emit('MessagePosted', { orgId: ORG, channelId: GENERAL.id, message: message(5) });
-    live.emit('MessagePosted', { orgId: ORG, channelId: GENERAL.id, message: message(4) });
-    live.emit('MessagePosted', { orgId: ORG, channelId: GENERAL.id, message: message(5) });
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: message(5),
+    });
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: message(4),
+    });
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: message(5),
+    });
 
     await waitFor(() => {
       expect(texts(log)).toEqual(['message 1', 'message 2', 'message 3', 'message 4', 'message 5']);
@@ -277,7 +294,13 @@ describe('Live updates in the open channel', () => {
 
     // Seq 4 was dropped; 5 arrives.
     grow(5);
-    live.emit('MessagePosted', { orgId: ORG, channelId: GENERAL.id, message: message(5) });
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: message(5),
+    });
     live.setStatus('connected', true);
 
     await waitFor(() => {
@@ -316,7 +339,13 @@ describe('Live updates in the open channel', () => {
     });
 
     // The live event beats the HTTP answer; then the answer arrives.
-    live.emit('MessagePosted', { orgId: ORG, channelId: GENERAL.id, message: own });
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: own,
+    });
     await act(async () => {
       finish(own);
       await Promise.resolve();
@@ -362,7 +391,13 @@ describe('Live updates elsewhere', () => {
     await openLog();
     const nav = screen.getByRole('navigation');
 
-    live.emit('MessagePosted', { orgId: ORG, channelId: RANDOM.id, message: message(1) });
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: RANDOM.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: message(1),
+    });
 
     const button = await within(nav).findByRole('button', { name: /random/ });
     expect(button).toHaveTextContent('new messages');
@@ -421,7 +456,13 @@ describe('Live updates elsewhere', () => {
     await screen.findByRole('feed', { name: 'Messages in #general' });
 
     // A live event reaches the cached channel; another one is dropped.
-    live.emit('MessagePosted', { orgId: ORG, channelId: RANDOM.id, message: message(4) });
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: RANDOM.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: message(4),
+    });
     grow(5);
     fireEvent.click(within(nav).getByRole('button', { name: /random/ }));
     const log = await screen.findByRole('feed', { name: 'Messages in #random' });

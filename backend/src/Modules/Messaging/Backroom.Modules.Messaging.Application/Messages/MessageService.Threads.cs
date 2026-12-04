@@ -221,8 +221,7 @@ internal sealed partial class MessageService
             new MessagePosted(postedEventId, organizationId, now, conversationId, reply.Id, authorAccountId, now, access.Kind, seq, threadId, BroadcastMessageId: broadcastId),
             cancellationToken);
 
-        // Thread events go to the parent's group with the thread id; replies are always MessagePosted.v2 (no client that knows only v1
-        // understands threads), whatever Features:MessageSync says.
+        // Thread events go to the parent's group with the thread id; replies are announced as MessagePosted.v2 like every send.
         var liveBlocks = MessageBlocks.ToLive(parsed.Blocks);
         liveEvents.Add(new MessagePostedV2Payload(
             organizationId, conversationId, new LiveMessageV2(reply.Id, seq, seq, MessageKinds.Text, clientId, authorAccountId, liveBlocks, prepared, now), seq, epoch, threadId));

@@ -127,11 +127,13 @@ describe('useTyping', () => {
       emit('UserTyping', typingEvent('b'));
     });
     act(() => {
-      emit('MessagePosted', {
+      emit('MessagePosted.v2', {
         orgId: 'o1',
-        channelId: 'c1',
+        conversationId: 'c1',
+        changeSeq: 1,
+        epoch: 'e1',
         message: { authorAccountId: 'a' },
-      } as RealtimeEvents['MessagePosted']);
+      } as RealtimeEvents['MessagePosted.v2']);
     });
 
     expect(result.current).toEqual(['b']);
@@ -235,16 +237,20 @@ describe('TypingIndicator', () => {
     en.say('b');
     expect(region()).toBe('Ayşe is typing…');
     act(() => {
-      en.emit('MessagePosted', {
+      en.emit('MessagePosted.v2', {
         orgId: 'o1',
-        channelId: 'c1',
+        conversationId: 'c1',
+        changeSeq: 1,
+        epoch: 'e1',
         message: { authorAccountId: 'a' },
-      } as RealtimeEvents['MessagePosted']);
-      en.emit('MessagePosted', {
+      } as RealtimeEvents['MessagePosted.v2']);
+      en.emit('MessagePosted.v2', {
         orgId: 'o1',
-        channelId: 'c1',
+        conversationId: 'c1',
+        changeSeq: 1,
+        epoch: 'e1',
         message: { authorAccountId: 'b' },
-      } as RealtimeEvents['MessagePosted']);
+      } as RealtimeEvents['MessagePosted.v2']);
     });
     expect(region()).toBe('');
     en.say('b');

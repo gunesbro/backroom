@@ -6,14 +6,12 @@ using Backroom.Testing.Postgres;
 namespace Backroom.Modules.Messaging.IntegrationTests;
 
 /// <summary>
-/// <c>Features:MessageSync</c> on (docs/contracts/phase-2.md, "Sequence numbers" and "Live events"): every cursor needs
+/// Sync numbers (docs/contracts/phase-2.md, "Sequence numbers" and "Live events"): every cursor needs
 /// the cell epoch, and a send announces <c>MessagePosted.v2</c> with the change number and the epoch.
 /// </summary>
 [Collection(CellCollection.Name)]
-public sealed class MessageSyncFlagTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
+public sealed class MessageSyncTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
 {
-    protected override bool MessageSyncEnabled => true;
-
     [Theory]
     [InlineData("after=1", HttpStatusCode.Conflict)]
     [InlineData("before=2", HttpStatusCode.Conflict)]
@@ -48,9 +46,8 @@ public sealed class MessageSyncFlagTests(PostgresDatabase database, KeycloakReal
         var sent = await SendMessageAsync(organizationId, channelId, Alice, "two", clientMessageId);
         await SendMessageAsync(organizationId, channelId, Alice, "two", clientMessageId);
 
-        Publisher.Messages.Should().BeEmpty("the new event replaces the Phase 1 one");
-        Publisher.MessagesV2.Should().HaveCount(2, "a repeat announces nothing");
-        var published = Publisher.MessagesV2[1];
+        Publisher.Messages.Should().HaveCount(2, "a repeat announces nothing");
+        var published = Publisher.Messages[1];
         published.OrgId.Should().Be(organizationId);
         published.ConversationId.Should().Be(channelId);
         published.ChangeSeq.Should().Be(2);

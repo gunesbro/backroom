@@ -150,7 +150,7 @@ public sealed class MessageTests(PostgresDatabase database, KeycloakRealm keyclo
         storedWhenPublished.Should().Be(1, "live events are sent after the commit, never inside the transaction");
         var published = Publisher.Messages.Should().ContainSingle().Subject;
         published.OrgId.Should().Be(organizationId);
-        published.ChannelId.Should().Be(channelId);
+        published.ConversationId.Should().Be(channelId);
         published.Message.Id.Should().Be(message["id"]!.GetValue<Guid>());
         published.Message.ClientMessageId.Should().Be(clientMessageId);
         published.Message.AuthorAccountId.Should().Be(await AccountAsync(Alice));
@@ -382,7 +382,7 @@ public sealed class MessageTests(PostgresDatabase database, KeycloakRealm keyclo
             sent.Add((await SendMessageAsync(organizationId, channelId, Alice, $"m{index}"))["id"]!.GetValue<Guid>());
         }
 
-        var body = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=0&limit=100", Alice));
+        var body = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=0&limit=100&epoch={TestCellEpoch.Initial}", Alice));
 
         Ids(body).Should().Equal(sent);
     }
@@ -408,8 +408,8 @@ public sealed class MessageTests(PostgresDatabase database, KeycloakRealm keyclo
         var ids = await SendManyAsync(organizationId, channelId, 7);
 
         var first = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?limit=3", Alice));
-        var second = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?limit=3&before={first["next"]!.GetValue<long>()}", Alice));
-        var third = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?limit=3&before={second["next"]!.GetValue<long>()}", Alice));
+        var second = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?limit=3&before={first["next"]!.GetValue<long>()}&epoch={TestCellEpoch.Initial}", Alice));
+        var third = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?limit=3&before={second["next"]!.GetValue<long>()}&epoch={TestCellEpoch.Initial}", Alice));
 
         Ids(first).Should().Equal(ids[6], ids[5], ids[4]);
         first["next"]!.GetValue<long>().Should().Be(5);
@@ -424,9 +424,9 @@ public sealed class MessageTests(PostgresDatabase database, KeycloakRealm keyclo
         var (organizationId, channelId) = await ChannelAsync();
         var ids = await SendManyAsync(organizationId, channelId, 7);
 
-        var first = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=3&limit=2", Alice));
-        var rest = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=5", Alice));
-        var none = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=7", Alice));
+        var first = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=3&limit=2&epoch={TestCellEpoch.Initial}", Alice));
+        var rest = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=5&epoch={TestCellEpoch.Initial}", Alice));
+        var none = await ReadJsonAsync(await GetAsync($"{MessagesPath(organizationId, channelId)}?after=7&epoch={TestCellEpoch.Initial}", Alice));
 
         Ids(first).Should().Equal(ids[3], ids[4]);
         first["next"]!.GetValue<long>().Should().Be(5);

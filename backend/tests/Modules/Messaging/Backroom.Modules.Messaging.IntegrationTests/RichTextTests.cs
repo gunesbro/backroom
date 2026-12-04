@@ -13,15 +13,13 @@ using Backroom.Testing.Postgres;
 namespace Backroom.Modules.Messaging.IntegrationTests;
 
 /// <summary>
-/// Rich text (docs/contracts/phase-2.md, flow 2) with <c>Features:RichText</c> and <c>Features:MessageSync</c> on: a
+/// Rich text (docs/contracts/phase-2.md, flow 2) with <c>Features:RichText</c> on: a
 /// send carries blocks in the closed schema; the server stores their canonical form and derives the text, the mention
 /// rows and the link rows; reads and <c>MessagePosted.v2</c> carry the blocks.
 /// </summary>
 [Collection(CellCollection.Name)]
 public sealed class RichTextTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
 {
-    protected override bool MessageSyncEnabled => true;
-
     protected override bool RichTextEnabled => true;
 
     [Fact]
@@ -147,7 +145,7 @@ public sealed class RichTextTests(PostgresDatabase database, KeycloakRealm keycl
         stored["id"]!.GetValue<Guid>().Should().Be((await ReadJsonAsync(first))["id"]!.GetValue<Guid>());
         ShouldBeSameJson(stored["blocks"], Blocks);
         (await QuerySingleAsync("SELECT count(*) FROM messaging.message_links WHERE conversation_id = $1", channelId))[0].Should().Be(1L);
-        Publisher.MessagesV2.Should().ContainSingle();
+        Publisher.Messages.Should().ContainSingle();
     }
 
     [Fact]
@@ -249,10 +247,10 @@ public sealed class RichTextTests(PostgresDatabase database, KeycloakRealm keycl
         await SendMessageAsync(organizationId, channelId, Alice, "plain");
 
         response.StatusCode.Should().Be(HttpStatusCode.Created);
-        Publisher.MessagesV2.Should().HaveCount(2);
-        Publisher.MessagesV2[0].Message.Text.Should().Be("one\nx = 1");
-        ShouldBeSameJson(LiveBlocks(Publisher.MessagesV2[0].Message.Blocks), Blocks);
-        ShouldBeSameJson(LiveBlocks(Publisher.MessagesV2[1].Message.Blocks), """[{"type":"paragraph","children":[{"type":"text","text":"plain"}]}]""");
+        Publisher.Messages.Should().HaveCount(2);
+        Publisher.Messages[0].Message.Text.Should().Be("one\nx = 1");
+        ShouldBeSameJson(LiveBlocks(Publisher.Messages[0].Message.Blocks), Blocks);
+        ShouldBeSameJson(LiveBlocks(Publisher.Messages[1].Message.Blocks), """[{"type":"paragraph","children":[{"type":"text","text":"plain"}]}]""");
     }
 
     [Fact]
@@ -290,7 +288,7 @@ public sealed class RichTextTests(PostgresDatabase database, KeycloakRealm keycl
                  + (SELECT count(*) FROM messaging.message_links WHERE conversation_id = $1)
             """,
             channelId))[0].Should().Be(0L);
-        Publisher.MessagesV2.Should().BeEmpty();
+        Publisher.Messages.Should().BeEmpty();
     }
 
     private async Task<(long Mentions, long Links)> CountInOrganizationAsync(Guid organizationId)

@@ -41,7 +41,6 @@ internal sealed partial class MessageService(
     IIdGenerator ids,
     IOrganizationContext context,
     ICellEpoch cellEpoch,
-    MessageSync sync,
     RichText richText,
     MessageEdit messageEdit,
     MessageReply messageReply,
@@ -194,7 +193,6 @@ internal sealed partial class MessageService(
         // goes into the derived text. A mention row is written only for those who can read the conversation, so a
         // person mentioned in a conversation they are not in gets nothing from it. Both reads run before the row lock.
         IReadOnlyList<Guid> mentionedReaders = [];
-        var sentBlocks = parsed is not null;
         if (parsed is null)
         {
             prepared = prepared ?? throw new InvalidOperationException("A send without blocks has a prepared text.");
@@ -274,19 +272,12 @@ internal sealed partial class MessageService(
         await outbox.AddAsync(
             new MessagePosted(postedEventId, organizationId, now, conversationId, message.Id, authorAccountId, now, access.Kind, seq, ReplyToAuthorAccountId: quotedAuthor),
             cancellationToken);
-        if (sync.Enabled)
-        {
-            liveEvents.Add(new MessagePostedV2Payload(
-                organizationId,
-                conversationId,
-                new LiveMessageV2(message.Id, seq, seq, TextKind, clientId, authorAccountId, MessageBlocks.ToLive(parsed.Blocks), prepared, now, ToLive(quote)),
-                seq,
-                epoch));
-        }
-        else
-        {
-            liveEvents.Add(new MessagePostedPayload(organizationId, conversationId, new LiveMessage(message.Id, seq, clientId, authorAccountId, prepared, now, sentBlocks ? MessageBlocks.ToLive(parsed.Blocks) : null, ToLive(quote))));
-        }
+        liveEvents.Add(new MessagePostedV2Payload(
+            organizationId,
+            conversationId,
+            new LiveMessageV2(message.Id, seq, seq, TextKind, clientId, authorAccountId, MessageBlocks.ToLive(parsed.Blocks), prepared, now, ToLive(quote)),
+            seq,
+            epoch));
 
         // The quoted message's author is told (docs/contracts/phase-2.md, flow 2): not when replying to oneself, and only if they can still read the
         // conversation. Ids only; Notifications applies the person's settings and the read check again.
@@ -332,8 +323,8 @@ internal sealed partial class MessageService(
         }
 
         // A presented epoch must be the current one. A cursor needs one: always for changed_after (new with the epoch),
-        // and for before and after once the flag is on (Phase 1 clients send none).
-        var epochRequired = changedAfter is not null || (cursors == 1 && sync.Enabled);
+        // and for before and after.
+        var epochRequired = changedAfter is not null || cursors == 1;
         if (epoch is null ? epochRequired : epoch.Length > MaxEpochLength || !string.Equals(epoch, current, StringComparison.Ordinal))
         {
             return ResyncRequired;

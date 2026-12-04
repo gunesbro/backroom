@@ -280,11 +280,7 @@ export function useLiveUpdates({
       });
     let revoked = false;
     const offs = [
-      gated('MessagePosted', ({ orgId: eventOrg, channelId, message }) => {
-        posted(eventOrg, channelId, undefined, message);
-      }),
-      // The same message as v2 (with `Features:MessageSync` on, and always for a reply or a reference row). One server
-      // sends one of the two for a message; the cache takes a message it already has by id, so a repeat adds nothing.
+      // A new message, a reply or a reference row. The cache takes a message it already has by id, so a repeat adds nothing.
       gated('MessagePosted.v2', ({ orgId: eventOrg, conversationId, threadId: replyThread, message }) => {
         posted(eventOrg, conversationId, replyThread ?? undefined, message);
       }),

@@ -217,7 +217,7 @@ internal sealed partial class ReadStateService(
     /// <summary>
     /// A message sent by <paramref name="accountId"/> moves its own read state to the message (docs/adr/0011, "Own messages") in the send's
     /// transaction. It does not move <c>seen_seq</c> (owner decision 20: only messages shown, through automatic reads, count as seen) and
-    /// announces nothing: the version stays, and the sender's devices advance their own read state on their own <c>MessagePosted</c>.
+    /// announces nothing: the version stays, and the sender's devices advance their own read state on their own <c>MessagePosted.v2</c>.
     /// </summary>
     public async Task AdvanceOnSendAsync(Guid organizationId, Guid accountId, Guid conversationId, long seq, CancellationToken cancellationToken)
     {

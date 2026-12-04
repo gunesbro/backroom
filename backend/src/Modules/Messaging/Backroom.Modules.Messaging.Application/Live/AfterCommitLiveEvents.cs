@@ -11,7 +11,6 @@ namespace Backroom.Modules.Messaging.Application.Live;
 /// </summary>
 internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publisher, ILogger<AfterCommitLiveEvents> logger)
 {
-    private readonly List<MessagePostedPayload> _messages = [];
     private readonly List<MessagePostedV2Payload> _messagesV2 = [];
     private readonly List<ChannelCreatedPayload> _channels = [];
     private readonly List<(Guid OrgId, Guid ConversationId, Guid AccountId)> _removals = [];
@@ -25,8 +24,6 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     private readonly List<ReadStateChangedPayload> _readStates = [];
     private readonly List<ReadStatesResetPayload> _resets = [];
     private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
-
-    public void Add(MessagePostedPayload payload) => _messages.Add(payload);
 
     public void Add(MessagePostedV2Payload payload) => _messagesV2.Add(payload);
 
@@ -63,7 +60,6 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 
     public async Task FlushAsync(CancellationToken cancellationToken)
     {
-        var messages = _messages.ToArray();
         var messagesV2 = _messagesV2.ToArray();
         var channels = _channels.ToArray();
         var removals = _removals.ToArray();
@@ -77,7 +73,6 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         var readStates = _readStates.ToArray();
         var resets = _resets.ToArray();
         var seen = _seen.ToArray();
-        _messages.Clear();
         _messagesV2.Clear();
         _channels.Clear();
         _removals.Clear();
@@ -118,20 +113,6 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 #pragma warning restore CA1031
             {
                 LogChannelCreatedFailed(logger, exception.GetType().Name, channel.OrgId, channel.Channel.Id);
-            }
-        }
-
-        foreach (var message in messages)
-        {
-            try
-            {
-                await publisher.PublishAsync(message, cancellationToken);
-            }
-#pragma warning disable CA1031 // See above.
-            catch (Exception exception)
-#pragma warning restore CA1031
-            {
-                LogMessagePostedFailed(logger, exception.GetType().Name, message.OrgId, message.ChannelId, message.Message.Id);
             }
         }
 
@@ -297,8 +278,8 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Publishing the live event ChannelCreated failed ({ExceptionType}) in organization {OrganizationId}, channel {ChannelId}.")]
     private static partial void LogChannelCreatedFailed(ILogger logger, string exceptionType, Guid organizationId, Guid channelId);
 
-    [LoggerMessage(EventId = 2, Level = LogLevel.Warning, Message = "Publishing the live event MessagePosted failed ({ExceptionType}) in organization {OrganizationId}, channel {ChannelId}, message {MessageId}.")]
-    private static partial void LogMessagePostedFailed(ILogger logger, string exceptionType, Guid organizationId, Guid channelId, Guid messageId);
+    [LoggerMessage(EventId = 2, Level = LogLevel.Warning, Message = "Publishing the live event MessagePosted failed ({ExceptionType}) in organization {OrganizationId}, conversation {ConversationId}, message {MessageId}.")]
+    private static partial void LogMessagePostedFailed(ILogger logger, string exceptionType, Guid organizationId, Guid conversationId, Guid messageId);
 
     [LoggerMessage(EventId = 3, Level = LogLevel.Warning, Message = "Removing a member from the live group failed ({ExceptionType}) in organization {OrganizationId}, conversation {ConversationId}.")]
     private static partial void LogRemovalFailed(ILogger logger, string exceptionType, Guid organizationId, Guid conversationId);

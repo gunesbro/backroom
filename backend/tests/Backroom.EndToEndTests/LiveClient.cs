@@ -10,14 +10,14 @@ namespace Backroom.EndToEndTests;
 internal sealed class LiveClient : IAsyncDisposable
 {
     private readonly HubConnection _connection;
-    private readonly Channel<MessagePostedPayload> _messages = Channel.CreateUnbounded<MessagePostedPayload>();
+    private readonly Channel<MessagePostedV2Payload> _messages = Channel.CreateUnbounded<MessagePostedV2Payload>();
     private readonly Channel<SessionRevokedPayload> _revoked = Channel.CreateUnbounded<SessionRevokedPayload>();
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private LiveClient(HubConnection connection)
     {
         _connection = connection;
-        connection.On<MessagePostedPayload>(LiveEventNames.MessagePosted, payload => _messages.Writer.TryWrite(payload));
+        connection.On<MessagePostedV2Payload>(LiveEventNames.MessagePostedV2, payload => _messages.Writer.TryWrite(payload));
         connection.On<SessionRevokedPayload>(LiveEventNames.SessionRevoked, payload => _revoked.Writer.TryWrite(payload));
         connection.Closed += _ =>
         {
@@ -60,7 +60,7 @@ internal sealed class LiveClient : IAsyncDisposable
     public Task SubscribeConversationAsync(Guid organizationId, Guid conversationId, CancellationToken cancellationToken) =>
         _connection.InvokeAsync("SubscribeConversation", organizationId, conversationId, cancellationToken);
 
-    public Task<MessagePostedPayload> NextMessageAsync(CancellationToken cancellationToken) =>
+    public Task<MessagePostedV2Payload> NextMessageAsync(CancellationToken cancellationToken) =>
         Eventually.WithinDeadlineAsync(_messages.Reader.ReadAsync(cancellationToken).AsTask(), "A MessagePosted event", cancellationToken);
 
     public Task<SessionRevokedPayload> NextSessionRevokedAsync(CancellationToken cancellationToken) =>

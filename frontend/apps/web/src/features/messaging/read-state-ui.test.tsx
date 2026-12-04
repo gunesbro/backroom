@@ -418,9 +418,11 @@ describe('Sidebar unread counts', () => {
 
     expect(sidebarItem('random')).not.toHaveClass('bm-item--unread');
     expect(screen.queryByText('Mark as read')).toBeNull();
-    realtime.emit('MessagePosted', {
+    realtime.emit('MessagePosted.v2', {
       orgId: ORG,
-      channelId: RANDOM.id,
+      conversationId: RANDOM.id,
+      changeSeq: 0,
+      epoch: 'e1',
       message: {
         id: 'm-9',
         seq: 9,
@@ -450,9 +452,11 @@ describe('Sidebar unread counts', () => {
     renderWorkspace(fakeApi(FOUR), realtime.client);
     await openLog();
 
-    realtime.emit('MessagePosted', {
+    realtime.emit('MessagePosted.v2', {
       orgId: ORG,
-      channelId: RANDOM.id,
+      conversationId: RANDOM.id,
+      changeSeq: 0,
+      epoch: 'e1',
       message: {
         id: 'm-9',
         seq: 9,
@@ -470,9 +474,11 @@ describe('Sidebar unread counts', () => {
     renderWorkspace(fakeApi(FOUR), realtime.client);
     await openLog();
 
-    realtime.emit('MessagePosted', {
+    realtime.emit('MessagePosted.v2', {
       orgId: ORG,
-      channelId: BUSY.id,
+      conversationId: BUSY.id,
+      changeSeq: 0,
+      epoch: 'e1',
       message: {
         id: 'm-9',
         seq: 9,

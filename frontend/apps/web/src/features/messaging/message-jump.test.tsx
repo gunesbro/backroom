@@ -529,9 +529,11 @@ describe('Jump to an original that is not loaded', () => {
     });
 
     // Attached again: a live message joins the list as usual.
-    realtime.emit('MessagePosted', {
+    realtime.emit('MessagePosted.v2', {
       orgId: ORG,
-      channelId: GENERAL.id,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
       message: {
         id: 'm-161',
         seq: 161,
@@ -553,9 +555,11 @@ describe('Jump to an original that is not loaded', () => {
     const log = await jumpToOriginal();
 
     cell.count = 161;
-    realtime.emit('MessagePosted', {
+    realtime.emit('MessagePosted.v2', {
       orgId: ORG,
-      channelId: GENERAL.id,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
       message: {
         id: 'm-161',
         seq: 161,
@@ -773,9 +777,11 @@ describe('Jump to an original that is not loaded', () => {
     });
     // Posted while the read that attaches the view is on its way: the detached view does not take it.
     cell.count = 161;
-    realtime.emit('MessagePosted', {
+    realtime.emit('MessagePosted.v2', {
       orgId: ORG,
-      channelId: GENERAL.id,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
       message: {
         id: 'm-161',
         seq: 161,
@@ -1006,9 +1012,11 @@ describe('Jump to an original that is not loaded', () => {
     });
     // Posted after the answer was made: the answer that replaces the view does not hold it.
     cell.count = 161;
-    realtime.emit('MessagePosted', {
+    realtime.emit('MessagePosted.v2', {
       orgId: ORG,
-      channelId: GENERAL.id,
+      conversationId: GENERAL.id,
+      changeSeq: 0,
+      epoch: 'e1',
       message: {
         id: 'm-161',
         seq: 161,

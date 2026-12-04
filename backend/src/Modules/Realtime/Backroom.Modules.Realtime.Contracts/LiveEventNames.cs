@@ -1,14 +1,11 @@
 namespace Backroom.Modules.Realtime.Contracts;
 
 /// <summary>
-/// Names of the server-to-client methods. Payloads are versioned by name (<c>MessagePosted</c>, later
-/// <c>MessagePosted.v2</c>), because clients may talk to cells on different versions.
+/// Names of the server-to-client methods. Payloads are versioned by name (<c>MessagePosted.v2</c>; Phase 1 had
+/// <c>MessagePosted</c>), because clients may talk to cells on different versions.
 /// </summary>
 public static class LiveEventNames
 {
-    public const string MessagePosted = "MessagePosted";
-
-    /// <summary>Replaces <see cref="MessagePosted"/>: adds the version and change numbers and the cell epoch.</summary>
     public const string MessagePostedV2 = "MessagePosted.v2";
     public const string MessageEdited = "MessageEdited";
     public const string MessageDeleted = "MessageDeleted";

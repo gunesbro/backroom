@@ -292,10 +292,12 @@ const live = {
     epoch: 'e1',
   }),
   posted: (
-    replyTo: RealtimeEvents['MessagePosted']['message']['replyTo'],
-  ): RealtimeEvents['MessagePosted'] => ({
+    replyTo: RealtimeEvents['MessagePosted.v2']['message']['replyTo'],
+  ): RealtimeEvents['MessagePosted.v2'] => ({
     orgId: ORG,
-    channelId: GENERAL.id,
+    conversationId: GENERAL.id,
+    changeSeq: 9,
+    epoch: 'e1',
     message: {
       id: 'm-9',
       seq: 9,
@@ -672,7 +674,7 @@ describe('Quotes', () => {
     const log = await openLog();
 
     realtime.emit(
-      'MessagePosted',
+      'MessagePosted.v2',
       live.posted({ messageId: 'm-2', authorAccountId: OWN_ID, text: 'message 2', deleted: false }),
     );
 
@@ -687,7 +689,7 @@ describe('Quotes', () => {
     const log = await openLog();
 
     realtime.emit(
-      'MessagePosted',
+      'MessagePosted.v2',
       live.posted({ messageId: 'm-2', authorAccountId: null, text: null, deleted: true }),
     );
 

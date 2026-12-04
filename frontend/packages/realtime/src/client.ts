@@ -91,7 +91,6 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
   const url = new URL('/hubs/realtime', options.cellUrl).href;
 
   const listeners: { [K in RealtimeEventName]: Set<RealtimeListener<K>> } = {
-    MessagePosted: new Set(),
     'MessagePosted.v2': new Set(),
     ThreadSummaryChanged: new Set(),
     ChannelCreated: new Set(),
@@ -170,10 +169,6 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
   // still arrive (docs/contracts/phase-2.md, removal): conversation events are delivered only for conversations this
   // client still wants. A removal of this account (MembershipChanged) ends the want without asking the hub.
   const accepts = (name: RealtimeEventName, payload: unknown): boolean => {
-    if (name === 'MessagePosted') {
-      const { orgId, channelId } = payload as RealtimeEvents['MessagePosted'];
-      return wanted.has(conversationKey(orgId, channelId));
-    }
     if (name === 'MessagePosted.v2' || name === 'ThreadSummaryChanged') {
       // Both name the conversation the group belongs to: a reply's parent.
       const { orgId, conversationId } = payload as RealtimeEvents['MessagePosted.v2'];

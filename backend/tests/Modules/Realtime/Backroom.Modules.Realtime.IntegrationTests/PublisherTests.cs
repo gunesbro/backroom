@@ -17,8 +17,8 @@ public sealed class PublisherTests
 {
     private const string SecretText = "text that must never reach a log";
 
-    private static readonly MessagePostedPayload s_message = new(
-        Guid.NewGuid(), Guid.NewGuid(), new LiveMessage(Guid.NewGuid(), 1, Guid.NewGuid(), Guid.NewGuid(), SecretText, DateTimeOffset.UtcNow));
+    private static readonly MessagePostedV2Payload s_message = new(
+        Guid.NewGuid(), Guid.NewGuid(), new LiveMessageV2(Guid.NewGuid(), 1, 1, "text", Guid.NewGuid(), Guid.NewGuid(), [], SecretText, DateTimeOffset.UtcNow), 1, "1");
 
     private static CancellationToken CancellationToken => TestContext.Current.CancellationToken;
 
@@ -37,7 +37,7 @@ public sealed class PublisherTests
 
         metrics.Total("backroom.realtime.publish_failures").Should().Be(1);
         logs.Entries.Should().ContainSingle().Which.Should()
-            .Contain("MessagePosted").And.Contain(s_message.OrgId.ToString()).And.NotContain(SecretText);
+            .Contain("MessagePosted.v2").And.Contain(s_message.OrgId.ToString()).And.NotContain(SecretText);
     }
 
     [Fact]
@@ -95,15 +95,10 @@ public sealed class PublisherTests
 
         await publisher.PublishAsync(s_message, CancellationToken);
         await publisher.PublishAsync(channel, CancellationToken);
-        await publisher.PublishAsync(
-            new MessagePostedV2Payload(
-                s_message.OrgId, s_message.ChannelId, new LiveMessageV2(Guid.NewGuid(), 2, 2, "text", Guid.NewGuid(), Guid.NewGuid(), [], SecretText, DateTimeOffset.UtcNow), 2, "1"),
-            CancellationToken);
 
         sent.Should().Equal(
-            ($"cell:cellx:org:{s_message.OrgId:D}:conversation:{s_message.ChannelId:D}", "MessagePosted"),
-            ($"cell:cellx:org:{s_message.OrgId:D}", "ChannelCreated"),
-            ($"cell:cellx:org:{s_message.OrgId:D}:conversation:{s_message.ChannelId:D}", "MessagePosted.v2"));
+            ($"cell:cellx:org:{s_message.OrgId:D}:conversation:{s_message.ConversationId:D}", "MessagePosted.v2"),
+            ($"cell:cellx:org:{s_message.OrgId:D}", "ChannelCreated"));
     }
 
     [Fact]
@@ -113,7 +108,7 @@ public sealed class PublisherTests
         using var metrics = new MetricCounter();
         using var publisher = Publisher(Task.CompletedTask, new FakeTimeProvider(), logs, maxConcurrent: 4);
 
-        await publisher.RemoveFromConversationAsync(s_message.OrgId, s_message.ChannelId, Guid.NewGuid(), CancellationToken);
+        await publisher.RemoveFromConversationAsync(s_message.OrgId, s_message.ConversationId, Guid.NewGuid(), CancellationToken);
 
         metrics.Total("backroom.realtime.publish_failures").Should().Be(1);
         logs.Entries.Should().ContainSingle().Which.Should().Contain("ConversationMemberRemoved").And.Contain(s_message.OrgId.ToString());

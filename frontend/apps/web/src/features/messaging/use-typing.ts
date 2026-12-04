@@ -76,8 +76,10 @@ export function useTyping({
         publish();
         arm();
       }),
-      client.on('MessagePosted', (event) => {
-        if (event.orgId !== orgId || event.channelId !== conversationId) return;
+      client.on('MessagePosted.v2', (event) => {
+        if (event.orgId !== orgId || event.conversationId !== conversationId) return;
+        // A reply in a thread is not a channel message: the typist in the channel keeps typing.
+        if (event.threadId !== null && event.threadId !== undefined) return;
         if (!expiry.delete(event.message.authorAccountId)) return;
         publish();
         arm();

@@ -13,8 +13,7 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 /// Phase 2 step 12 (docs/contracts/phase-2.md, flow 1 "Threads", flow 3 "Thread followers", "Server details (step 12)"): replies create a
 /// thread on the first reply, count on the root in the same transaction with a number of the parent, are idempotent, are read through the
 /// thread's id with the parent's read access, and announce <c>MessagePosted.v2</c> and <c>ThreadSummaryChanged</c> to the parent's group.
-/// Followers, the followed threads list and the thread's own read state. <c>Features:MessageSync</c> stays off here on purpose: replies are
-/// announced as v2 whatever it says.
+/// Followers, the followed threads list and the thread's own read state.
 /// </summary>
 [Collection(CellCollection.Name)]
 public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
@@ -58,13 +57,13 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
         (await QuerySingleAsync("SELECT change_seq, last_message_seq FROM messaging.conversations WHERE id = $1", channelId))
             .Should().Equal(new object?[] { 2L, 1L }, "the summary takes a number of the channel; a reply is no new channel message");
 
-        var posted = Publisher.MessagesV2.Should().ContainSingle("replies are always MessagePosted.v2").Which;
+        Publisher.Messages.Should().HaveCount(2, "the root and the reply are announced").And.Subject.First().Message.Id.Should().Be(rootId);
+        var posted = Publisher.Messages[1];
         posted.ConversationId.Should().Be(channelId, "thread events go to the parent's group");
         posted.ThreadId.Should().Be(threadId);
         posted.ChangeSeq.Should().Be(1);
         posted.Message.Seq.Should().Be(1);
         posted.Epoch.Should().Be(s_epoch);
-        Publisher.Messages.Should().ContainSingle("only the root (sent while Features:MessageSync is off) is announced as MessagePosted").Which.Message.Id.Should().Be(rootId);
         var summary = Publisher.ThreadSummaries.Should().ContainSingle().Which;
         summary.Should().BeEquivalentTo(new ThreadSummaryChangedPayload(organizationId, channelId, rootId, threadId, 1, summary.LastReplyAt, 2, 2, s_epoch));
 
@@ -100,7 +99,7 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
         repeated["threadId"]!.GetValue<Guid>().Should().Be(stored["threadId"]!.GetValue<Guid>());
         (await QuerySingleAsync("SELECT reply_count FROM messaging.messages WHERE id = $1", rootId)).Should().Equal(1);
         (await QuerySingleAsync("SELECT count(*) FROM messaging.messages WHERE kind = 'thread_broadcast' AND conversation_id = $1", channelId)).Should().Equal(0L);
-        Publisher.MessagesV2.Should().ContainSingle();
+        Publisher.Messages.Should().HaveCount(2, "the root and one reply: the repeat announces nothing");
     }
 
     [Fact]
@@ -217,7 +216,7 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
 
         // Bob reads the public channel without having joined it: the thread is readable to him as well.
         var newest = await GetJsonAsync($"/api/v1/orgs/{organizationId}/conversations/{threadId}/messages?limit=2", Bob);
-        var older = await GetJsonAsync($"/api/v1/orgs/{organizationId}/conversations/{threadId}/messages?before={newest["next"]}&limit=2", Bob);
+        var older = await GetJsonAsync($"/api/v1/orgs/{organizationId}/conversations/{threadId}/messages?before={newest["next"]}&limit=2&epoch={s_epoch}", Bob);
         var changed = await GetJsonAsync($"/api/v1/orgs/{organizationId}/conversations/{threadId}/messages?changed_after=1&epoch={s_epoch}", Bob);
         var channel = await GetJsonAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages", Bob);
 
@@ -249,7 +248,7 @@ public sealed class ThreadTests(PostgresDatabase database, KeycloakRealm keycloa
         (await QuerySingleAsync("SELECT seq, text IS NULL, blocks IS NULL, broadcast_of_message_id, author_account_id FROM messaging.messages WHERE id = $1", rowId))
             .Should().Equal(3L, true, true, replyId, alice);
         (await QuerySingleAsync("SELECT change_seq, last_message_seq FROM messaging.conversations WHERE id = $1", channelId)).Should().Equal(3L, 3L);
-        var rowEvent = Publisher.MessagesV2.Single(payload => payload.Message.Id == rowId);
+        var rowEvent = Publisher.Messages.Single(payload => payload.Message.Id == rowId);
         rowEvent.ConversationId.Should().Be(channelId);
         rowEvent.ThreadId.Should().BeNull();
         rowEvent.Message.Kind.Should().Be("thread_broadcast");

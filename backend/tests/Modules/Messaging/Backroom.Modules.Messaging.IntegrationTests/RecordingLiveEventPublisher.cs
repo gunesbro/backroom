@@ -6,8 +6,7 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
 {
     private readonly Lock _lock = new();
-    private readonly List<MessagePostedPayload> _messages = [];
-    private readonly List<MessagePostedV2Payload> _messagesV2 = [];
+    private readonly List<MessagePostedV2Payload> _messages = [];
     private readonly List<ChannelCreatedPayload> _channels = [];
     private readonly List<(Guid OrgId, Guid ConversationId, Guid AccountId)> _removals = [];
     private readonly List<ConversationUpdatedPayload> _conversations = [];
@@ -26,24 +25,13 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
     /// <summary>Called at publish time, for checks about what was committed by then.</summary>
     public Func<Task>? OnPublish { get; set; }
 
-    public IReadOnlyList<MessagePostedPayload> Messages
+    public IReadOnlyList<MessagePostedV2Payload> Messages
     {
         get
         {
             lock (_lock)
             {
                 return [.. _messages];
-            }
-        }
-    }
-
-    public IReadOnlyList<MessagePostedV2Payload> MessagesV2
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return [.. _messagesV2];
             }
         }
     }
@@ -59,21 +47,12 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
         }
     }
 
-    public async Task PublishAsync(MessagePostedPayload payload, CancellationToken cancellationToken)
-    {
-        await BeforeAsync();
-        lock (_lock)
-        {
-            _messages.Add(payload);
-        }
-    }
-
     public async Task PublishAsync(MessagePostedV2Payload payload, CancellationToken cancellationToken)
     {
         await BeforeAsync();
         lock (_lock)
         {
-            _messagesV2.Add(payload);
+            _messages.Add(payload);
         }
     }
 

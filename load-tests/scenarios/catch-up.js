@@ -55,7 +55,7 @@ export default function () {
 
   const newest = historyPage(org, channelId, token, { limit: 1 });
   pageMs.add(newest.timings.duration);
-  const latest = newest.status === 200 ? (newest.json('messages.0.seq') ?? 0) : null;
+  const latest = newest.status === 200 ? (newest.json('items.0.seq') ?? 0) : null;
   if (latest === null) {
     catchUpFailed.add(1);
     return;
@@ -64,7 +64,7 @@ export default function () {
   let after = Math.max(0, latest - LAG);
   let guard = 0;
   while (guard++ < 20) {
-    const res = historyPage(org, channelId, token, { after, limit: PAGE_SIZE });
+    const res = historyPage(org, channelId, token, { after, epoch: newest.json('epoch'), limit: PAGE_SIZE });
     pageMs.add(res.timings.duration);
     if (!check(res, { 'catch-up page ok': (r) => r.status === 200 })) {
       catchUpFailed.add(1);

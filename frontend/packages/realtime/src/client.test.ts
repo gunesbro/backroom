@@ -287,9 +287,11 @@ describe('RealtimeClient', () => {
 });
 
 describe('RealtimeClient conversation events after leaving', () => {
-  const posted = (channelId: string) => ({
+  const posted = (conversationId: string) => ({
     orgId: 'o1',
-    channelId,
+    conversationId,
+    changeSeq: 1,
+    epoch: 'e',
     message: {
       id: 'm1',
       seq: 1,
@@ -303,16 +305,16 @@ describe('RealtimeClient conversation events after leaving', () => {
   it('MessagePosted_AfterUnsubscribing_IsNotDelivered', async () => {
     const { client, hubs } = setup();
     const received: string[] = [];
-    client.on('MessagePosted', (payload) => received.push(payload.channelId));
+    client.on('MessagePosted.v2', (payload) => received.push(payload.conversationId));
     client.subscribeConversation('o1', 'c1');
     client.start();
     await flush();
 
-    hubs[0]?.emit('MessagePosted', posted('c1'));
+    hubs[0]?.emit('MessagePosted.v2', posted('c1'));
     client.unsubscribeConversation('o1', 'c1');
     // Already on its way when the server took the connection out of the group.
-    hubs[0]?.emit('MessagePosted', posted('c1'));
-    hubs[0]?.emit('MessagePosted', posted('never-joined'));
+    hubs[0]?.emit('MessagePosted.v2', posted('c1'));
+    hubs[0]?.emit('MessagePosted.v2', posted('never-joined'));
 
     expect(received).toEqual(['c1']);
   });
@@ -412,7 +414,7 @@ describe('RealtimeClient conversation events after leaving', () => {
     const { client, hubs, retries } = setup();
     const received: string[] = [];
     const changes: string[] = [];
-    client.on('MessagePosted', (payload) => received.push(payload.channelId));
+    client.on('MessagePosted.v2', (payload) => received.push(payload.conversationId));
     client.on('MembershipChanged', (payload) => changes.push(`${payload.conversationId} ${payload.change}`));
     client.subscribeConversation('o1', 'c1');
     client.subscribeConversation('o1', 'c2');
@@ -420,8 +422,8 @@ describe('RealtimeClient conversation events after leaving', () => {
     await flush();
 
     hubs[0]?.emit('MembershipChanged', { orgId: 'o1', conversationId: 'c1', change: 'removed' });
-    hubs[0]?.emit('MessagePosted', posted('c1'));
-    hubs[0]?.emit('MessagePosted', posted('c2'));
+    hubs[0]?.emit('MessagePosted.v2', posted('c1'));
+    hubs[0]?.emit('MessagePosted.v2', posted('c2'));
     hubs[0]?.drop();
     retries.shift()?.();
     await flush();
