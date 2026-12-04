@@ -81,6 +81,32 @@ export type MessageQuote = {
   authorAccountId?: string | null | undefined;
   text?: string | null | undefined;
 };
+/** Where a forwarded message was first posted: a public channel by its name, anything else only by its kind. */
+export type ForwardSource = {
+  kind: 'public_channel' | 'private_channel' | 'dm';
+  name?: string | null | undefined;
+};
+
+/**
+ * What a forwarded copy shows of its original (docs/contracts/phase-2.md, "Forward"): the original's current content, read
+ * for this reader. The link (`originalMessageId` and the fields next to it) is present only when the reader can read
+ * the original now; a deleted original has no content and no link. Unchecked server data: `blocks` is read with
+ * `parseBlocks`.
+ */
+export type Forward = {
+  originalMessageId?: string | null | undefined;
+  originalConversationId?: string | null | undefined;
+  /** A reply in a thread: the thread, and its root (the way a thread is reached). */
+  threadId?: string | null | undefined;
+  rootMessageId?: string | null | undefined;
+  source: ForwardSource;
+  authorAccountId?: string | null | undefined;
+  blocks?: unknown;
+  text?: string | null | undefined;
+  deleted: boolean;
+  createdAt?: string | null | undefined;
+};
+
 export type Message = {
   id: string;
   /** The channel's sequence number: messages are ordered and paged by it, never by id or time. */
@@ -122,6 +148,13 @@ export type Message = {
   thread?: ThreadSummary | null | undefined;
   /** Set on a reference row: the reply it shows and that reply's thread. */
   broadcastOf?: BroadcastOf | null | undefined;
+  /**
+   * Set on a forwarded copy (Phase 2 step 16): the original's content as this reader may see it. The copy's own `text`
+   * and `blocks` are then the note (`blocks` is empty; the note's blocks are `noteBlocks`).
+   */
+  forward?: Forward | null | undefined;
+  /** The note of a forwarded copy; missing without one. */
+  noteBlocks?: unknown;
 };
 
 /** A root message's thread: its id (a conversation id), the number of replies posted and the latest reply's time. */
@@ -394,7 +427,30 @@ export interface MessagingApi {
   ) => Promise<PinPage>;
   /** One page of members, to put names to authors. */
   listMembers: (orgId: string, after: string | undefined, signal?: AbortSignal) => Promise<MemberPage>;
+  /**
+   * Forwards a message to 1 to 10 targets, all or nothing (`POST /messages/{id}/forward`). Idempotent by
+   * `clientRequestId`: a repeat answers with the copies of the first call (200 instead of 201).
+   */
+  forwardMessage: (orgId: string, messageId: string, request: ForwardRequest) => Promise<ForwardAnswer>;
 }
+
+/** A target of a forward: a conversation the person can post to, or people to open a DM with. */
+export type ForwardTarget = { conversationId: string } | { accountIds: readonly string[] };
+export type ForwardRequest = {
+  targets: readonly ForwardTarget[];
+  note?: Block[];
+  /** One per submit of the dialog, kept for a retry of the same submit. */
+  clientRequestId: string;
+};
+/** One copy per distinct target, in the order the targets were named. */
+export type ForwardAnswer = {
+  copies: { conversationId: string; messageId: string; seq: number; epoch: string }[];
+  /** The first call (201); false for a repeat that found the copies of the first (200). */
+  created: boolean;
+};
+/** The most targets one forward may have, and the longest note (derived text, in UTF-16 characters). */
+export const MAX_FORWARD_TARGETS = 10;
+export const MAX_NOTE_LENGTH = 1000;
 
 /** The cell's address is not one a token may be sent to. */
 export class CellAddressError extends Error {
@@ -683,6 +739,21 @@ export function createMessagingApi(
         getAccessToken,
         { signal },
       ),
+    forwardMessage: async (orgId, messageId, request) => {
+      let created = true;
+      const raw = await requestJson<{ copies: ForwardAnswer['copies'] }>(
+        `${message(orgId, messageId)}/forward`,
+        getAccessToken,
+        {
+          method: 'POST',
+          body: request,
+          onStatus: (status) => {
+            created = status === 201;
+          },
+        },
+      );
+      return { copies: raw.copies, created };
+    },
   };
 }
 

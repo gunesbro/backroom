@@ -16,6 +16,24 @@ export type LiveBroadcast = {
   rootMessageId?: string | null | undefined;
 };
 
+/**
+ * What a forwarded copy shows of its original. A live event cannot be per reader: it carries the link
+ * (`originalMessageId` and the fields next to it) only for a public-channel source, and clients read a private source's
+ * message again over HTTP to get the link.
+ */
+export type LiveForward = {
+  originalMessageId?: string | null | undefined;
+  originalConversationId?: string | null | undefined;
+  threadId?: string | null | undefined;
+  rootMessageId?: string | null | undefined;
+  source: { kind: 'public_channel' | 'private_channel' | 'dm'; name?: string | null | undefined };
+  authorAccountId?: string | null | undefined;
+  blocks?: unknown;
+  text?: string | null | undefined;
+  deleted: boolean;
+  createdAt?: string | null | undefined;
+};
+
 export type LiveMessage = {
   id: string;
   seq: number;
@@ -33,6 +51,10 @@ export type LiveMessage = {
   kind?: string | undefined;
   /** Set on a reference row. */
   broadcastOf?: LiveBroadcast | null | undefined;
+  /** Set on a forwarded copy (then `blocks` is empty and `text` is the note's). */
+  forward?: LiveForward | null | undefined;
+  /** The note of a forwarded copy. */
+  noteBlocks?: unknown;
 };
 
 /**
@@ -103,6 +125,10 @@ export type MessageEdited = {
   /** ISO 8601. */
   editedAt: string;
   epoch: string;
+  /** A forwarded copy follows its original: the new content of the original (no per-reader link). */
+  forward?: LiveForward | null | undefined;
+  /** The copy's own note, when it has one. */
+  noteBlocks?: unknown;
   /** Set when the message is a reply in a thread: `conversationId` is then the thread's parent, and the numbers the thread's. */
   threadId?: string | null | undefined;
 };

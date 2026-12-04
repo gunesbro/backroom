@@ -86,6 +86,11 @@ export const config = {
    */
   dmsEnabled: import.meta.env.VITE_DMS_ENABLED === 'true',
   /**
+   * Feature flag: forwarding messages (Phase 2 step 16), with the cells' `Features:Forwarding`. Off: no "İlet" action
+   * and no dialog code is loaded; copies that exist still show, because the server sends them. On in development.
+   */
+  forwardingEnabled: import.meta.env.VITE_FORWARDING_ENABLED === 'true',
+  /**
    * Feature flag: the local cache and sync (Phase 2 step 15), with the cells' `Features:ActivityFeed`. Off: nothing is
    * stored on the device, IndexedDB is never opened and no sync call is made; the app behaves as without it. On in
    * development.

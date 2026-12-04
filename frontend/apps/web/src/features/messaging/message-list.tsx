@@ -25,6 +25,8 @@ import { formatCount } from './reply-count';
 import type { PendingMessage } from './pending-messages';
 import { isRefusedContent, refusalKey } from './send-errors';
 import { QuoteLine } from './message-quote';
+import { canForward } from './can-forward';
+import { ForwardedContent, type MessageForwarding } from './forwarded-message';
 import { PinMark, type MessagePinning } from './message-pins';
 import { ReactionChips, ReactionPicker, type MessageReacting } from './message-reactions';
 import { MessageBody } from './rich-text/message-blocks';
@@ -129,6 +131,7 @@ export function MessageList({
   reacting,
   pinning,
   threading,
+  forwarding,
   onViewed,
   newFromId,
   onMarkUnread,
@@ -172,6 +175,8 @@ export function MessageList({
   pinning?: MessagePinning | undefined;
   /** Threads (Phase 2 step 12); absent without them or where they are off: no thread button, summary or label. */
   threading?: MessageThreading | undefined;
+  /** Forwarding (Phase 2 step 16); absent without it: no "İlet" action. A copy that exists is drawn either way. */
+  forwarding?: MessageForwarding | undefined;
   /**
    * Read state (Phase 2 step 11): told the highest and the lowest `seq` among the messages that are on screen (half
    * of the row or more in view), whenever either changes; 0 and 0 when none is. Absent: nothing is observed.
@@ -738,6 +743,7 @@ export function MessageList({
                   reacting={reacting}
                   pinning={pinning}
                   threading={threading}
+                  forwarding={forwarding}
                   onMarkUnread={onMarkUnread}
                   seenText={
                     seenLine !== undefined && row.message?.id === seenLine.messageId
@@ -856,6 +862,7 @@ function MessageActions({
   onReact,
   onPin,
   onThread,
+  onForward,
   onMarkUnread,
 }: {
   message: Message | undefined;
@@ -868,6 +875,8 @@ function MessageActions({
   onPin: { pinned: boolean; toggle: () => void } | undefined;
   /** Opens this message's thread, or starts one (`exists`: it has one): the thread button works. */
   onThread: { exists: boolean; open: () => void } | undefined;
+  /** Forwards this message: the "İlet" button is drawn. */
+  onForward: (() => void) | undefined;
   /** Marks the conversation unread from this message on: the menu's first item. */
   onMarkUnread: (() => void) | undefined;
 }) {
@@ -890,7 +899,8 @@ function MessageActions({
   }
 
   if (editing && message) {
-    if (editableBlocks(message.blocks, message.text) !== null) {
+    // A copy has no content of its own: it follows its original, so only its owner's delete is offered.
+    if (!message.forward && editableBlocks(message.blocks, message.text) !== null) {
       entries.push({
         kind: 'item',
         id: 'edit',
@@ -950,6 +960,18 @@ function MessageActions({
             >
               <Icon name={action.icon} size={16} />
             </button>
+          ) : action.key === 'forward' ? (
+            onForward ? (
+              <button
+                key={action.key}
+                type="button"
+                aria-label={t('forward')}
+                title={t('forward')}
+                onClick={onForward}
+              >
+                <Icon name={action.icon} size={16} />
+              </button>
+            ) : null
           ) : action.key === 'reply' && onReply ? (
             <button
               key={action.key}
@@ -1081,6 +1103,7 @@ const MessageRow = memo(function MessageRow({
   reacting,
   pinning,
   threading,
+  forwarding,
   onMarkUnread,
   seenText,
   onJump,
@@ -1108,6 +1131,7 @@ const MessageRow = memo(function MessageRow({
   reacting: MessageReacting | undefined;
   pinning: MessagePinning | undefined;
   threading: MessageThreading | undefined;
+  forwarding: MessageForwarding | undefined;
   onMarkUnread: ((message: Message) => void) | undefined;
   /** Who has seen this message (the person's own newest one), when it is known. */
   seenText: string | undefined;
@@ -1155,6 +1179,11 @@ const MessageRow = memo(function MessageRow({
   // row stands for a reply that is in a thread already.
   const threadTarget =
     threading && message && !deleted && !row.overlay && message.kind === 'text' ? message : undefined;
+  // Confirmed and not deleted, of a kind the server forwards (the dialog is loaded only with its flag).
+  const forwardTarget =
+    forwarding?.open && message && !pending && !row.overlay && canForward(message) ? message : undefined;
+  const forward = message?.forward ?? undefined;
+  const openForwarded = forwarding?.goToOriginal;
   // Own, confirmed and not deleted: the only messages that can be edited or deleted here.
   const manageable =
     editing !== undefined &&
@@ -1326,6 +1355,13 @@ const MessageRow = memo(function MessageRow({
                 }
               : undefined
           }
+          onForward={
+            forwardTarget && forwarding?.open
+              ? () => {
+                  forwarding.open?.(forwardTarget);
+                }
+              : undefined
+          }
           onReply={
             replyTarget && onReply
               ? () => {
@@ -1366,7 +1402,7 @@ const MessageRow = memo(function MessageRow({
           <time className="ph-muted" dateTime={createdAt}>
             {formatMessageTime(new Date(createdAt), locale, now)}
           </time>
-          {message?.editedAt && <span className="ph-muted"> · {t('edited')}</span>}
+          {message?.editedAt && !forward && <span className="ph-muted"> · {t('edited')}</span>}
         </p>
         {message?.pinned && <PinMark message={message} nameOf={nameOf} locale={locale} />}
         {/* Plain text, never markup: React escapes it; line breaks are kept by the style. */}
@@ -1379,6 +1415,21 @@ const MessageRow = memo(function MessageRow({
               takeFocus={() => editing.takeFocus(editingMessage.id)}
             />
           </Suspense>
+        ) : message && forward ? (
+          <ForwardedContent
+            message={message}
+            forward={forward}
+            nameOf={nameOf}
+            mentionName={mentionName}
+            locale={locale}
+            onGoToOriginal={
+              openForwarded
+                ? () => {
+                    openForwarded(forward, message.id);
+                  }
+                : undefined
+            }
+          />
         ) : config.richTextEnabled ? (
           <MessageBody
             blocks={pending?.blocks ?? message?.blocks}

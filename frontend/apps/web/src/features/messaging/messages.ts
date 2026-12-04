@@ -269,6 +269,46 @@ type Key =
   | 'groupMessageLabel'
   | 'dmComposerLabel'
   | 'dmPlaceholder'
+  | 'forwardTitle'
+  | 'forwardTo'
+  | 'forwardSearch'
+  | 'forwardNote'
+  | 'forwardNoteLabel'
+  | 'forwardNoteOver'
+  | 'forwardCancel'
+  | 'forwarding'
+  | 'forwardChosen'
+  | 'forwardRemove'
+  | 'forwardNoMatch'
+  | 'forwardLimit'
+  | 'forwardPreview'
+  | 'forwardDm'
+  | 'forwardGroupDm'
+  | 'forwardChannel'
+  | 'forwardDirectMessage'
+  | 'forwardSees'
+  | 'forwardSeesChannel'
+  | 'forwardSeesChannelAll'
+  | 'forwardTargetGone'
+  | 'forwardTargetGoneUnnamed'
+  | 'forwardTargetProblem'
+  | 'forwardTargetsInvalid'
+  | 'forwardKind'
+  | 'forwardOriginalGone'
+  | 'forwardUnavailable'
+  | 'forwardLimitSome'
+  | 'forwardLimitNone'
+  | 'forwardDoneOne'
+  | 'forwardDoneMany'
+  | 'forwardShow'
+  | 'forwarded'
+  | 'goToOriginal'
+  | 'forwardedDeleted'
+  | 'forwardSeesChannelOne'
+  | 'forwardPrivateMembers'
+  | 'forwardPrivateMembersOne'
+  | 'forwardMatches'
+  | 'forwardMatchOne'
   | 'emptyDm';
 
 export type MessageKey = Key;
@@ -551,6 +591,49 @@ export const messages: Messages<Key> = {
     groupMessageLabel: 'Group message, {count} people:',
     dmComposerLabel: 'Message {name}',
     dmPlaceholder: 'Message {name}',
+    forwardTitle: 'Forward message',
+    forwardTo: 'To',
+    forwardSearch: 'Search for a person, group or channel…',
+    forwardNote: 'Add a note… (optional)',
+    forwardNoteLabel: 'Note (optional)',
+    forwardNoteOver: '{count} characters over the limit. Shorten the note to forward the message.',
+    forwardCancel: 'Cancel',
+    forwarding: 'Forwarding…',
+    forwardChosen: 'Chosen places',
+    forwardRemove: 'Remove {name}',
+    forwardNoMatch: 'Nothing matches.',
+    forwardLimit: 'You can forward to up to {count} places at a time.',
+    forwardPreview: 'Message to forward',
+    forwardDm: 'DM',
+    forwardGroupDm: 'Group DM',
+    forwardChannel: 'Channel',
+    forwardDirectMessage: 'Direct message',
+    forwardSees: '{name} will see this message.',
+    forwardSeesChannel: '{count} people in # {name} will see this message.',
+    forwardSeesChannelAll: 'Everyone in # {name} will see this message.',
+    forwardTargetGone: '{name}: you cannot post there any more. Remove it and try again.',
+    forwardTargetGoneUnnamed:
+      'You cannot post in one of the places you chose any more. Remove it and try again.',
+    forwardTargetProblem: '{name}: {problem}',
+    forwardTargetsInvalid: 'Choose between 1 and 10 places.',
+    forwardKind: 'This kind of message cannot be forwarded.',
+    forwardOriginalGone: 'This message is not available any more, so it cannot be forwarded.',
+    forwardUnavailable: 'Forwarding is not available right now.',
+    forwardLimitSome:
+      'This message can be forwarded {remaining} more times. Choose fewer places and try again.',
+    forwardLimitNone:
+      'This message has been forwarded as many times as allowed, so it cannot be forwarded any more.',
+    forwardDoneOne: 'Message forwarded: {name}',
+    forwardDoneMany: 'Message forwarded to {count} places.',
+    forwardShow: 'Show',
+    forwarded: 'Forwarded',
+    goToOriginal: 'Go to original message',
+    forwardedDeleted: 'The forwarded message was deleted by its owner.',
+    forwardSeesChannelOne: '1 person in # {name} will see this message.',
+    forwardPrivateMembers: 'Private channel · {count} members',
+    forwardPrivateMembersOne: 'Private channel · 1 member',
+    forwardMatches: '{count} matches',
+    forwardMatchOne: '1 match',
     emptyDm: 'No messages yet. Say hello.',
   },
   tr: {
@@ -830,6 +913,47 @@ export const messages: Messages<Key> = {
     groupMessageLabel: 'Grup mesajı, {count} kişi:',
     dmComposerLabel: 'Mesaj yaz: {name}',
     dmPlaceholder: 'Mesaj yaz: {name}…',
+    forwardTitle: 'Mesajı ilet',
+    forwardTo: 'Kime',
+    forwardSearch: 'Kişi, grup veya kanal ara…',
+    forwardNote: 'Bir not ekle… (isteğe bağlı)',
+    forwardNoteLabel: 'Not (isteğe bağlı)',
+    forwardNoteOver: '{count} karakter sınırı aşıyor. Mesajı iletmek için notu kısalt.',
+    forwardCancel: 'Vazgeç',
+    forwarding: 'İletiliyor…',
+    forwardChosen: 'Seçilen yerler',
+    forwardRemove: '{name} hedefini kaldır',
+    forwardNoMatch: 'Eşleşen bir şey yok.',
+    forwardLimit: 'Bir seferde en fazla {count} yere iletebilirsin.',
+    forwardPreview: 'İletilecek mesaj',
+    forwardDm: 'DM',
+    forwardGroupDm: 'Grup DM',
+    forwardChannel: 'Kanal',
+    forwardDirectMessage: 'Doğrudan mesaj',
+    forwardSees: '{name} bu mesajı görecek.',
+    forwardSeesChannel: "# {name}'{suffix} {count} kişi bu mesajı görecek.",
+    forwardSeesChannelAll: "# {name}'{suffix} herkes bu mesajı görecek.",
+    forwardTargetGone: '{name}: artık buraya mesaj gönderemezsin. Hedefi kaldırıp tekrar dene.',
+    forwardTargetGoneUnnamed:
+      'Seçtiğin yerlerden birine artık mesaj gönderemezsin. Hedefi kaldırıp tekrar dene.',
+    forwardTargetProblem: '{name}: {problem}',
+    forwardTargetsInvalid: '1 ile 10 yer arasında seç.',
+    forwardKind: 'Bu türde bir mesaj iletilemez.',
+    forwardOriginalGone: 'Bu mesaj artık kullanılamıyor, bu yüzden iletilemiyor.',
+    forwardUnavailable: 'İletme şu anda kullanılamıyor.',
+    forwardLimitSome: 'Bu mesaj en fazla {remaining} kez daha iletilebilir. Daha az yer seçip tekrar dene.',
+    forwardLimitNone: 'Bu mesaj izin verilen en çok sayıda iletildi, bu yüzden artık iletilemez.',
+    forwardDoneOne: 'Mesaj iletildi: {name}',
+    forwardDoneMany: 'Mesaj {count} yere iletildi.',
+    forwardShow: 'Göster',
+    forwarded: 'İletildi',
+    goToOriginal: 'Orijinal mesaja git',
+    forwardedDeleted: 'İletilen mesaj, sahibi tarafından silindi.',
+    forwardSeesChannelOne: "# {name}'{suffix} 1 kişi bu mesajı görecek.",
+    forwardPrivateMembers: 'Özel kanal · {count} üye',
+    forwardPrivateMembersOne: 'Özel kanal · 1 üye',
+    forwardMatches: '{count} eşleşme',
+    forwardMatchOne: '1 eşleşme',
     emptyDm: 'Henüz mesaj yok. Merhaba de!',
   },
 };

@@ -15,6 +15,7 @@ export type {
   ConversationUpdated,
   CustomStatus,
   LiveBroadcast,
+  LiveForward,
   LiveMessage,
   LivePin,
   LiveReaction,

@@ -6,7 +6,8 @@ import { config } from '@/config';
 import { useTranslate } from '@/shared/locale';
 import type { Message, MessagingApi } from './api';
 import { Composer } from './composer';
-import { MessageList, type MessageEditing, type Row } from './message-list';
+import { MessageList, type MessageEditing, type MessageListHandle, type Row } from './message-list';
+import { ForwardedContent } from './forwarded-message';
 import type { MessagePinning } from './message-pins';
 import type { MessageReacting } from './message-reactions';
 import { messages } from './messages';
@@ -47,6 +48,7 @@ export function ThreadPanel({
   editingId,
   reacting,
   pinning,
+  focusMessageId,
   onClose,
 }: {
   api: MessagingApi;
@@ -82,6 +84,8 @@ export function ThreadPanel({
   editingId?: string | undefined;
   reacting?: MessageReacting | undefined;
   pinning?: MessagePinning | undefined;
+  /** A reply to scroll to and mark once it is in the list (the original of a forwarded copy). */
+  focusMessageId?: string | undefined;
   /** `returnFocus`: closed from the keyboard, so the summary that opened the panel takes the focus back. */
   onClose: (returnFocus: boolean) => void;
 }) {
@@ -93,6 +97,8 @@ export function ThreadPanel({
     closeRef.current?.focus({ preventScroll: true });
   }, []);
 
+  const listRef = useRef<MessageListHandle>(null);
+  const focusDone = useRef<string>(undefined);
   const rootId = root?.id;
   const query = useChannelMessages(api, orgId, threadId ?? '', threadId !== undefined);
   const confirmed = useMemo(() => oldestFirst(query.data), [query.data]);
@@ -122,6 +128,17 @@ export function ThreadPanel({
       ...unsent,
     ];
   }, [confirmed, pendingHere, ownAccountId]);
+
+  // The reply a forwarded copy points to is scrolled to and marked, once, when it is in the list.
+  const focusLoaded =
+    focusMessageId !== undefined && rows.some((row) => row.message?.id === focusMessageId)
+      ? focusMessageId
+      : undefined;
+  useEffect(() => {
+    if (focusLoaded === undefined || focusDone.current === focusLoaded) return;
+    focusDone.current = focusLoaded;
+    listRef.current?.jumpTo(focusLoaded);
+  }, [focusLoaded]);
 
   const { fetchNextPage, fetchNewer } = query;
   const loadEarlier = useCallback(() => {
@@ -247,6 +264,7 @@ export function ThreadPanel({
             message={root}
             name={root.authorAccountId === ownAccountId ? ownName : rootName}
             mentionName={mentionName}
+            nameOf={(accountId) => (accountId === ownAccountId ? ownName : authorName(accountId))}
             locale={locale}
             now={now}
           />
@@ -304,6 +322,7 @@ export function ThreadPanel({
           editingId={editingId}
           reacting={reacting}
           pinning={pinning}
+          ref={listRef}
         />
       )}
       {(threadId === undefined || query.data) && rows.length === 0 && <div className="bm-thread__spacer" />}
@@ -341,11 +360,14 @@ function ThreadRoot({
   message,
   name,
   mentionName,
+  nameOf,
   locale,
   now,
 }: {
   message: Message;
   name: string;
+  /** Names the author of a forwarded root's original. */
+  nameOf: (accountId: string) => string;
   mentionName: ((accountId: string) => string | undefined) | undefined;
   locale: Locale;
   now: Date;
@@ -368,10 +390,19 @@ function ThreadRoot({
           <time className="ph-muted" dateTime={message.createdAt}>
             {formatMessageTime(new Date(message.createdAt), locale, now)}
           </time>
-          {message.editedAt && <span className="ph-muted"> · {t('edited')}</span>}
+          {message.editedAt && !message.forward && <span className="ph-muted"> · {t('edited')}</span>}
         </p>
         {/* Plain text or our own blocks, never markup: React escapes both. */}
-        {config.richTextEnabled ? (
+        {message.forward ? (
+          <ForwardedContent
+            message={message}
+            forward={message.forward}
+            nameOf={nameOf}
+            mentionName={mentionName}
+            locale={locale}
+            onGoToOriginal={undefined}
+          />
+        ) : config.richTextEnabled ? (
           <MessageBody
             blocks={message.blocks}
             text={message.text}

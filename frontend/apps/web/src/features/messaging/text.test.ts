@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { forgetSeqs, lastSeenSeq, rememberSeq } from './seq-memory';
-import { normalizeMessageText, truncateQuote, turkishSince } from './text';
+import { normalizeMessageText, truncateQuote, turkishLocativeKi, turkishSince } from './text';
 
 describe('normalizeMessageText', () => {
   it('NormalizeMessageText_WithLineEndingsAndSpaces_MatchesTheServer', () => {
@@ -97,5 +97,40 @@ describe('turkishSince', () => {
     ['today', "today'den beri"],
   ])('TurkishSince_Of%s_Gives%s', (time, expected) => {
     expect(turkishSince(time)).toBe(expected);
+  });
+});
+
+describe('turkishLocativeKi', () => {
+  it.each([
+    ['duyurular', 'daki'],
+    ['tasarım-ekibi', 'deki'],
+    ['genel', 'deki'],
+    ['kitap', 'taki'],
+    ['Proje', 'deki'],
+    ['İş', 'teki'],
+    ['okul', 'daki'],
+    ['ürün', 'deki'],
+    ['kanal2', 'deki'],
+    ['ekip1', 'deki'],
+    ['ekip3', 'teki'],
+    ['ekip4', 'teki'],
+    ['ekip6', 'daki'],
+    ['ekip9', 'daki'],
+    ['ekip0', 'daki'],
+    ['ekip10', 'daki'],
+    ['ekip20', 'deki'],
+    ['ekip30', 'daki'],
+    ['ekip40', 'taki'],
+    ['ekip50', 'deki'],
+    ['ekip60', 'taki'],
+    ['ekip70', 'teki'],
+    ['ekip80', 'deki'],
+    ['ekip90', 'daki'],
+    ['ekip100', 'deki'],
+    ['ekip1000', 'deki'],
+    ['ekip12', 'deki'],
+    ['xyz', 'daki'],
+  ])('TurkishLocativeKi_Of%s_Gives%s', (name, expected) => {
+    expect(turkishLocativeKi(name)).toBe(expected);
   });
 });

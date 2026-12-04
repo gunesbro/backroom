@@ -26,6 +26,7 @@ import {
   readQuote,
   type ChannelPage,
   type ConversationDetail,
+  type Forward,
   type Message,
   type MessagePin,
   type MessageQuote,
@@ -275,6 +276,9 @@ export function applyMessageEdited(queryClient: QueryClient, event: MessageEdite
           blocks: event.blocks,
           editedAt: event.editedAt,
           versionSeq: event.versionSeq,
+          // A copy follows its original: its content changed, the note is its own.
+          ...(event.forward ? { forward: followedForward(current.forward, event.forward) } : {}),
+          ...(event.forward && event.noteBlocks !== undefined ? { noteBlocks: event.noteBlocks } : {}),
         }
       : undefined;
   changeMessage(queryClient, event.orgId, conversationId, event.messageId, edit);
@@ -283,6 +287,46 @@ export function applyMessageEdited(queryClient: QueryClient, event: MessageEdite
     root ? (edit(root) ?? root) : root,
   );
   changePinned(queryClient, event.orgId, conversationId, event.messageId, edit);
+}
+
+/** The fields of a forward that say where its original is: present only for a reader who may read it now. */
+const LINK_FIELDS = ['originalMessageId', 'originalConversationId', 'threadId', 'rootMessageId'] as const;
+
+/**
+ * The forward of a copy after its original changed (a live event, which carries no per-reader link): the new content
+ * with the link the reader already had. A deleted original has no content and no link.
+ */
+export function followedForward(current: Forward | null | undefined, event: Forward): Forward {
+  if (event.deleted) return { source: event.source, deleted: true };
+  if (event.originalMessageId || !current?.originalMessageId) return event;
+  return {
+    ...event,
+    originalMessageId: current.originalMessageId,
+    originalConversationId: current.originalConversationId,
+    threadId: current.threadId,
+    rootMessageId: current.rootMessageId,
+  };
+}
+
+/**
+ * The link of a copy, read again over HTTP for this reader (a live event cannot carry it for a private or direct
+ * source): only the link fields are taken, and only when the cached copy still has none, so a change that arrived in
+ * between is never overwritten.
+ */
+export function applyForwardLink(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+  fresh: Forward,
+): void {
+  if (fresh.deleted || !fresh.originalMessageId) return;
+  changeMessage(queryClient, orgId, conversationId, messageId, (current) => {
+    const forward = current.forward;
+    if (!forward || forward.deleted || forward.originalMessageId) return undefined;
+    const link = Object.fromEntries(LINK_FIELDS.map((field) => [field, fresh[field]]));
+    return { ...current, forward: { ...forward, ...link } };
+  });
 }
 
 /** A live delete: the message becomes its tombstone, unless the event is not newer than the cache's version. */
@@ -832,5 +876,40 @@ export async function catchUpChannel(
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Copies whose link was asked for once; the oldest are forgotten, so the set stays small. */
+const MAX_LINK_REQUESTS = 200;
+const linkRequested = new Set<string>();
+
+/**
+ * A live copy of a message from a private channel or a direct message has no link to its original. The reader may be
+ * able to read the original, so the copy is read again once (the one message, `around` it with a limit of 1) and takes
+ * the link of the answer. Once per copy: a failure or an answer without a link is not asked again, and nothing loops.
+ */
+export async function refreshForwardLink(
+  api: MessagingApi,
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  message: Message,
+): Promise<void> {
+  const forward = message.forward;
+  if (!forward || forward.deleted || forward.originalMessageId || forward.source.kind === 'public_channel')
+    return;
+  const key = `${orgId}/${message.id}`;
+  if (linkRequested.has(key)) return;
+  if (linkRequested.size >= MAX_LINK_REQUESTS) {
+    const oldest = linkRequested.values().next();
+    if (!oldest.done) linkRequested.delete(oldest.value);
+  }
+  linkRequested.add(key);
+  try {
+    const page = await api.listMessages(orgId, conversationId, { around: message.id, limit: 1 });
+    const fresh = page.messages.find(({ id }) => id === message.id)?.forward;
+    if (fresh) applyForwardLink(queryClient, orgId, conversationId, message.id, fresh);
+  } catch {
+    // A hint that did not come: the next read of the conversation carries the link.
   }
 }
