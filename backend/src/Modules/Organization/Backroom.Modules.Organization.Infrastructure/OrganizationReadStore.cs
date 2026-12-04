@@ -15,15 +15,16 @@ internal sealed class OrganizationReadStore(DatabaseSession session) : IOrganiza
 
     private const string ActiveNamesSql = "SELECT account_id, display_name FROM organization.members WHERE account_id = ANY($1) AND status = 'active'";
 
-    // Folding on both sides: İ, I and ı become i (the database lower-casing alone leaves İ and ı as they are), then lower case. A name matches when it
-    // starts with the query or has a word that does (a space before it). The member list is small per organization (one row per person), so this
-    // is one pass over the organization's rows, bounded by the limit.
-    private const string FindByNamePrefixSql = """
-        SELECT account_id FROM organization.members
-        WHERE status = 'active'
-            AND (lower(translate(display_name, 'İIı', 'iii')) LIKE $1 ESCAPE '\' OR lower(translate(display_name, 'İIı', 'iii')) LIKE $2 ESCAPE '\')
+    // Folding on both sides (NameSearch.Fold): NFC, hyphens become spaces, İ, I and ı become i, then lower case by the ICU root collation, so Ş, Ç, Ö, Ü and
+    // Ğ fold whatever lc_ctype the database has. A name matches when it starts with the query or has a word that does (a space before it). Only the
+    // given accounts are looked at (a key probe each).
+    private const string FilterByNamePrefixSql = """
+        SELECT account_id FROM (
+            SELECT account_id, lower(translate(normalize(display_name, NFC), 'İIı-', 'iii ') COLLATE "und-x-icu") AS folded
+            FROM organization.members
+            WHERE status = 'active' AND account_id = ANY($3)) AS m
+        WHERE folded LIKE $1 ESCAPE '\' OR folded LIKE $2 ESCAPE '\'
         ORDER BY account_id
-        LIMIT $3
         """;
 
     private const string GetSql = "SELECT id, name FROM organization.organizations WHERE id = $1";
@@ -86,20 +87,22 @@ internal sealed class OrganizationReadStore(DatabaseSession session) : IOrganiza
         return names;
     }
 
-    public async Task<IReadOnlyList<Guid>> FindActiveByNamePrefixAsync(string query, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Guid>> FilterActiveByNamePrefixAsync(IReadOnlyCollection<Guid> accountIds, string query, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(accountIds);
         ArgumentNullException.ThrowIfNull(query);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(accountIds.Count, IMemberNames.MaxAccountsPerNameFilter);
         var folded = NameSearch.Fold(query.Trim());
-        if (folded.Length == 0 || folded.Length > IMemberNames.MaxNameQueryLength)
+        if (accountIds.Count == 0 || folded.Length == 0 || folded.Length > IMemberNames.MaxNameQueryLength)
         {
             return [];
         }
 
         var pattern = NameSearch.EscapeLike(folded);
-        await using var command = new NpgsqlCommand(FindByNamePrefixSql, session.Connection, session.Transaction);
+        await using var command = new NpgsqlCommand(FilterByNamePrefixSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = pattern + "%" });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = "% " + pattern + "%" });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = IMemberNames.MaxNameMatches });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. accountIds] });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var found = new List<Guid>();
         while (await reader.ReadAsync(cancellationToken))

@@ -32,11 +32,15 @@ internal sealed class ConversationService(
     ReadStateFeature readState,
     DirectMessagesFeature directMessages,
     SidebarPrefsFeature sidebarPrefs,
+    Sidebar.ISidebarStore sidebarStore,
     IMemberNames memberNames,
     TimeProvider timeProvider)
 {
     public const int DefaultPageSize = 50;
     public const int MaxPageSize = 100;
+
+    /// <summary>The most people the name search looks at: the other members of the caller's DMs and group DMs.</summary>
+    public const int MaxPartnerCandidates = 20_000;
 
     public static readonly Error PageInvalid =
         Error.Validation("messaging.page_invalid", "The page size must be between 1 and 100.");
@@ -110,7 +114,7 @@ internal sealed class ConversationService(
         IReadOnlyList<Guid>? participantIds = null;
         if (search is not null)
         {
-            participantIds = await memberNames.FindActiveByNamePrefixAsync(search, cancellationToken);
+            participantIds = await MatchingPartnersAsync(organizationId, accountId, search, cancellationToken);
             if (participantIds.Count == 0)
             {
                 return new ConversationPage([], null, epoch);
@@ -126,5 +130,19 @@ internal sealed class ConversationService(
         return found.Count > pageSize
             ? new ConversationPage([.. found.Take(pageSize)], ConversationCursor.Encode(found[pageSize - 1].SortAt, found[pageSize - 1].Id), epoch)
             : new ConversationPage(found, null, epoch);
+    }
+
+    // The candidates are the other open members of the caller's DMs and group DMs (bounded by their memberships), checked against the names in batches, so
+    // no match is lost to a cap however large the organization is.
+    private async Task<IReadOnlyList<Guid>> MatchingPartnersAsync(Guid organizationId, Guid accountId, string search, CancellationToken cancellationToken)
+    {
+        var partners = await sidebarStore.ListDirectPartnersAsync(organizationId, accountId, MaxPartnerCandidates, cancellationToken);
+        var matching = new List<Guid>();
+        foreach (var batch in partners.Chunk(IMemberNames.MaxAccountsPerNameFilter))
+        {
+            matching.AddRange(await memberNames.FilterActiveByNamePrefixAsync(batch, search, cancellationToken));
+        }
+
+        return matching;
     }
 }

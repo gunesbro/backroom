@@ -2,19 +2,22 @@ using System.Text;
 
 namespace Backroom.Modules.Organization.Infrastructure;
 
-/// <summary>The folding of a name search, the same on both sides: the query here, <c>lower(translate(display_name, 'İIı', 'iii'))</c> in the statement.</summary>
+/// <summary>The folding of a name search, the same on both sides: the query here, <c>lower(translate(normalize(display_name, NFC), 'İIı-', 'iii ') COLLATE "und-x-icu")</c> in the statement.</summary>
 internal static class NameSearch
 {
-    /// <summary>Normalized to NFC; <c>İ</c>, <c>I</c> and <c>ı</c> become <c>i</c> whatever the culture, the rest is lower-cased by the invariant culture.</summary>
+    /// <summary>Normalized to NFC; a hyphen becomes a space (words split at both), <c>İ</c>, <c>I</c> and <c>ı</c> become <c>i</c> whatever the culture, the rest is lower-cased by the invariant culture.</summary>
     public static string Fold(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         var builder = new StringBuilder(text.Length);
         foreach (var rune in text.Normalize(NormalizationForm.FormC).EnumerateRunes())
         {
-            builder.Append(rune.Value is 'İ' or 'I' or 'ı'
-                ? 'i'
-                : Rune.ToLowerInvariant(rune).ToString());
+            builder.Append(rune.Value switch
+            {
+                'İ' or 'I' or 'ı' => "i",
+                '-' => " ",
+                _ => Rune.ToLowerInvariant(rune).ToString(),
+            });
         }
 
         return builder.ToString();

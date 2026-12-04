@@ -16,6 +16,14 @@ internal static class SidebarParsing
     public static readonly TimeSpan MaxMute = TimeSpan.FromDays(366);
     private const int MaxTimeTextLength = 64;
 
+    // ISO 8601 with a zone (Z or an offset), whole minutes, seconds or fractions of a second; nothing that depends on a culture or on the server's zone.
+    private static readonly string[] s_isoFormats =
+    [
+        "yyyy-MM-dd'T'HH:mmK",
+        "yyyy-MM-dd'T'HH:mm:ssK",
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+    ];
+
     public static readonly Error PrefsInvalid =
         Error.Validation("messaging.prefs_invalid", "The prefs are not valid; the reason names the field.");
 
@@ -229,6 +237,6 @@ internal static class SidebarParsing
     {
         time = default;
         return text is { Length: > 0 and <= MaxTimeTextLength }
-            && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time);
+            && DateTimeOffset.TryParseExact(text, s_isoFormats, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out time);
     }
 }

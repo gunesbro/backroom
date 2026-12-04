@@ -69,6 +69,9 @@ internal sealed partial class SidebarService(
             return SidebarParsing.PrefsInvalid.WithReason("muted_until");
         }
 
+        // The locks come before the checks that depend on them (docs/contracts/phase-2.md, "Server details (step 17)"): the open membership is read again
+        // by the write itself, and a section cannot be deleted between its check and the write.
+        await store.LockForPrefsAsync(organizationId, accountId, conversationId, patch is { SetSection: true, SectionId: not null }, cancellationToken);
         if (patch is { SetSection: true, SectionId: { } sectionId }
             && !await store.HasCustomSectionAsync(organizationId, accountId, sectionId, cancellationToken))
         {

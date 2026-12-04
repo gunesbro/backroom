@@ -13,6 +13,18 @@ internal interface ISidebarStore
     Task<PrefsResult?> ApplyPrefsAsync(
         Guid organizationId, Guid accountId, Guid conversationId, PrefsPatch patch, DateTimeOffset now, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Takes the locks a prefs write needs, each as a statement of its own so that the statements after it read what the lock holders committed: a share lock
+    /// on the conversation row (a membership change holds it exclusively, so a prefs row cannot be written after the membership closed) and, with
+    /// <paramref name="lockSections"/>, the person's sidebar lock (a section delete holds it, so a section cannot go between the check and the write).
+    /// </summary>
+    Task LockForPrefsAsync(Guid organizationId, Guid accountId, Guid conversationId, bool lockSections, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The other open members of the account's DMs and group DMs, at most <paramref name="limit"/> distinct account ids in account id order, in one statement.
+    /// </summary>
+    Task<IReadOnlyList<Guid>> ListDirectPartnersAsync(Guid organizationId, Guid accountId, int limit, CancellationToken cancellationToken);
+
     /// <summary>The stored prefs of the account for the conversations among <paramref name="conversationIds"/>, in one statement; conversations without a row are absent.</summary>
     Task<IReadOnlyDictionary<Guid, StoredPrefs>> GetPrefsAsync(
         Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> conversationIds, CancellationToken cancellationToken);

@@ -13,6 +13,7 @@ public sealed class NameSearchTests
     [InlineData("ışık", "işik")]
     [InlineData("ISPARTA", "isparta")]
     [InlineData("Şahin", "şahin")]
+    [InlineData("Anne-Marie", "anne marie")]
     [InlineData("Ayşe YILMAZ", "ayşe yilmaz")]
     public void Fold_TurkishAndInvariantI_BecomeOneLowercaseIUnderEveryCulture(string text, string expected)
     {

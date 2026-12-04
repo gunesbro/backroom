@@ -17,7 +17,9 @@ internal sealed class SidebarStore(DatabaseSession session) : ISidebarStore
     // after the change with the numbers the prefs need; a muted_until that is infinity is reported as a flag, never read as a time.
     internal const string ApplyPrefsSql = """
         WITH cur AS (
-            SELECT c.last_message_seq FROM messaging.conversations c WHERE c.org_id = $1 AND c.id = $3),
+            SELECT c.last_message_seq FROM messaging.conversations c
+            WHERE c.org_id = $1 AND c.id = $3
+                AND EXISTS (SELECT 1 FROM messaging.conversation_members m WHERE m.org_id = $1 AND m.conversation_id = $3 AND m.account_id = $2 AND m.left_at IS NULL)),
         changed AS (
             INSERT INTO messaging.conversation_prefs AS p (org_id, account_id, conversation_id, section_id, starred, hidden_until_seq, muted_until)
             SELECT $1, $2, $3,
@@ -54,6 +56,21 @@ internal sealed class SidebarStore(DatabaseSession session) : ISidebarStore
     internal const string GetMutedSql = """
         SELECT conversation_id FROM messaging.conversation_prefs
         WHERE org_id = $1 AND account_id = $2 AND conversation_id = ANY($3) AND muted_until > $4
+        """;
+
+    // A membership change holds this row exclusively (LockRowSql of the conversation store); a share lock on the key waits for it and does not block message
+    // sends, which only update non-key columns.
+    private const string LockConversationSql = "SELECT 1 FROM messaging.conversations WHERE org_id = $1 AND id = $2 FOR KEY SHARE";
+
+    // The people who share a DM or group DM with the account; bounded by its open memberships (at most 10,000), so a few candidates per conversation at most.
+    private const string DirectPartnersSql = """
+        SELECT DISTINCT o.account_id
+        FROM messaging.conversation_members m
+        JOIN messaging.conversations c ON c.org_id = m.org_id AND c.id = m.conversation_id
+        JOIN messaging.conversation_members o ON o.org_id = m.org_id AND o.conversation_id = m.conversation_id AND o.account_id <> m.account_id AND o.left_at IS NULL
+        WHERE m.org_id = $1 AND m.account_id = $2 AND m.left_at IS NULL AND c.kind IN ('dm', 'group_dm')
+        ORDER BY o.account_id
+        LIMIT $3
         """;
 
     private const string HasCustomSectionSql = """
@@ -204,6 +221,45 @@ internal sealed class SidebarStore(DatabaseSession session) : ISidebarStore
         return found;
     }
 
+    public async Task LockForPrefsAsync(Guid organizationId, Guid accountId, Guid conversationId, bool lockSections, CancellationToken cancellationToken)
+    {
+        await using (var lockRow = new NpgsqlCommand(LockConversationSql, session.Connection, session.Transaction))
+        {
+            lockRow.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            lockRow.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+            await lockRow.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (lockSections)
+        {
+            await LockSectionsAsync(organizationId, accountId, cancellationToken);
+        }
+    }
+
+    public async Task<IReadOnlyList<Guid>> ListDirectPartnersAsync(Guid organizationId, Guid accountId, int limit, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(DirectPartnersSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var found = new List<Guid>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(reader.GetGuid(0));
+        }
+
+        return found;
+    }
+
+    private async Task LockSectionsAsync(Guid organizationId, Guid accountId, CancellationToken cancellationToken)
+    {
+        await using var locking = new NpgsqlCommand(LockSectionsSql, session.Connection, session.Transaction);
+        locking.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        locking.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        await locking.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<bool> HasCustomSectionAsync(Guid organizationId, Guid accountId, Guid sectionId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(HasCustomSectionSql, session.Connection, session.Transaction);
@@ -231,13 +287,7 @@ internal sealed class SidebarStore(DatabaseSession session) : ISidebarStore
     public async Task<SidebarSection?> CreateSectionAsync(
         Guid organizationId, Guid accountId, Guid sectionId, string name, double? position, int limit, CancellationToken cancellationToken)
     {
-        await using (var locking = new NpgsqlCommand(LockSectionsSql, session.Connection, session.Transaction))
-        {
-            locking.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
-            locking.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
-            await locking.ExecuteNonQueryAsync(cancellationToken);
-        }
-
+        await LockSectionsAsync(organizationId, accountId, cancellationToken);
         await using var command = new NpgsqlCommand(CreateSectionSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
@@ -293,6 +343,8 @@ internal sealed class SidebarStore(DatabaseSession session) : ISidebarStore
 
     public async Task<bool> DeleteSectionAsync(Guid organizationId, Guid accountId, Guid sectionId, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        // The lock is a statement of its own: a prefs write that checked the section under it is committed before the delete's statement takes its snapshot.
+        await LockSectionsAsync(organizationId, accountId, cancellationToken);
         bool deleted;
         await using (var command = new NpgsqlCommand(DeleteSectionSql, session.Connection, session.Transaction))
         {

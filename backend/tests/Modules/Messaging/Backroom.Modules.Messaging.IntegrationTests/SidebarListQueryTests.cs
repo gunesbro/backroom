@@ -26,7 +26,7 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
     private const int Runs = 30;
     private const int SearchIds = 200;
 
-    private sealed record Scenario(string Name, ListShape Shape);
+    private sealed record Scenario(string Name, ListShape Shape, bool NoMatch = false, bool AsWriter = false);
 
     [Fact]
     public async Task List_WithPrefsFiltersAndSearch_OnAHeavyAccount_StaysBoundedAndOnIndexesAsync()
@@ -49,20 +49,32 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
             new("filter unread", new ListShape(false, true, false, true, ConversationFilters.Unread, false, false)),
             new("q (200 account ids)", new ListShape(false, true, false, true, null, false, true)),
             new("q + groups + participants", new ListShape(false, true, true, true, ConversationFilters.Groups, false, true)),
+            new("no match: q (200 other ids)", new ListShape(false, true, false, true, null, false, true), NoMatch: true),
+            new("no match: starred (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false), NoMatch: true, AsWriter: true),
+            new("no match: muted (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false), NoMatch: true, AsWriter: true),
         ];
 
         var report = new StringBuilder();
         foreach (var scenario in scenarios)
         {
-            var (plan, _) = await RunAsync(organizationId, reader, scenario.Shape, people, explain: true);
+            var account = scenario.AsWriter ? alice : reader;
+            var ids = scenario.NoMatch && !scenario.AsWriter ? Enumerable.Range(0, SearchIds).Select(_ => Guid.NewGuid()).ToArray() : people;
+            var (plan, _) = await RunAsync(organizationId, account, scenario.Shape, ids, explain: true);
             plan.Should().NotContain("Seq Scan on messages", $"{scenario.Name}: no statement reads the whole message table");
             var timings = new List<double>();
             for (var run = 0; run < Runs; run++)
             {
                 var watch = Stopwatch.StartNew();
-                var (_, rows) = await RunAsync(organizationId, reader, scenario.Shape, people, explain: false);
+                var (_, rows) = await RunAsync(organizationId, account, scenario.Shape, ids, explain: false);
                 timings.Add(watch.Elapsed.TotalMilliseconds);
-                rows.Should().NotBeEmpty().And.HaveCountLessThanOrEqualTo(PageSize);
+                if (scenario.NoMatch)
+                {
+                    rows.Should().BeEmpty();
+                }
+                else
+                {
+                    rows.Should().NotBeEmpty().And.HaveCountLessThanOrEqualTo(PageSize);
+                }
             }
 
             timings.Sort();
