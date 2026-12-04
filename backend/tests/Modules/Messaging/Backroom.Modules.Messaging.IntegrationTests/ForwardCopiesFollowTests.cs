@@ -1,5 +1,6 @@
 using System.Net;
 using AwesomeAssertions;
+using Npgsql;
 using Backroom.Modules.Messaging.Application.Forwarding;
 using Backroom.Modules.Messaging.Contracts;
 using Backroom.Testing.Keycloak;
@@ -104,5 +105,141 @@ public sealed class ForwardCopiesFollowTests(PostgresDatabase database, Keycloak
 
         (first, second).Should().Be((1, 0));
         Publisher.Edited.Count(payload => payload.Forward is not null).Should().Be(1);
+    }
+}
+
+/// <summary>The refresh waits for a forward of the same original that has not committed, and spans batches and conversations.</summary>
+[Collection(CellCollection.Name)]
+public sealed class ForwardRefreshLockTests(PostgresDatabase database, KeycloakRealm keycloak) : ForwardingTestBase(database, keycloak)
+{
+    [Fact]
+    public async Task Refresh_WhileAForwardOfTheSameOriginalIsOpen_WaitsAndThenRefreshesTheNewCopyAsync()
+    {
+        var (organizationId, general, other, alice, _) = await TwoChannelsAsync();
+        var original = (await SendMessageAsync(organizationId, general, Alice, "before"))["id"]!.GetValue<Guid>();
+        using (var edit = await SendAsync(HttpMethod.Patch, $"/api/v1/orgs/{organizationId}/messages/{original}", Alice, new { blocks = NoteBlocks("after") }))
+        {
+            edit.EnsureSuccessStatusCode();
+        }
+
+        // A forward that began before the edit: it holds the original's advisory lock and has not committed its copy yet.
+        await using var connection = new NpgsqlConnection(Database.SuperuserConnectionString);
+        await connection.OpenAsync(CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+        await using (var advisory = new NpgsqlCommand("SELECT pg_advisory_xact_lock(1180124237, hashtext($1::text))", connection, transaction))
+        {
+            advisory.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = original });
+            await advisory.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        var refresh = PumpAsync<MessageEdited, MessageEditedHandler>(organizationId);
+        await Task.Delay(TimeSpan.FromSeconds(1.5), CancellationToken);
+        refresh.IsCompleted.Should().BeFalse("the refresh waits for the open forward");
+
+        await using (var insert = new NpgsqlCommand(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, forward_of_message_id)
+            VALUES (gen_random_uuid(), $1, $2, 1001, 1001, $3, gen_random_uuid(), now(), $4);
+            UPDATE messaging.conversations SET change_seq = 1001, last_message_seq = 1001 WHERE id = $2
+            """,
+            connection, transaction))
+        {
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = other });
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = alice });
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = original });
+            await insert.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        await transaction.CommitAsync(CancellationToken);
+        (await refresh).Should().Be(1);
+
+        var live = Publisher.Edited.Where(payload => payload.Forward is not null).Should().ContainSingle().Subject;
+        live.ConversationId.Should().Be(other);
+        live.VersionSeq.Should().BeGreaterThan(1001, "the copy that committed while the refresh waited got a new change number");
+        live.Forward!.Text.Should().Be("after");
+    }
+
+    [Fact]
+    public async Task Refresh_OfCopiesInSeveralConversationsAcrossBatches_RefreshesEveryLiveCopyOnlyAsync()
+    {
+        var (organizationId, general, other, alice, _) = await TwoChannelsAsync();
+        var third = await CreateChannelAsync(organizationId, Alice, "Third");
+        var fourth = await CreateChannelAsync(organizationId, Alice, "Fourth");
+        var original = (await SendMessageAsync(organizationId, general, Alice, "wide"))["id"]!.GetValue<Guid>();
+        await SeedCopiesAsync(organizationId, other, alice, original, 120);
+        await SeedCopiesAsync(organizationId, third, alice, original, 90);
+        await SeedCopiesAsync(organizationId, fourth, alice, original, 10);
+        // Copies the author deleted: not live, not refreshed, not counted.
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, forward_of_message_id, deleted_at)
+            SELECT gen_random_uuid(), $1, $2, 2000 + g, 2000 + g, $3, gen_random_uuid(), now(), $4, now() FROM generate_series(1, 25) AS g
+            """,
+            organizationId, fourth, alice, original);
+        await ExecuteAsync("UPDATE messaging.conversations SET change_seq = 2100, last_message_seq = 2100 WHERE id = $1", fourth);
+        using (var edit = await SendAsync(HttpMethod.Patch, $"/api/v1/orgs/{organizationId}/messages/{original}", Alice, new { blocks = NoteBlocks("again") }))
+        {
+            edit.EnsureSuccessStatusCode();
+        }
+
+        await PumpAsync<MessageEdited, MessageEditedHandler>(organizationId);
+
+        var live = Publisher.Edited.Where(payload => payload.Forward is not null).ToList();
+        live.Should().HaveCount(220, "more than two batches, three conversations, the 25 deleted ones left out");
+        live.Select(payload => payload.MessageId).Distinct().Should().HaveCount(220);
+        live.GroupBy(payload => payload.ConversationId).ToDictionary(group => group.Key, group => group.Count())
+            .Should().BeEquivalentTo(new Dictionary<Guid, int> { [other] = 120, [third] = 90, [fourth] = 10 });
+        (await QuerySingleAsync("SELECT count(*) FROM messaging.messages WHERE forward_of_message_id = $1 AND deleted_at IS NOT NULL AND version_seq < 2100", original))
+            .Should().Equal(25L);
+    }
+
+    [Fact]
+    public async Task ForwardIdsLockOrder_MatchesPostgreSqlUuidOrderAsync()
+    {
+        var ids = new List<Guid>();
+        for (var index = 0; index < 200; index++)
+        {
+            ids.Add(Guid.NewGuid());
+        }
+
+        // Differ in the first bytes, where .NET's Guid order (which starts at the last bytes) and PostgreSQL's disagree.
+        ids.Add(new Guid("01000000-0000-0000-0000-0000000000ff"));
+        ids.Add(new Guid("ff000000-0000-0000-0000-000000000001"));
+        ids.Add(new Guid("00ff0000-0000-0000-0000-000000000000"));
+        var expected = new List<Guid>();
+        await using var connection = new NpgsqlConnection(Database.SuperuserConnectionString);
+        await connection.OpenAsync(CancellationToken);
+        await using var command = new NpgsqlCommand("SELECT id FROM unnest($1::uuid[]) AS id ORDER BY id", connection);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. ids] });
+        await using (var reader = await command.ExecuteReaderAsync(CancellationToken))
+        {
+            while (await reader.ReadAsync(CancellationToken))
+            {
+                expected.Add(reader.GetGuid(0));
+            }
+        }
+
+        ids.Order(ForwardIds.LockOrder).Should().Equal(expected);
+    }
+
+    [Fact]
+    public async Task Forward_RetriedAfterTheCopyWasDeleted_ReturnsTheStoredCopyAndCreatesNoneAsync()
+    {
+        var (organizationId, general, other, _, _) = await TwoChannelsAsync();
+        var original = (await SendMessageAsync(organizationId, general, Alice, "x"))["id"]!.GetValue<Guid>();
+        var requestId = Guid.NewGuid();
+        using var first = await ForwardAsync(organizationId, original, Bob, [new { conversationId = other }], requestId: requestId);
+        var copy = (await ReadJsonAsync(first))["copies"]![0]!["messageId"]!.GetValue<Guid>();
+        using (var deleted = await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/messages/{copy}", Bob, null))
+        {
+            deleted.EnsureSuccessStatusCode();
+        }
+
+        using var retry = await ForwardAsync(organizationId, original, Bob, [new { conversationId = other }], requestId: requestId);
+
+        retry.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadJsonAsync(retry))["copies"]![0]!["messageId"]!.GetValue<Guid>().Should().Be(copy);
+        (await CopyCountAsync(organizationId)).Should().Be(0, "a deleted copy no longer references its original");
     }
 }

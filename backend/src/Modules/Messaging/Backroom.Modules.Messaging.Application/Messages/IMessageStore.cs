@@ -20,16 +20,16 @@ internal interface IMessageStore
     /// <summary>The originals among <paramref name="originalIds"/> as the forward shape of their copies needs them, for the reader: one statement of primary-key probes, at most 100 ids.</summary>
     Task<IReadOnlyList<ForwardOrigin>> ListForwardOriginsAsync(IReadOnlyCollection<Guid> originalIds, Guid readerAccountId, CancellationToken cancellationToken);
 
-    /// <summary>The copies the author stored with these client message ids (<paramref name="conversationIds"/> and <paramref name="clientMessageIds"/> pair up): one statement on the unique index.</summary>
-    Task<IReadOnlyList<ForwardedCopyRef>> FindCopiesAsync(Guid authorAccountId, IReadOnlyList<Guid> conversationIds, IReadOnlyList<Guid> clientMessageIds, CancellationToken cancellationToken);
+    /// <summary>The copies of <paramref name="originalId"/> the author stored with these client message ids (<paramref name="conversationIds"/> and <paramref name="clientMessageIds"/> pair up), a copy deleted since included (a retry returns what the first call stored): one statement on the unique index.</summary>
+    Task<IReadOnlyList<ForwardedCopyRef>> FindCopiesAsync(Guid authorAccountId, Guid originalId, IReadOnlyList<Guid> conversationIds, IReadOnlyList<Guid> clientMessageIds, CancellationToken cancellationToken);
 
     /// <summary>How many live (not deleted) copies the original has, counted up to <see cref="ForwardingFeature.MaxCopiesPerOriginal"/> + 1.</summary>
-    Task<int> CountLiveCopiesAsync(Guid originalId, CancellationToken cancellationToken);
+    Task<int> CountLiveCopiesAsync(Guid organizationId, Guid originalId, CancellationToken cancellationToken);
 
     /// <summary>The original's live copies after (<paramref name="afterConversationId"/>, <paramref name="afterId"/>) in conversation order, at most <paramref name="count"/>.</summary>
-    Task<IReadOnlyList<ForwardedCopy>> ListLiveCopiesAsync(Guid originalId, Guid afterConversationId, Guid afterId, int count, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ForwardedCopy>> ListLiveCopiesAsync(Guid organizationId, Guid originalId, Guid afterConversationId, Guid afterId, int count, CancellationToken cancellationToken);
 
-    /// <summary>Takes the transaction-level advisory lock that serializes the forwards of one original (only the forward path takes it).</summary>
+    /// <summary>Takes the transaction-level advisory lock of one original: the forward path and the worker's refresh of its copies take it first (then the conversation rows in ascending order), so a refresh never misses a forward that has not committed.</summary>
     Task LockOriginalAsync(Guid originalId, CancellationToken cancellationToken);
 
     /// <summary>Records that the message mentions the accounts (each once), all of whom can read the conversation.</summary>

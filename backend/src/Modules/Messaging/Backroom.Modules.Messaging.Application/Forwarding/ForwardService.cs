@@ -122,42 +122,45 @@ internal sealed partial class ForwardService(
             return ForwardResult.Refuse(originalRefusal);
         }
 
-        // The targets; a DM or group DM is opened (or reused) like POST /dms, in this transaction, so a refusal below leaves none behind.
+        // The targets; a DM or group DM is opened (or reused) like POST /dms, in this transaction, so a refusal below leaves none behind. Conversations
+        // first, then the DMs in the order of their pair keys, so two forwards that create the same DMs never wait for each other in opposite orders.
+        var resolvedByIndex = new Dictionary<int, Guid>(requested.Count);
+        foreach (var (index, target) in requested.Where(entry => entry.Target.ConversationId is not null))
+        {
+            // The same answer for an unknown conversation, one the forwarder cannot read and one they cannot post to (a thread is never a target).
+            var id = target.ConversationId!.Value;
+            if (await conversations.FindAsync(organizationId, id, accountId, cancellationToken) is not { CanPost: true, IsThread: false })
+            {
+                return ForwardResult.Refuse(MessageService.ConversationNotFound, index);
+            }
+
+            resolvedByIndex[index] = id;
+        }
+
+        foreach (var (index, target) in requested.Where(entry => entry.Target.ConversationId is null).OrderBy(entry => PairKeyOf(accountId, entry.Target.AccountIds!), StringComparer.Ordinal))
+        {
+            var opened = await directMessages.OpenAsync(accountId, target.AccountIds, cancellationToken);
+            if (!opened.IsSuccess)
+            {
+                return ForwardResult.Refuse(opened.Error, index);
+            }
+
+            resolvedByIndex[index] = opened.GetValueOrThrow().Entry.Id;
+        }
+
         var resolved = new List<(int Index, Guid ConversationId)>(requested.Count);
         var seen = new HashSet<Guid>();
-        foreach (var (index, target) in requested)
+        foreach (var (index, _) in requested)
         {
-            Guid conversationId;
-            if (target.ConversationId is { } id)
+            if (seen.Add(resolvedByIndex[index]))
             {
-                // The same answer for an unknown conversation, one the forwarder cannot read and one they cannot post to (a thread is never a target).
-                if (await conversations.FindAsync(organizationId, id, accountId, cancellationToken) is not { CanPost: true, IsThread: false })
-                {
-                    return ForwardResult.Refuse(MessageService.ConversationNotFound, index);
-                }
-
-                conversationId = id;
-            }
-            else
-            {
-                var opened = await directMessages.OpenAsync(accountId, target.AccountIds, cancellationToken);
-                if (!opened.IsSuccess)
-                {
-                    return ForwardResult.Refuse(opened.Error, index);
-                }
-
-                conversationId = opened.GetValueOrThrow().Entry.Id;
-            }
-
-            if (seen.Add(conversationId))
-            {
-                resolved.Add((index, conversationId));
+                resolved.Add((index, resolvedByIndex[index]));
             }
         }
 
         // A retry: the copies the first call stored come back as they are.
         var clientIds = resolved.ToDictionary(target => target.ConversationId, target => ForwardIds.ClientMessageId(requestId, originalId, target.ConversationId));
-        var existing = (await messages.FindCopiesAsync(accountId, [.. clientIds.Keys], [.. clientIds.Values], cancellationToken))
+        var existing = (await messages.FindCopiesAsync(accountId, originalId, [.. clientIds.Keys], [.. clientIds.Values], cancellationToken))
             .ToDictionary(copy => copy.ConversationId);
         var fresh = resolved.Where(target => !existing.ContainsKey(target.ConversationId)).ToList();
         if (fresh.Count == 0)
@@ -165,7 +168,7 @@ internal sealed partial class ForwardService(
             return ForwardResult.Of(new ForwardOutcome([.. resolved.Select(target => existing[target.ConversationId])], Created: false, epoch));
         }
 
-        var live = await messages.CountLiveCopiesAsync(originalId, cancellationToken);
+        var live = await messages.CountLiveCopiesAsync(organizationId, originalId, cancellationToken);
         if (live + fresh.Count > ForwardingFeature.MaxCopiesPerOriginal)
         {
             return ForwardResult.Refuse(LimitReached, remaining: Math.Max(0, ForwardingFeature.MaxCopiesPerOriginal - live));
@@ -190,7 +193,7 @@ internal sealed partial class ForwardService(
             {
                 // A concurrent repeat of this very call committed first (its advisory lock was released): its copy stays, and the number taken here is a gap.
                 await channels.RestoreLastMessageAsync(organizationId, conversationId, cancellationToken);
-                written[conversationId] = (await messages.FindCopiesAsync(accountId, [conversationId], [clientIds[conversationId]], cancellationToken)).Single();
+                written[conversationId] = (await messages.FindCopiesAsync(accountId, originalId, [conversationId], [clientIds[conversationId]], cancellationToken)).Single();
                 continue;
             }
 
@@ -267,6 +270,13 @@ internal sealed partial class ForwardService(
         }
 
         return distinct.Count <= ForwardingFeature.MaxTargets;
+    }
+
+    // The key the DM of these accounts is found by (the same as DirectMessageService), to open several in one order.
+    private static string PairKeyOf(Guid accountId, IReadOnlyList<Guid> others)
+    {
+        var distinct = others.Distinct().ToArray();
+        return PairKey.Of(distinct.Length == 1 ? ConversationKinds.Dm : ConversationKinds.GroupDm, [.. distinct, accountId]);
     }
 
     // Exactly one form: a conversation id, or a list of 1 to 100 account ids (the rules of the DM itself, who may be named, are checked when it is opened).

@@ -109,6 +109,49 @@ public sealed class ForwardQueryTests(PostgresDatabase database, KeycloakRealm k
         Percentile(forwards, 0.95).Should().BeLessThan(2000);
     }
 
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The statements are constants of the store under test, never user input.")]
+    public async Task CountAndListLiveCopiesStatements_UseTheForwardIndexAsync()
+    {
+        var (organizationId, general, other, alice, _) = await TwoChannelsAsync();
+        var original = (await SendMessageAsync(organizationId, general, Alice, "x"))["id"]!.GetValue<Guid>();
+        await SeedCopiesAsync(organizationId, other, alice, original, 100);
+        await using var connection = new NpgsqlConnection(Database.SuperuserConnectionString);
+        await connection.OpenAsync(CancellationToken);
+        foreach (var statement in new[] { "ANALYZE messaging.messages", "SET enable_seqscan = off" })
+        {
+            await using var prepare = new NpgsqlCommand(statement, connection);
+            await prepare.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        var storeType = typeof(Backroom.Modules.Messaging.Infrastructure.MessagingModule).Assembly.GetType("Backroom.Modules.Messaging.Infrastructure.MessageStore")!;
+        foreach (var (name, extra) in new[] { ("CountLiveCopiesSql", 0), ("ListLiveCopiesSql", 3) })
+        {
+            var sql = (string)storeType.GetField(name, BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
+            await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) " + sql, connection);
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = original });
+            if (extra > 0)
+            {
+                command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Empty });
+                command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Empty });
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 100 });
+            }
+
+            var plan = new List<string>();
+            await using (var reader = await command.ExecuteReaderAsync(CancellationToken))
+            {
+                while (await reader.ReadAsync(CancellationToken))
+                {
+                    plan.Add(reader.GetString(0));
+                }
+            }
+
+            TestContext.Current.SendDiagnosticMessage($"{name} plan:\n" + string.Join('\n', plan));
+            string.Join('\n', plan).Should().Contain("messages_forward_idx", name);
+        }
+    }
+
     private static double Percentile(List<double> values, double fraction)
     {
         var sorted = values.Order().ToList();

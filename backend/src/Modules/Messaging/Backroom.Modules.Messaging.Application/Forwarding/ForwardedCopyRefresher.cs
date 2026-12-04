@@ -35,6 +35,17 @@ internal sealed partial class ForwardedCopyRefresher(
             return;
         }
 
+        // The original's advisory lock first (then the conversation rows in ascending order, like the forward path): a forward that began before this
+        // edit or delete either committed its copies before this lists them, or waits and then sees the change. The original is read after the lock.
+        await messages.LockOriginalAsync(originalId, cancellationToken);
+        var afterConversation = Guid.Empty;
+        var afterId = Guid.Empty;
+        var batch = await messages.ListLiveCopiesAsync(organizationId, originalId, afterConversation, afterId, BatchSize, cancellationToken);
+        if (batch.Count == 0)
+        {
+            return;
+        }
+
         // No reader: the live shape is the same for everyone, the link only for a public source.
         var origin = await messages.ListForwardOriginsAsync([originalId], Guid.Empty, cancellationToken) is { Count: > 0 } origins ? origins[0] : null;
         var forward = ForwardLive.Of(ForwardView.ForLive(origin));
@@ -42,11 +53,8 @@ internal sealed partial class ForwardedCopyRefresher(
         var at = timeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
         var payloads = new List<MessageEditedPayload>();
         var count = 0;
-        var afterConversation = Guid.Empty;
-        var afterId = Guid.Empty;
         while (true)
         {
-            var batch = await messages.ListLiveCopiesAsync(originalId, afterConversation, afterId, BatchSize, cancellationToken);
             foreach (var copy in batch)
             {
                 var change = await conversations.TouchAsync(organizationId, copy.ConversationId, cancellationToken);
@@ -63,6 +71,7 @@ internal sealed partial class ForwardedCopyRefresher(
 
             afterConversation = batch[^1].ConversationId;
             afterId = batch[^1].Id;
+            batch = await messages.ListLiveCopiesAsync(organizationId, originalId, afterConversation, afterId, BatchSize, cancellationToken);
         }
 
         // Without a confirmed epoch no number can be announced; clients catch up with changed_after.

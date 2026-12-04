@@ -178,7 +178,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
              erased_reactions AS (DELETE FROM messaging.reactions WHERE message_id = $1),
              erased_pins AS (DELETE FROM messaging.pins WHERE message_id = $1)
         UPDATE messaging.messages
-        SET text = NULL, blocks = NULL, forward_note_blocks = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
+        SET text = NULL, blocks = NULL, forward_note_blocks = NULL, forward_of_message_id = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
         WHERE id = $1 AND deleted_at IS NULL
         """;
 
@@ -312,21 +312,22 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         SELECT m.conversation_id, m.id, m.seq
         FROM unnest($2::uuid[], $3::uuid[]) AS t(conversation_id, client_message_id)
         JOIN messaging.messages m ON m.conversation_id = t.conversation_id AND m.author_account_id = $1 AND m.client_message_id = t.client_message_id
+        WHERE m.forward_of_message_id = $4 OR m.deleted_at IS NOT NULL
         """;
 
     // messages_forward_idx (partial, live copies), stopping at the cap plus one.
     private const string CountLiveCopiesSql = """
         SELECT count(*)::integer FROM (
-            SELECT 1 FROM messaging.messages WHERE forward_of_message_id = $1 AND deleted_at IS NULL LIMIT 101) AS copies
+            SELECT 1 FROM messaging.messages WHERE org_id = $1 AND forward_of_message_id = $2 AND deleted_at IS NULL LIMIT 101) AS copies
         """;
 
     // Keyset on (conversation_id, id), the order the row locks are taken in; messages_forward_idx serves it.
     private const string ListLiveCopiesSql = """
         SELECT id, conversation_id, text
         FROM messaging.messages
-        WHERE forward_of_message_id = $1 AND deleted_at IS NULL AND (conversation_id, id) > ($2, $3)
+        WHERE org_id = $1 AND forward_of_message_id = $2 AND deleted_at IS NULL AND (conversation_id, id) > ($3, $4)
         ORDER BY conversation_id, id
-        LIMIT $4
+        LIMIT $5
         """;
 
     // The class "FWDM" in ASCII; the key is the original's id.
@@ -382,7 +383,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     }
 
     public async Task<IReadOnlyList<ForwardedCopyRef>> FindCopiesAsync(
-        Guid authorAccountId, IReadOnlyList<Guid> conversationIds, IReadOnlyList<Guid> clientMessageIds, CancellationToken cancellationToken)
+        Guid authorAccountId, Guid originalId, IReadOnlyList<Guid> conversationIds, IReadOnlyList<Guid> clientMessageIds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(conversationIds);
         ArgumentNullException.ThrowIfNull(clientMessageIds);
@@ -390,6 +391,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = authorAccountId });
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. conversationIds] });
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. clientMessageIds] });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = originalId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var found = new List<ForwardedCopyRef>(conversationIds.Count);
         while (await reader.ReadAsync(cancellationToken))
@@ -400,16 +402,18 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         return found;
     }
 
-    public async Task<int> CountLiveCopiesAsync(Guid originalId, CancellationToken cancellationToken)
+    public async Task<int> CountLiveCopiesAsync(Guid organizationId, Guid originalId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(CountLiveCopiesSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = originalId });
         return (int)(await command.ExecuteScalarAsync(cancellationToken) ?? 0);
     }
 
-    public async Task<IReadOnlyList<ForwardedCopy>> ListLiveCopiesAsync(Guid originalId, Guid afterConversationId, Guid afterId, int count, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ForwardedCopy>> ListLiveCopiesAsync(Guid organizationId, Guid originalId, Guid afterConversationId, Guid afterId, int count, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(ListLiveCopiesSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = originalId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = afterConversationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = afterId });

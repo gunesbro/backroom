@@ -214,7 +214,7 @@ public static class MessagingEndpoints
     // The error as the other routes answer it; a refused target names its index in the request and a full original how many copies it still takes.
     private static IResult ForwardRefused(ForwardRefusal refusal)
     {
-        if (refusal.Error.RetryAfter is not null || (refusal.TargetIndex is null && refusal.Remaining is null))
+        if (refusal.Error.RetryAfter is null && refusal.TargetIndex is null && refusal.Remaining is null)
         {
             return refusal.Error.ToProblem();
         }
@@ -235,7 +235,21 @@ public static class MessagingEndpoints
             extensions["remaining"] = remaining;
         }
 
-        return TypedResults.Problem(statusCode: refusal.Error.Kind.ToStatusCode(), detail: refusal.Error.Description, extensions: extensions);
+        var problem = TypedResults.Problem(statusCode: refusal.Error.Kind.ToStatusCode(), detail: refusal.Error.Description, extensions: extensions);
+        return refusal.Error.RetryAfter is { } retryAfter ? new RetryAfterProblem(problem, retryAfter) : problem;
+    }
+
+    // A problem with Retry-After (whole seconds, rounded up), for a refusal that also names its target (the DM brake).
+    private sealed class RetryAfterProblem(Microsoft.AspNetCore.Http.HttpResults.ProblemHttpResult problem, TimeSpan retryAfter) : IResult, Microsoft.AspNetCore.Http.IStatusCodeHttpResult
+    {
+        public int? StatusCode => problem.StatusCode;
+
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            ArgumentNullException.ThrowIfNull(httpContext);
+            httpContext.Response.Headers.RetryAfter = ((long)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return problem.ExecuteAsync(httpContext);
+        }
     }
 
     private static async Task<IResult> AddReactionAsync(

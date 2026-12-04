@@ -1,5 +1,7 @@
 using System.Net;
 using AwesomeAssertions;
+using Backroom.Modules.Messaging.Application.Forwarding;
+using Backroom.Modules.Messaging.Contracts;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
 
@@ -202,5 +204,29 @@ public sealed class ForwardPrivacyTests(PostgresDatabase database, KeycloakRealm
         privateLive.OriginalMessageId.Should().BeNull();
         privateLive.OriginalConversationId.Should().BeNull();
         privateLive.Source.Name.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task LiveEdit_OfACopyOfAPrivateChannelMessage_CarriesNoLinkAndNoNameAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var open = await CreateChannelAsync(organizationId, Alice, "Open");
+        var secret = await CreatePrivateChannelAsync(organizationId, Alice, "secret-name");
+        var original = (await SendMessageAsync(organizationId, secret, Alice, "inside"))["id"]!.GetValue<Guid>();
+        await ForwardToAsync(organizationId, original, Alice, open);
+        using (var edit = await SendAsync(HttpMethod.Patch, $"/api/v1/orgs/{organizationId}/messages/{original}", Alice, new { blocks = NoteBlocks("edited inside") }))
+        {
+            edit.EnsureSuccessStatusCode();
+        }
+
+        await PumpAsync<MessageEdited, MessageEditedHandler>(organizationId);
+
+        var forward = Publisher.Edited.Single(payload => payload.Forward is not null).Forward!;
+        forward.Source.Kind.Should().Be("private_channel");
+        forward.Source.Name.Should().BeNull();
+        forward.OriginalMessageId.Should().BeNull();
+        forward.OriginalConversationId.Should().BeNull();
+        forward.ThreadId.Should().BeNull();
+        forward.RootMessageId.Should().BeNull();
     }
 }
