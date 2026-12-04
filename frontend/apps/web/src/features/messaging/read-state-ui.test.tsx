@@ -192,6 +192,7 @@ function fakeApi(messages: Message[], options: FakeOptions = {}) {
     removeReaction: vi.fn(() => Promise.resolve()),
     pinMessage: vi.fn(() => Promise.resolve()),
     unpinMessage: vi.fn(() => Promise.resolve()),
+    forwardMessage: vi.fn(() => Promise.resolve({ copies: [], created: true })),
     listPins: vi.fn(() => Promise.resolve({ messages: [], next: null })),
     ...noSyncApi,
     listMembers: () =>

@@ -84,3 +84,23 @@ export function turkishSince(time: string): string {
 
   return `${time}'${ending} beri`;
 }
+
+const FRONT_VOWELS = new Set(['e', 'i', 'ö', 'ü']);
+const BACK_VOWELS = new Set(['a', 'ı', 'o', 'u']);
+const VOICELESS = new Set(['ç', 'f', 'h', 'k', 'p', 's', 'ş', 't']);
+
+/**
+ * The Turkish "-daki" after a name and an apostrophe ("# duyurular'daki"): the vowel follows the last vowel of the name
+ * (front: -deki, back: -daki) and the consonant its last letter (voiceless: -t). A name that ends in anything but a
+ * letter, or has no vowel, takes "-daki": how it is said cannot be known.
+ */
+export function turkishLocativeKi(name: string): string {
+  const lower = name.toLocaleLowerCase('tr-TR');
+  const chars = Array.from(lower);
+  const letters = chars.filter((char) => /\p{L}/u.test(char));
+  const last = chars.at(-1) ?? '';
+  const vowel = letters.findLast((char) => FRONT_VOWELS.has(char) || BACK_VOWELS.has(char)) ?? 'a';
+  const front = FRONT_VOWELS.has(vowel);
+  const voiceless = /\p{L}/u.test(last) && VOICELESS.has(last);
+  return `${voiceless ? 't' : 'd'}${front ? 'e' : 'a'}ki`;
+}

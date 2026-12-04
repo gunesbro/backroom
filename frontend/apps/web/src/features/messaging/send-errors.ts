@@ -37,6 +37,7 @@ export function refusalKey(code: string, reason: string | undefined): MessageKey
     case 'blocks.disabled':
       return 'errorBlocksDisabled';
     case 'text.length':
+    case 'note.length':
       return 'errorTextLength';
     case 'blocks.empty':
     case 'text.empty':

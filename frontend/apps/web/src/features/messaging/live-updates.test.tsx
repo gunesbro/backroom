@@ -157,6 +157,7 @@ function fakeApi(count = 3, extra: Partial<MessagingApi> = {}) {
     removeReaction: vi.fn(),
     pinMessage: vi.fn(() => Promise.resolve()),
     unpinMessage: vi.fn(() => Promise.resolve()),
+    forwardMessage: vi.fn(() => Promise.resolve({ copies: [], created: true })),
     listPins: vi.fn(() => Promise.resolve({ messages: [], next: null })),
     ...noSyncApi,
     listMembers: () =>

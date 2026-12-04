@@ -28,6 +28,7 @@ import {
   catchUpChannel,
   forgetConversation,
   noteChannelCreated,
+  refreshForwardLink,
   refreshPins,
 } from './live-cache';
 import { config } from '@/config';
@@ -256,7 +257,12 @@ export function useLiveUpdates({
         return;
       }
       // Every cached channel is kept current (nothing happens for one that is not cached).
-      applyLiveMessage(queryClient, eventOrg, channelId, message);
+      const cached = applyLiveMessage(queryClient, eventOrg, channelId, message);
+      // A copy of a message from a private channel or a DM comes without its link (an event cannot be per reader): the
+      // message is read once over HTTP, which gives a reader of the original the link.
+      if (cached && config.forwardingEnabled) {
+        void refreshForwardLink(current.api, queryClient, eventOrg, channelId, message);
+      }
       if (config.readStateEnabled) {
         // Somebody else's message is one more unread one; the person's own moves their position (no version change).
         if (message.authorAccountId === current.ownAccountId) {

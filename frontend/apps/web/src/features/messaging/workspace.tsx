@@ -23,6 +23,7 @@ import {
   type Cell,
   type Channel,
   type FollowedThread,
+  type Forward,
   type Message,
   type MessagingApi,
   type ReadState,
@@ -56,6 +57,8 @@ import {
   type Row,
 } from './message-list';
 import type { MessagePinning } from './message-pins';
+import type { Forwarded } from './forward-dialog';
+import type { MessageForwarding } from './forwarded-message';
 import type { MessageReacting } from './message-reactions';
 import { editableBlocks, type Block } from './rich-text/blocks';
 import { rowKey } from './row-key';
@@ -117,6 +120,12 @@ const MAX_FOLLOW_CHOICES = 20;
 /** The followed threads view: loaded when it is first opened. */
 const ThreadsView = lazy(() => import('./threads-view').then(({ ThreadsView: view }) => ({ default: view })));
 
+/** A message to go to in its conversation (the original of a forwarded copy): handled once by the channel view. */
+type JumpRequest = { conversationId: string; messageId: string; threadId?: string; rootMessageId?: string };
+
+/** What the person is told once a message is forwarded; with one place, a way to open it. */
+type ForwardedNotice = { text: string; conversationId?: string };
+
 /** A thread to open in its conversation's view (from the followed threads): handled once by the channel view. */
 type ThreadRequest = { conversationId: string; threadId: string; rootMessageId: string };
 
@@ -137,6 +146,11 @@ const ConvertToChannelDialog = lazy(() =>
 );
 const LeaveGroupDialog = lazy(() =>
   import('./dm-dialogs').then(({ LeaveGroupDialog: dialog }) => ({ default: dialog })),
+);
+
+/** The forward dialog: loaded when the first message is forwarded. */
+const ForwardDialog = lazy(() =>
+  import('./forward-dialog').then(({ ForwardDialog: dialog }) => ({ default: dialog })),
 );
 
 /** The permission to create private channels, which converting a group message into one needs. */
@@ -325,6 +339,8 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   // The "Thread'ler" view takes the main area in place of the open channel (the entry is offered when the server has threads on).
   const [view, setView] = useState<'channel' | 'threads'>('channel');
   const [threadRequest, setThreadRequest] = useState<ThreadRequest | undefined>();
+  const [jumpRequest, setJumpRequest] = useState<JumpRequest | undefined>();
+  const [forwardedNotice, setForwardedNotice] = useState<ForwardedNotice | undefined>();
   const threadsMarker = useThreadsMarker(api, orgId, config.threadsEnabled);
   const select = useCallback(
     (channel: Channel) => {
@@ -442,6 +458,47 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   const clearThreadRequest = useCallback(() => {
     setThreadRequest(undefined);
   }, []);
+  const clearJumpRequest = useCallback(() => {
+    setJumpRequest(undefined);
+  }, []);
+  /** Opens a conversation by id: from the list if it is there, else by the id alone (a public channel not joined, a new DM). */
+  const openConversation = useCallback(
+    (conversationId: string) => {
+      const known = channels.channels.find((channel) => channel.id === conversationId);
+      const channel = known ?? { id: conversationId, name: '', createdAt: new Date().toISOString() };
+      clearActivity(channel.id);
+      setChosen(channel);
+      setDropped(undefined);
+      setView('channel');
+      setNotice('');
+    },
+    [channels.channels, clearActivity],
+  );
+  /** The original of a forwarded copy: its conversation opens, and the message (or its thread) is shown there. */
+  const goToMessage = useCallback(
+    (request: JumpRequest) => {
+      setJumpRequest(request);
+      if (request.conversationId !== selectedRef.current || view !== 'channel') {
+        openConversation(request.conversationId);
+      }
+    },
+    [openConversation, view],
+  );
+  const forwarded = useCallback(
+    (result: Forwarded) => {
+      void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
+      for (const copy of result.copies) {
+        void queryClient.invalidateQueries({ queryKey: messagesKey(orgId, copy.conversationId) });
+      }
+      const [only] = result.copies;
+      setForwardedNotice(
+        result.copies.length === 1 && only
+          ? { text: t('forwardDoneOne', { name: only.label }), conversationId: only.conversationId }
+          : { text: t('forwardDoneMany', { count: result.copies.length }) },
+      );
+    },
+    [queryClient, orgId, t],
+  );
   const threadsEntry = useMemo(
     () =>
       threadsMarker.available
@@ -507,6 +564,35 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
           <div className="bm-notice" role="status">
             {notice}
           </div>
+          <div className="bm-notice" role="status">
+            {forwardedNotice && (
+              <>
+                {forwardedNotice.text}{' '}
+                {forwardedNotice.conversationId !== undefined && (
+                  <button
+                    type="button"
+                    className="ph-link"
+                    onClick={() => {
+                      if (forwardedNotice.conversationId !== undefined)
+                        openConversation(forwardedNotice.conversationId);
+                      setForwardedNotice(undefined);
+                    }}
+                  >
+                    {t('forwardShow')}
+                  </button>
+                )}{' '}
+                <button
+                  type="button"
+                  className="ph-link"
+                  onClick={() => {
+                    setForwardedNotice(undefined);
+                  }}
+                >
+                  {t('close')}
+                </button>
+              </>
+            )}
+          </div>
           {channels.signInPending ? (
             <CellSignInPrompt onDismiss={channels.reload} />
           ) : view === 'threads' && threadsEntry ? (
@@ -544,6 +630,11 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
               onThreadChange={setOpenThreadId}
               threadRequest={threadRequest}
               onThreadRequestHandled={clearThreadRequest}
+              jumpRequest={jumpRequest}
+              onJumpRequestHandled={clearJumpRequest}
+              onGoToMessage={goToMessage}
+              forwardTargets={channels.channels}
+              onForwarded={forwarded}
               onAddPeople={(conversation) => {
                 setMessageDialog({ addTo: conversation });
               }}
@@ -676,6 +767,11 @@ function ChannelView({
   onThreadChange,
   threadRequest,
   onThreadRequestHandled,
+  jumpRequest,
+  onJumpRequestHandled,
+  onGoToMessage,
+  forwardTargets,
+  onForwarded,
   onAddPeople,
 }: {
   api: MessagingApi;
@@ -706,6 +802,15 @@ function ChannelView({
   /** A thread chosen in the followed threads, to open in the panel (once the channel view is there). */
   threadRequest: ThreadRequest | undefined;
   onThreadRequestHandled: () => void;
+  /** A message to show in this conversation (the original of a forwarded copy), once its messages are there. */
+  jumpRequest: JumpRequest | undefined;
+  onJumpRequestHandled: () => void;
+  /** Goes to a message of any conversation. */
+  onGoToMessage: (request: JumpRequest) => void;
+  /** The person's own conversations: where a message can be forwarded to. */
+  forwardTargets: readonly Channel[];
+  /** A message was forwarded (the dialog is closed). */
+  onForwarded: (result: Forwarded) => void;
   /** Add people to this group message: opens the new message dialog for a new group with them. */
   onAddPeople: (conversation: Channel) => void;
 }) {
@@ -975,6 +1080,36 @@ function ChannelView({
     // list puts the focus on the row (scrolling to it if needed), or on its own tab stop if the row is gone.
     if (id !== undefined) listRef.current?.focusRow(rowKeys.get(id) ?? id);
   }, [deleting, rowKeys]);
+  // Forwarding (Phase 2 step 16): the dialog is for one message; its row takes the focus back when it closes.
+  const [forwardOf, setForwardOf] = useState<Message | undefined>();
+  const forwardRefocus = useRef<string>(undefined);
+  const openForward = useCallback((message: Message) => {
+    forwardRefocus.current = message.id;
+    setForwardOf(message);
+  }, []);
+  useEffect(() => {
+    if (forwardOf !== undefined) return;
+    const id = forwardRefocus.current;
+    forwardRefocus.current = undefined;
+    if (id !== undefined) listRef.current?.focusRow(rowKeys.get(id) ?? id);
+  }, [forwardOf, rowKeys]);
+  const goToOriginal = useCallback(
+    (forward: Forward) => {
+      if (!forward.originalMessageId || !forward.originalConversationId) return;
+      onGoToMessage({
+        conversationId: forward.originalConversationId,
+        messageId: forward.originalMessageId,
+        ...(forward.threadId && forward.rootMessageId
+          ? { threadId: forward.threadId, rootMessageId: forward.rootMessageId }
+          : {}),
+      });
+    },
+    [onGoToMessage],
+  );
+  const forwarding = useMemo<MessageForwarding>(
+    () => ({ goToOriginal, ...(config.forwardingEnabled ? { open: openForward } : {}) }),
+    [goToOriginal, openForward],
+  );
   const cancelEdit = useCallback(() => {
     setEditingId(undefined);
   }, []);
@@ -1421,6 +1556,18 @@ function ChannelView({
     openThreadById(threadRequest.threadId, threadRequest.rootMessageId, threadRequest.rootMessageId);
     onThreadRequestHandled();
   }, [threadRequest, channel.id, openThreadById, onThreadRequestHandled]);
+  // The original of a forwarded copy, chosen from another (or this) conversation: shown once, when the messages are there.
+  const messagesReady = query.data !== undefined;
+  useEffect(() => {
+    if (!jumpRequest || jumpRequest.conversationId !== channel.id || !messagesReady) return;
+    onJumpRequestHandled();
+    if (jumpRequest.threadId !== undefined && jumpRequest.rootMessageId !== undefined) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      openThreadById(jumpRequest.threadId, jumpRequest.rootMessageId, jumpRequest.rootMessageId);
+    } else {
+      listRef.current?.jumpTo(jumpRequest.messageId);
+    }
+  }, [jumpRequest, channel.id, messagesReady, onJumpRequestHandled, openThreadById]);
   const closeThread = useCallback((returnFocus: boolean) => {
     const opener = threadOpener.current;
     setThread(undefined);
@@ -1719,6 +1866,7 @@ function ChannelView({
             reacting={reacting}
             pinning={pinning}
             threading={threading}
+            forwarding={forwarding}
             onViewed={readOn ? viewed : undefined}
             newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
             onMarkUnread={readOn ? markUnread : undefined}
@@ -1726,7 +1874,9 @@ function ChannelView({
             detached={detached}
             onJumpToLatest={jumpToLatest}
             onJumpUnloaded={
-              config.messageReplyEnabled || config.messagePinsEnabled || readOn ? jumpUnloaded : undefined
+              config.messageReplyEnabled || config.messagePinsEnabled || config.forwardingEnabled || readOn
+                ? jumpUnloaded
+                : undefined
             }
             quotesJumpUnloaded={config.messageReplyEnabled}
             ref={listRef}
@@ -1777,6 +1927,26 @@ function ChannelView({
             setDeleting(undefined);
           }}
         />
+      )}
+      {forwardOf !== undefined && config.forwardingEnabled && (
+        <Suspense fallback={null}>
+          <ForwardDialog
+            api={api}
+            orgId={orgId}
+            message={forwardOf}
+            conversations={forwardTargets}
+            ownAccountId={ownAccountId}
+            sourceName={name}
+            nameOf={nameOf}
+            onClose={() => {
+              setForwardOf(undefined);
+            }}
+            onForwarded={(result) => {
+              setForwardOf(undefined);
+              onForwarded(result);
+            }}
+          />
+        </Suspense>
       )}
       {archived ? (
         <p className="bm-archived">{t('archivedBanner')}</p>

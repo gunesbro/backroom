@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { forgetSeqs, lastSeenSeq, rememberSeq } from './seq-memory';
-import { normalizeMessageText, truncateQuote, turkishSince } from './text';
+import { normalizeMessageText, truncateQuote, turkishLocativeKi, turkishSince } from './text';
 
 describe('normalizeMessageText', () => {
   it('NormalizeMessageText_WithLineEndingsAndSpaces_MatchesTheServer', () => {
@@ -97,5 +97,22 @@ describe('turkishSince', () => {
     ['today', "today'den beri"],
   ])('TurkishSince_Of%s_Gives%s', (time, expected) => {
     expect(turkishSince(time)).toBe(expected);
+  });
+});
+
+describe('turkishLocativeKi', () => {
+  it.each([
+    ['duyurular', 'daki'],
+    ['tasarım-ekibi', 'deki'],
+    ['genel', 'deki'],
+    ['kitap', 'taki'],
+    ['Proje', 'deki'],
+    ['İş', 'teki'],
+    ['okul', 'daki'],
+    ['ürün', 'deki'],
+    ['kanal2', 'daki'],
+    ['xyz', 'daki'],
+  ])('TurkishLocativeKi_Of%s_Gives%s', (name, expected) => {
+    expect(turkishLocativeKi(name)).toBe(expected);
   });
 });

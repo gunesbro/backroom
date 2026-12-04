@@ -437,6 +437,31 @@ describe('createMessagingApi edit and delete', () => {
     ]);
   });
 
+  it.each([
+    [201, true],
+    [200, false],
+  ])('ForwardMessage_WhenAnswered%s_PostsTheBodyAndReportsCreated%s', async (status, created) => {
+    const copies = [{ conversationId: 'c1', messageId: 'm2', seq: 3, epoch: 'e1' }];
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ copies }, { status })));
+
+    const answer = await api.forwardMessage('o', 'm1', {
+      targets: [{ conversationId: 'c1' }, { accountIds: ['a1'] }],
+      note: [{ type: 'paragraph', children: [{ type: 'text', text: 'Look' }] }],
+      clientRequestId: 'r1',
+    });
+
+    expect(answer).toEqual({ copies, created });
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(`${base}/messages/m1/forward`);
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(fetchSpy.mock.calls[0]?.[1]?.body as string)).toEqual({
+      targets: [{ conversationId: 'c1' }, { accountIds: ['a1'] }],
+      note: [{ type: 'paragraph', children: [{ type: 'text', text: 'Look' }] }],
+      clientRequestId: 'r1',
+    });
+  });
+
   it('PinAndUnpin_SendPutAndDeleteToThePinRoute', async () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
