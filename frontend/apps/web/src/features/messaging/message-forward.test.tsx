@@ -19,7 +19,7 @@ import { Workspace } from './workspace';
 
 // Forwarding (Phase 2, step 16): the action, the dialog, the copy in the list and its live updates, against a fake cell.
 
-const flags = vi.hoisted(() => ({ forwarding: true, readState: false }));
+const flags = vi.hoisted(() => ({ forwarding: true, readState: false, threads: false, pins: false }));
 /** How many times each message body was drawn, by its text (a row drawn again draws its body again). */
 const drawn = vi.hoisted(() => new Map<string, number>());
 
@@ -47,6 +47,12 @@ vi.mock('@/config', async (importOriginal) => {
       },
       get readStateEnabled() {
         return flags.readState;
+      },
+      get threadsEnabled() {
+        return flags.threads;
+      },
+      get messagePinsEnabled() {
+        return flags.pins;
       },
     },
   };
@@ -243,7 +249,8 @@ function fakeApi(
 beforeAll(async () => {
   // jsdom has no layout: the log is 400 px tall, a row 40 px, and scrollTop can be set.
   const tops = new WeakMap<Element, number>();
-  const isLog = (element: Element) => element.getAttribute('role') === 'feed';
+  const isLog = (element: Element) =>
+    element.getAttribute('role') === 'feed' || element.classList.contains('bm-pins__scroll');
   Object.defineProperties(HTMLElement.prototype, {
     offsetHeight: {
       configurable: true,
@@ -261,7 +268,9 @@ beforeAll(async () => {
     scrollHeight: {
       configurable: true,
       get: function (this: HTMLElement) {
-        return isLog(this) ? Number.parseInt(this.querySelector('ol')?.style.height ?? '0', 10) : 0;
+        return isLog(this)
+          ? Number.parseInt(this.querySelector<HTMLElement>('ol, ul')?.style.height ?? '0', 10)
+          : 0;
       },
     },
     scrollTop: {
@@ -280,6 +289,8 @@ beforeAll(async () => {
 beforeEach(() => {
   flags.forwarding = true;
   flags.readState = false;
+  flags.threads = false;
+  flags.pins = false;
   drawn.clear();
 });
 
@@ -882,6 +893,97 @@ describe('Forwarded copy', () => {
     const results = await axe.run(log, { rules: NO_CONTRAST });
 
     expect(results.violations.map((violation) => violation.id)).toEqual([]);
+  });
+});
+
+describe('Copies in the thread and pins panels', () => {
+  const summary = { threadId: 't-1', replyCount: 1, lastReplyAt: '2026-11-22T10:30:00Z' };
+  const reply = message(5, { id: 'r-5', seq: 1, text: 'the reply', blocks: paragraph('the reply') });
+
+  it('ThreadRoot_WhichIsACopy_ShowsTheForwardedContentAndNoEditedLabel', async () => {
+    flags.threads = true;
+    renderWorkspace(
+      fakeApi({}, [
+        message(1),
+        copy(
+          2,
+          {},
+          {
+            thread: summary,
+            editedAt: '2026-11-22T10:20:00Z',
+            text: 'Look at this',
+            noteBlocks: paragraph('Look at this'),
+          },
+        ),
+      ]),
+    );
+    const log = await openLog();
+
+    fireEvent.click(await within(log).findByRole('button', { name: /1 reply/u }));
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+
+    const root = panel.querySelector<HTMLElement>('.bm-thread__root') as HTMLElement;
+    expect(within(root).getByText('Look at this')).toBeInTheDocument();
+    expect(within(root).getByRole('group', { name: /Forwarded/u })).toBeInTheDocument();
+    expect(within(root).getByText('Release is ready.')).toBeInTheDocument();
+    expect(within(root).queryByText(/edited/iu)).not.toBeInTheDocument();
+  });
+
+  it('PinsPanel_WithCopies_ShowsTheNoteAndTheOriginalTextOrTheDeletedText', async () => {
+    flags.pins = true;
+    const pinned = { by: VELI_ID, at: '2026-11-22T10:40:00Z' };
+    const noted = copy(2, {}, { pinned, text: 'Look at this' });
+    const gone = copy(4, { deleted: true, blocks: undefined, text: undefined }, { pinned });
+    renderWorkspace(
+      fakeApi({ listPins: vi.fn(() => Promise.resolve({ messages: [noted, gone], next: null })) }, [
+        message(1),
+        noted,
+        message(3, { pinned: null }),
+        gone,
+      ]),
+    );
+    await openLog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Pinned' }));
+    const panel = await screen.findByRole('complementary', { name: 'Pinned messages' });
+
+    await waitFor(() => {
+      expect(panel.textContent).toContain('Look at this · Release is ready.');
+    });
+    expect(panel.textContent).toContain('The forwarded message was deleted by its owner.');
+  });
+
+  it('GoToOriginal_OfAReplyInAThread_OpensThePanelAndMarksTheReply', async () => {
+    flags.threads = true;
+    const root = message(1, { thread: summary });
+    const link = {
+      originalMessageId: 'r-5',
+      originalConversationId: GENERAL.id,
+      threadId: 't-1',
+      rootMessageId: 'm-1',
+    };
+    const api = fakeApi(
+      {
+        listMessages: vi.fn((_org: string, conversationId: string) =>
+          Promise.resolve({
+            messages: conversationId === 't-1' ? [reply] : [copy(2, link), root].reverse(),
+            next: null,
+          }),
+        ),
+      },
+      [],
+    );
+    renderWorkspace(api);
+    const log = await openLog();
+
+    fireEvent.click(within(log).getByRole('button', { name: 'Go to original message' }));
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+
+    await waitFor(() => {
+      expect(within(panel).getByText('the reply').closest('[role="article"]')).toHaveClass(
+        'bm-message--flash',
+      );
+    });
   });
 });
 
