@@ -36,7 +36,7 @@ public sealed class ForwardQueryTests(PostgresDatabase database, KeycloakRealm k
         await using (var connection = new NpgsqlConnection(Database.SuperuserConnectionString))
         {
             await connection.OpenAsync(CancellationToken);
-            await using (var analyze = new NpgsqlCommand("ANALYZE messaging.messages; ANALYZE messaging.conversations; ANALYZE messaging.conversation_members", connection))
+            await using (var analyze = new NpgsqlCommand("ANALYZE messaging.messages; ANALYZE messaging.conversations; ANALYZE messaging.conversation_members; SET enable_seqscan = off", connection))
             {
                 await analyze.ExecuteNonQueryAsync(CancellationToken);
             }
@@ -117,6 +117,16 @@ public sealed class ForwardQueryTests(PostgresDatabase database, KeycloakRealm k
         var (organizationId, general, other, alice, _) = await TwoChannelsAsync();
         var original = (await SendMessageAsync(organizationId, general, Alice, "x"))["id"]!.GetValue<Guid>();
         await SeedCopiesAsync(organizationId, other, alice, original, 100);
+
+        // Ordinary messages around the copies, so the forward index is the selective one, as in a real cell. With only
+        // the copies in the table, any partial index over live messages is as good and the plan is a coin toss.
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
+            SELECT gen_random_uuid(), $1, $2, 2000 + g, 2000 + g, $3, gen_random_uuid(), 'o', '[]', now() FROM generate_series(1, 5000) AS g
+            """,
+            organizationId, other, alice);
+        await ExecuteAsync("UPDATE messaging.conversations SET change_seq = 7000, last_message_seq = 7000 WHERE id = $1", other);
         await using var connection = new NpgsqlConnection(Database.SuperuserConnectionString);
         await connection.OpenAsync(CancellationToken);
         foreach (var statement in new[] { "ANALYZE messaging.messages", "SET enable_seqscan = off" })
