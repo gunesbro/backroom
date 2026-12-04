@@ -14,6 +14,7 @@ using Backroom.BuildingBlocks.Presentation.Organizations;
 using Backroom.BuildingBlocks.Presentation.Persistence;
 using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
+using Backroom.Modules.Messaging.Application.Forwarding;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
 using Backroom.Modules.Messaging.Application.Sync;
@@ -73,6 +74,12 @@ public static class MessagingEndpoints
             .PublishLiveEventsAfterCommit()
             .InOrganization()
             .RequireRateLimiting(MessageDeleteRateLimitPolicy.Name);
+        // Forwarding (behind Features:Forwarding): 10 calls a minute per account and organization, checked before the request is read.
+        endpoints.MapPost("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}/forward", ForwardMessageAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(ForwardRateLimitPolicy.Name)
+            .WithMetadata(new RequestSizeLimitAttribute(MaxSendMessageRequestBytes));
         // Reactions (behind Features:MessageReactions): one limit for adding and removing, 30 per 10 seconds per account and organization.
         endpoints.MapPut("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}/reactions/{emoji}", AddReactionAsync)
             .PublishLiveEventsAfterCommit()
@@ -166,6 +173,7 @@ public static class MessagingEndpoints
             options.AddPolicy<string, SendRateLimitPolicy>(SendRateLimitPolicy.Name);
             options.AddPolicy<string, MessageEditRateLimitPolicy>(MessageEditRateLimitPolicy.Name);
             options.AddPolicy<string, MessageDeleteRateLimitPolicy>(MessageDeleteRateLimitPolicy.Name);
+            options.AddPolicy<string, ForwardRateLimitPolicy>(ForwardRateLimitPolicy.Name);
             options.AddPolicy<string, ReactionRateLimitPolicy>(ReactionRateLimitPolicy.Name);
             options.AddPolicy<string, MessagePinRateLimitPolicy>(MessagePinRateLimitPolicy.Name);
             options.AddPolicy<string, MarkAllReadRateLimitPolicy>(MarkAllReadRateLimitPolicy.Name);
@@ -186,6 +194,62 @@ public static class MessagingEndpoints
     {
         var result = await messages.DeleteAsync(account.AccountId, messageId, cancellationToken);
         return result.Error == MessageService.EpochUnconfirmed ? EpochUnconfirmed(httpContext) : result.ToHttpResult();
+    }
+
+    private static async Task<IResult> ForwardMessageAsync(
+        Guid messageId, ForwardMessageRequest request, ICurrentAccount account, ForwardService forwards, HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var targets = request.Targets?.Select(target => target is null ? null : new ForwardTargetInput(target.ConversationId, target.AccountIds)).ToList();
+        var result = await forwards.ForwardAsync(account.AccountId, messageId, targets, request.Note, request.ClientRequestId, cancellationToken);
+        if (result.Refusal is { } refusal)
+        {
+            return refusal.Error == MessageService.EpochUnconfirmed ? EpochUnconfirmed(httpContext) : ForwardRefused(refusal);
+        }
+
+        var outcome = result.Outcome!;
+        var response = new ForwardedCopiesResponse([.. outcome.Copies.Select(copy => new ForwardedCopyResponse(copy.ConversationId, copy.MessageId, copy.Seq, outcome.Epoch))]);
+        return outcome.Created ? TypedResults.Created((string?)null, response) : TypedResults.Ok(response);
+    }
+
+    // The error as the other routes answer it; a refused target names its index in the request and a full original how many copies it still takes.
+    private static IResult ForwardRefused(ForwardRefusal refusal)
+    {
+        if (refusal.Error.RetryAfter is null && refusal.TargetIndex is null && refusal.Remaining is null)
+        {
+            return refusal.Error.ToProblem();
+        }
+
+        var extensions = new Dictionary<string, object?>(StringComparer.Ordinal) { [ErrorResults.CodeExtension] = refusal.Error.Code };
+        if (refusal.Error.Reason is { } reason)
+        {
+            extensions[ErrorResults.ReasonExtension] = reason;
+        }
+
+        if (refusal.TargetIndex is { } index)
+        {
+            extensions["target"] = index;
+        }
+
+        if (refusal.Remaining is { } remaining)
+        {
+            extensions["remaining"] = remaining;
+        }
+
+        var problem = TypedResults.Problem(statusCode: refusal.Error.Kind.ToStatusCode(), detail: refusal.Error.Description, extensions: extensions);
+        return refusal.Error.RetryAfter is { } retryAfter ? new RetryAfterProblem(problem, retryAfter) : problem;
+    }
+
+    // A problem with Retry-After (whole seconds, rounded up), for a refusal that also names its target (the DM brake).
+    private sealed class RetryAfterProblem(Microsoft.AspNetCore.Http.HttpResults.ProblemHttpResult problem, TimeSpan retryAfter) : IResult, Microsoft.AspNetCore.Http.IStatusCodeHttpResult
+    {
+        public int? StatusCode => problem.StatusCode;
+
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            ArgumentNullException.ThrowIfNull(httpContext);
+            httpContext.Response.Headers.RetryAfter = ((long)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return problem.ExecuteAsync(httpContext);
+        }
     }
 
     private static async Task<IResult> AddReactionAsync(
@@ -513,16 +577,20 @@ public static class MessagingEndpoints
     private static ThreadSummaryResponse? ToThread(ThreadSummary? thread) =>
         thread is null ? null : new(thread.ThreadId, thread.ReplyCount, thread.LastReplyAt, thread.Following);
 
+    private static ForwardResponse? ToForward(ForwardView? view) => view is null
+        ? null
+        : new(new ForwardSourceResponse(view.SourceKind, view.SourceName), view.Deleted, view.OriginalMessageId, view.OriginalConversationId, view.ThreadId, view.RootMessageId, view.AuthorAccountId, view.Blocks, view.Text, view.CreatedAt);
+
     private static BroadcastOfResponse? ToBroadcast(BroadcastReference? reference) =>
         reference is null ? null : new(reference.MessageId, reference.ThreadId, reference.RootMessageId);
 
     // A tombstone answers with its numbers and times only (docs/adr/0011): no author, no client id, no content; a deleted root keeps its
     // thread summary, so its thread stays reachable (docs/contracts/phase-2.md, flow 2: deleting a root keeps its thread under a tombstone).
     private static MessageResponse ToResponse(MessageEntry message) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf))
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks)
         : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 
     private static SentMessageResponse ToResponse(MessageEntry message, string epoch) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf))
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks)
         : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, epoch, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 }

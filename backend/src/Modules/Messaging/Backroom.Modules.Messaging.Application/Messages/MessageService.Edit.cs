@@ -31,6 +31,9 @@ internal sealed partial class MessageService
     public static readonly Error MessageDeleted =
         Error.Conflict("messaging.message_deleted", "The message has been deleted.");
 
+    public static readonly Error NotEditable =
+        Error.Conflict("messaging.message_not_editable", "A forwarded message cannot be edited.");
+
     public static readonly Error EditUnavailable =
         Error.Forbidden("messaging.message_edit_unavailable", "Editing and deleting messages is not available yet.");
 
@@ -70,6 +73,12 @@ internal sealed partial class MessageService
         if (head.Deleted)
         {
             return MessageDeleted;
+        }
+
+        // A copy shows its original's content (Phase 2 step 16); only its note could change, which a forward does not offer.
+        if (head.ForwardOfMessageId is not null)
+        {
+            return NotEditable;
         }
 
         // Writes need the right to post: an open membership in a conversation that is not archived.

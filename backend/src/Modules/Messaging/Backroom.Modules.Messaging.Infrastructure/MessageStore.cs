@@ -17,7 +17,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // A thread_broadcast row (Phase 2 step 12) stores no content: its text, blocks, edit time, reactions and pin are its reply's (b), read
     // here by one more LEFT JOIN on the primary key, so the row shows the reply as it is now and still costs no second statement. A root
     // carries its thread summary (thread_id, reply_count, last_reply_at) in its own row.
-    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, COALESCE(b.text, m.text), m.created_at, m.deleted_at, COALESCE(b.blocks, m.blocks), COALESCE(b.edited_at, m.edited_at), m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(COALESCE(qb.text, q.text), 400), COALESCE(b.reaction_summary, m.reaction_summary), COALESCE(pb.pinned_by, pn.pinned_by), COALESCE(pb.pinned_at, pn.pinned_at), m.kind, m.thread_id, m.reply_count, m.last_reply_at, m.broadcast_of_message_id, b.conversation_id, COALESCE(NOT tf.unfollowed, false), rc.root_message_id";
+    private const string Columns = "m.id, m.seq, m.version_seq, m.client_message_id, m.author_account_id, COALESCE(b.text, m.text), m.created_at, m.deleted_at, COALESCE(b.blocks, m.blocks), COALESCE(b.edited_at, m.edited_at), m.reply_to_message_id, q.id, q.deleted_at, q.author_account_id, left(COALESCE(qb.text, q.text, ''), 400), COALESCE(b.reaction_summary, m.reaction_summary), COALESCE(pb.pinned_by, pn.pinned_by), COALESCE(pb.pinned_at, pn.pinned_at), m.kind, m.thread_id, m.reply_count, m.last_reply_at, m.broadcast_of_message_id, b.conversation_id, COALESCE(NOT tf.unfollowed, false), rc.root_message_id, m.forward_of_message_id, m.forward_note_blocks";
 
     // A quote of a thread_broadcast row quotes its reply (qb): the reply's current text; a row is deleted together with its reply.
     private const string QuoteJoin = "LEFT JOIN messaging.messages q ON q.id = m.reply_to_message_id LEFT JOIN messaging.messages qb ON qb.id = q.broadcast_of_message_id LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id";
@@ -120,7 +120,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     // The message, its conversation's parent (a reply in a thread) and its reference row in the parent ("also send to channel"): primary-key
     // probes and one probe of messages_broadcast_of_idx.
     private const string HeadSql = """
-        SELECT m.conversation_id, m.author_account_id, m.deleted_at IS NOT NULL, m.kind, m.thread_id, m.broadcast_of_message_id, c.parent_conversation_id, r.id
+        SELECT m.conversation_id, m.author_account_id, m.deleted_at IS NOT NULL, m.kind, m.thread_id, m.broadcast_of_message_id, c.parent_conversation_id, r.id, m.forward_of_message_id
         FROM messaging.messages m
         JOIN messaging.conversations c ON c.id = m.conversation_id
         LEFT JOIN messaging.messages r ON r.broadcast_of_message_id = m.id
@@ -178,7 +178,7 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
              erased_reactions AS (DELETE FROM messaging.reactions WHERE message_id = $1),
              erased_pins AS (DELETE FROM messaging.pins WHERE message_id = $1)
         UPDATE messaging.messages
-        SET text = NULL, blocks = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
+        SET text = NULL, blocks = NULL, forward_note_blocks = NULL, forward_of_message_id = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
         WHERE id = $1 AND deleted_at IS NULL
         """;
 
@@ -283,6 +283,158 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id
         WHERE m.id = ANY($1) AND m.deleted_at IS NULL AND COALESCE(b.text, m.text) IS NOT NULL
         """;
+
+    // A forwarded copy (Phase 2 step 16): no content of the original, only the note (text and blocks) and the link to the original. The number
+    // is a new message's.
+    private const string AddForwardSql = """
+        INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, forward_note_blocks, created_at, forward_of_message_id)
+        VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10)
+        ON CONFLICT (conversation_id, author_account_id, client_message_id) DO NOTHING
+        RETURNING id
+        """;
+
+    // The originals of a page of copies, with the reader's access to each, in one statement of primary-key probes (the conversation whose rule applies
+    // is the parent of a thread, as in ReadableConversationsSql). A page has at most 100 copies, so at most 100 ids.
+    private const string ForwardOriginsSql = """
+        SELECT o.id, o.conversation_id, o.author_account_id, o.created_at, o.deleted_at IS NOT NULL, o.text, o.blocks,
+               COALESCE(pc.kind, oc.kind), COALESCE(pc.name, oc.name), oc.parent_conversation_id, oc.root_message_id,
+               (COALESCE(pc.kind, oc.kind) = 'public_channel' OR EXISTS (
+                   SELECT 1 FROM messaging.conversation_members cm
+                   WHERE cm.org_id = o.org_id AND cm.conversation_id = COALESCE(oc.parent_conversation_id, oc.id) AND cm.account_id = $2 AND cm.left_at IS NULL))
+        FROM messaging.messages o
+        JOIN messaging.conversations oc ON oc.org_id = o.org_id AND oc.id = o.conversation_id
+        LEFT JOIN messaging.conversations pc ON pc.org_id = oc.org_id AND pc.id = oc.parent_conversation_id
+        WHERE o.id = ANY($1)
+        """;
+
+    // Retried forwards: the derived client message ids on the unique index (conversation_id, author_account_id, client_message_id).
+    private const string FindCopiesSql = """
+        SELECT m.conversation_id, m.id, m.seq
+        FROM unnest($2::uuid[], $3::uuid[]) AS t(conversation_id, client_message_id)
+        JOIN messaging.messages m ON m.conversation_id = t.conversation_id AND m.author_account_id = $1 AND m.client_message_id = t.client_message_id
+        WHERE m.forward_of_message_id = $4 OR m.deleted_at IS NOT NULL
+        """;
+
+    // messages_forward_idx (partial, live copies), stopping at the cap plus one.
+    private const string CountLiveCopiesSql = """
+        SELECT count(*)::integer FROM (
+            SELECT 1 FROM messaging.messages WHERE org_id = $1 AND forward_of_message_id = $2 AND deleted_at IS NULL LIMIT 101) AS copies
+        """;
+
+    // Keyset on (conversation_id, id), the order the row locks are taken in; messages_forward_idx serves it.
+    private const string ListLiveCopiesSql = """
+        SELECT id, conversation_id, text
+        FROM messaging.messages
+        WHERE org_id = $1 AND forward_of_message_id = $2 AND deleted_at IS NULL AND (conversation_id, id) > ($3, $4)
+        ORDER BY conversation_id, id
+        LIMIT $5
+        """;
+
+    // The class "FWDM" in ASCII; the key is the original's id.
+    private const string LockOriginalSql = "SELECT pg_advisory_xact_lock($1, hashtext($2::text))";
+
+    private const int ForwardLockClass = 0x46_57_44_4D;
+
+
+    public async Task<bool> AddForwardAsync(NewForward copy, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(copy);
+        await using var command = new NpgsqlCommand(AddForwardSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = copy.Id });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = copy.OrgId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = copy.ConversationId });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = copy.Seq });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = copy.AuthorAccountId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = copy.ClientMessageId });
+        command.Parameters.Add(new NpgsqlParameter<string?> { TypedValue = copy.Text });
+        command.Parameters.Add(new NpgsqlParameter<string?> { NpgsqlDbType = NpgsqlDbType.Jsonb, TypedValue = copy.NoteBlocks });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = copy.CreatedAt });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = copy.OriginalMessageId });
+        return await command.ExecuteScalarAsync(cancellationToken) is Guid;
+    }
+
+    public async Task<IReadOnlyList<ForwardOrigin>> ListForwardOriginsAsync(IReadOnlyCollection<Guid> originalIds, Guid readerAccountId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(originalIds);
+        await using var command = new NpgsqlCommand(ForwardOriginsSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. originalIds] });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = readerAccountId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var found = new List<ForwardOrigin>(originalIds.Count);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var deleted = reader.GetBoolean(4);
+            found.Add(new ForwardOrigin(
+                reader.GetGuid(0),
+                reader.GetGuid(1),
+                reader.GetGuid(2),
+                reader.GetFieldValue<DateTimeOffset>(3),
+                deleted,
+                !deleted && !reader.IsDBNull(5) ? reader.GetString(5) : null,
+                !deleted && !reader.IsDBNull(6) ? reader.GetString(6) : null,
+                reader.GetString(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8),
+                reader.IsDBNull(9) ? null : reader.GetGuid(9),
+                reader.IsDBNull(10) ? null : reader.GetGuid(10),
+                reader.GetBoolean(11)));
+        }
+
+        return found;
+    }
+
+    public async Task<IReadOnlyList<ForwardedCopyRef>> FindCopiesAsync(
+        Guid authorAccountId, Guid originalId, IReadOnlyList<Guid> conversationIds, IReadOnlyList<Guid> clientMessageIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(conversationIds);
+        ArgumentNullException.ThrowIfNull(clientMessageIds);
+        await using var command = new NpgsqlCommand(FindCopiesSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = authorAccountId });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. conversationIds] });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. clientMessageIds] });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = originalId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var found = new List<ForwardedCopyRef>(conversationIds.Count);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            found.Add(new ForwardedCopyRef(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2)));
+        }
+
+        return found;
+    }
+
+    public async Task<int> CountLiveCopiesAsync(Guid organizationId, Guid originalId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(CountLiveCopiesSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = originalId });
+        return (int)(await command.ExecuteScalarAsync(cancellationToken) ?? 0);
+    }
+
+    public async Task<IReadOnlyList<ForwardedCopy>> ListLiveCopiesAsync(Guid organizationId, Guid originalId, Guid afterConversationId, Guid afterId, int count, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ListLiveCopiesSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = originalId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = afterConversationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = afterId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var copies = new List<ForwardedCopy>(Math.Min(count, 101));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            copies.Add(new ForwardedCopy(reader.GetGuid(0), reader.GetGuid(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+        }
+
+        return copies;
+    }
+
+    public async Task LockOriginalAsync(Guid originalId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(LockOriginalSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = ForwardLockClass });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = originalId.ToString("D") });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
 
     public async Task<string?> AddAsync(NewMessage message, CancellationToken cancellationToken)
     {
@@ -391,7 +543,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
                 reader.IsDBNull(4) ? null : reader.GetGuid(4),
                 reader.IsDBNull(5) ? null : reader.GetGuid(5),
                 reader.IsDBNull(6) ? null : reader.GetGuid(6),
-                reader.IsDBNull(7) ? null : reader.GetGuid(7))
+                reader.IsDBNull(7) ? null : reader.GetGuid(7),
+                reader.IsDBNull(8) ? null : reader.GetGuid(8))
             : null;
     }
 
@@ -694,14 +847,19 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
     private static MessageEntry Read(NpgsqlDataReader reader)
     {
         DateTimeOffset? deletedAt = reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7);
+
+        // A forwarded copy stores no content of its original (Phase 2 step 16): its text is the note's (empty without one), its blocks are empty, and
+        // the original's content comes with the page (ForwardView), per reader.
+        Guid? forwardOf = reader.IsDBNull(26) ? null : reader.GetGuid(26);
+        var isCopy = deletedAt is null && forwardOf is not null;
         return new MessageEntry(
             reader.GetGuid(0),
             reader.GetInt64(1),
             reader.GetInt64(2),
             reader.GetGuid(3),
             reader.GetGuid(4),
-            deletedAt is null && !reader.IsDBNull(5) ? reader.GetString(5) : null,
-            deletedAt is null && !reader.IsDBNull(8) ? reader.GetString(8) : null,
+            deletedAt is null && !reader.IsDBNull(5) ? reader.GetString(5) : isCopy ? string.Empty : null,
+            deletedAt is null && !reader.IsDBNull(8) ? reader.GetString(8) : isCopy ? "[]" : null,
             reader.GetFieldValue<DateTimeOffset>(6),
             deletedAt,
             deletedAt is null && !reader.IsDBNull(9) ? reader.GetFieldValue<DateTimeOffset>(9) : null,
@@ -711,6 +869,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
             reader.GetString(18),
             reader.IsDBNull(19) ? null : new ThreadSummary(reader.GetGuid(19), reader.GetInt32(20), reader.IsDBNull(21) ? null : reader.GetFieldValue<DateTimeOffset>(21), reader.GetBoolean(24)),
             // A reference row whose thread row is missing (impossible under the foreign key) loses broadcastOf.
-            deletedAt is null && !reader.IsDBNull(22) && !reader.IsDBNull(23) && !reader.IsDBNull(25) ? new BroadcastReference(reader.GetGuid(22), reader.GetGuid(23), reader.GetGuid(25)) : null);
+            deletedAt is null && !reader.IsDBNull(22) && !reader.IsDBNull(23) && !reader.IsDBNull(25) ? new BroadcastReference(reader.GetGuid(22), reader.GetGuid(23), reader.GetGuid(25)) : null,
+            isCopy ? forwardOf : null,
+            isCopy && !reader.IsDBNull(27) ? reader.GetString(27) : null);
     }
 }

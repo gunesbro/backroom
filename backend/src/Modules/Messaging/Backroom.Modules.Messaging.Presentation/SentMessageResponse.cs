@@ -20,4 +20,6 @@ public sealed record SentMessageResponse(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PinResponse? Pinned = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ThreadSummaryResponse? Thread = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BroadcastOfResponse? BroadcastOf = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BroadcastOfResponse? BroadcastOf = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ForwardResponse? Forward = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(RawJsonConverter))] string? NoteBlocks = null);
