@@ -21,7 +21,8 @@ public sealed record SyncConversationResponse(
     long ChangeSeq,
     long LastMessageSeq,
     bool Archived,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SyncReadStateResponse? ReadState = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SyncReadStateResponse? ReadState = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PrefsResponse? Prefs = null);
 
 /// <summary>A page of the delta; <paramref name="Cursor"/> is set on the last page only.</summary>
 public sealed record SyncDeltaResponse(
@@ -31,7 +32,8 @@ public sealed record SyncDeltaResponse(
     string? Next,
     string? Cursor,
     bool Pending,
-    bool Degraded);
+    bool Degraded,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SectionResponse>? Sections = null);
 
 /// <summary>A conversation in the snapshot: the item of the conversation list plus its counters and the archive flag.</summary>
 public sealed record SnapshotConversationResponse(
@@ -43,7 +45,8 @@ public sealed record SnapshotConversationResponse(
     long LastMessageSeq,
     bool Archived,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SyncReadStateResponse? ReadState = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? ParticipantAccountIds = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? ParticipantAccountIds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PrefsResponse? Prefs = null);
 
 /// <summary>A mention of the person after their read position.</summary>
 public sealed record OpenMentionResponse(Guid ConversationId, Guid MessageId, long Seq);
@@ -55,4 +58,5 @@ public sealed record SyncSnapshotResponse(
     IReadOnlyList<SnapshotConversationResponse> Conversations,
     string? Next,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<FollowedThreadResponse>? FollowedThreads = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<OpenMentionResponse>? OpenMentions = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<OpenMentionResponse>? OpenMentions = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SectionResponse>? Sections = null);

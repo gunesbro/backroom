@@ -1,0 +1,178 @@
+using System.Collections.Concurrent;
+using System.Text;
+using Backroom.Modules.Messaging.Application.Conversations;
+
+namespace Backroom.Modules.Messaging.Infrastructure;
+
+/// <summary>What changes the list statement: everything else is a parameter. A finite set (the filters are fixed strings), so the statements are cached.</summary>
+internal readonly record struct ListShape(
+    bool Archived, bool ReadState, bool Participants, bool Prefs, string? Filter, bool HasKind, bool HasParticipantFilter);
+
+/// <summary>A list statement and the numbers of its optional parameters (0 = the statement has none); $1 to $5 are always the account's organization, the account, the keyset and the count.</summary>
+internal sealed record BuiltList(string Sql, int NowParameter, int KindParameter, int ParticipantsParameter);
+
+/// <summary>
+/// The conversation list statement (docs/contracts/phase-2.md, "Server details (step 17)"; docs/adr/0011): one keyset page of the person's open memberships
+/// joined to their conversations by primary key, newest message first. Built from fixed text only; every value is a parameter.
+/// <list type="bullet">
+/// <item>The prefs (<c>conversation_prefs</c>, a primary-key probe per membership) join the page's own query, so the filters and the default list's "hidden"
+/// rule run before the <c>LIMIT</c>; no row per conversation is read afterwards.</item>
+/// <item>The read state and unread count follow the page (one probe and one capped index-only count per row of the page, the plan of step 11). The
+/// <c>unread</c> filter needs the exact count before the limit: its candidates (those whose newest message is past the read position, at most 10,000, the
+/// membership limit) are counted lazily in list order and the walk stops at the page size.</item>
+/// <item>The read position is an output column of a subquery that cannot be flattened (a limited one) so that row-level security lets it into the index
+/// condition of the count.</item>
+/// </list>
+/// Output columns: id, kind, name, created_at, sort_at; then (read state) last_read_seq, version, unread; then (prefs) section_id, starred, muted,
+/// muted_until, muted_forever, hidden; then (participants) the other members.
+/// </summary>
+internal static class ConversationListSql
+{
+    /// <summary>The membership limit (docs/contracts/phase-2.md): the candidates of the <c>unread</c> filter never exceed it.</summary>
+    private const int MaxMemberships = 10_000;
+
+    private static readonly ConcurrentDictionary<ListShape, BuiltList> s_cache = new();
+
+    public static BuiltList For(ListShape shape) => s_cache.GetOrAdd(shape, Build);
+
+    public static ListShape ShapeOf(ConversationListQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return new ListShape(
+            query.Archived, query.WithReadState, query.WithParticipants, query.WithPrefs, query.WithPrefs ? query.Filter : null,
+            query.WithPrefs && query.Kind is not null, query.WithPrefs && query.ParticipantIds is not null);
+    }
+
+    private static BuiltList Build(ListShape shape)
+    {
+        var next = 6;
+        var now = shape.Prefs ? next++ : 0;
+        var kind = shape.HasKind ? next++ : 0;
+        var participants = shape.HasParticipantFilter ? next++ : 0;
+        var unreadFilter = string.Equals(shape.Filter, ConversationFilters.Unread, StringComparison.Ordinal);
+
+        // The page's own query: memberships, conversations, prefs; the read state too for the unread filter.
+        var inner = new StringBuilder("SELECT c.id, c.kind, c.name, c.created_at, COALESCE(c.last_message_at, c.created_at) AS sort_at, c.last_message_seq, m.joined_seq");
+        if (shape.Prefs)
+        {
+            inner.Append(CultureInfoless(", pr.section_id, COALESCE(pr.starred, false) AS starred, COALESCE(pr.muted_until > $", now, ", false) AS muted, "
+                + "CASE WHEN isfinite(pr.muted_until) AND pr.muted_until > $", now, " THEN pr.muted_until END AS muted_until, "
+                + "COALESCE(pr.muted_until = 'infinity'::timestamptz, false) AS muted_forever, "
+                + "COALESCE(pr.hidden_until_seq IS NOT NULL AND c.last_message_seq <= pr.hidden_until_seq, false) AS hidden"));
+        }
+
+        if (unreadFilter)
+        {
+            inner.Append(", COALESCE(r.last_read_seq, m.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version");
+        }
+
+        inner.Append("""
+
+             FROM messaging.conversation_members m
+             JOIN messaging.conversations c ON c.org_id = m.org_id AND c.id = m.conversation_id
+            """);
+        if (shape.Prefs)
+        {
+            inner.Append("\n LEFT JOIN messaging.conversation_prefs pr ON pr.org_id = m.org_id AND pr.account_id = m.account_id AND pr.conversation_id = c.id");
+        }
+
+        if (unreadFilter)
+        {
+            inner.Append("\n LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = c.id");
+        }
+
+        inner.Append("\n WHERE m.org_id = $1 AND m.account_id = $2 AND m.left_at IS NULL AND c.kind <> 'thread' AND ");
+        inner.Append(shape.Archived ? "c.archived_at IS NOT NULL" : "c.archived_at IS NULL");
+        inner.Append(" AND (COALESCE(c.last_message_at, c.created_at), c.id) < ($3, $4)");
+        if (shape.HasKind)
+        {
+            inner.Append(CultureInfoless(" AND c.kind = $", kind, string.Empty));
+        }
+
+        if (shape.Prefs)
+        {
+            inner.Append(shape.Filter switch
+            {
+                null when !shape.Archived => " AND (pr.hidden_until_seq IS NULL OR c.last_message_seq > pr.hidden_until_seq)",
+                ConversationFilters.Starred => " AND pr.starred",
+                ConversationFilters.Muted => CultureInfoless(" AND pr.muted_until > $", now, string.Empty),
+                ConversationFilters.Groups => " AND c.kind = 'group_dm'",
+                ConversationFilters.People => " AND c.kind = 'dm'",
+                ConversationFilters.Unread => " AND c.last_message_seq > COALESCE(r.last_read_seq, m.joined_seq)",
+                _ => string.Empty,
+            });
+        }
+
+        if (shape.HasParticipantFilter)
+        {
+            inner.Append(CultureInfoless(
+                " AND c.kind IN ('dm', 'group_dm') AND EXISTS (SELECT 1 FROM messaging.conversation_members pm WHERE pm.org_id = $1 AND pm.conversation_id = c.id AND pm.account_id = ANY($",
+                participants,
+                ") AND pm.account_id <> $2 AND pm.left_at IS NULL)"));
+        }
+
+        inner.Append("\n ORDER BY sort_at DESC, c.id DESC");
+
+        const string PrefsColumns = ", {0}.section_id, {0}.starred, {0}.muted, {0}.muted_until, {0}.muted_forever, {0}.hidden";
+        var prefsOf = (string alias) => shape.Prefs ? string.Format(System.Globalization.CultureInfo.InvariantCulture, PrefsColumns, alias) : string.Empty;
+
+        string core;
+        if (!shape.ReadState)
+        {
+            core = $"SELECT p.id, p.kind, p.name, p.created_at, p.sort_at{prefsOf("p")} FROM ({inner}\n LIMIT $5) AS p ORDER BY p.sort_at DESC, p.id DESC";
+        }
+        else if (unreadFilter)
+        {
+            core = $"""
+                SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n{prefsOf("p")}
+                FROM ({inner}
+                 LIMIT {MaxMemberships}) AS p
+                CROSS JOIN LATERAL ({UnreadCount}) AS unread
+                WHERE unread.n > 0
+                ORDER BY p.sort_at DESC, p.id DESC
+                LIMIT $5
+                """;
+        }
+        else
+        {
+            core = $"""
+                SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n{prefsOf("p")}
+                FROM (
+                    SELECT page.id, page.kind, page.name, page.created_at, page.sort_at, page.last_message_seq{prefsOf("page")},
+                        COALESCE(r.last_read_seq, page.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version
+                    FROM ({inner}
+                     LIMIT $5) AS page
+                    LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = page.id
+                    ORDER BY page.sort_at DESC, page.id DESC
+                    LIMIT $5) AS p
+                CROSS JOIN LATERAL ({UnreadCount}) AS unread
+                ORDER BY p.sort_at DESC, p.id DESC
+                """;
+        }
+
+        var sql = shape.Participants
+            ? "SELECT q.*, parts.ids FROM (" + core + ") AS q" + ConversationStore.ParticipantsLateral + " ORDER BY q.sort_at DESC, q.id DESC"
+            : core;
+        return new BuiltList(sql, now, kind, participants);
+    }
+
+    // The unread count, capped at 100 (docs/adr/0011): runs only when the newest message is after the read position, on messages_unread_idx.
+    private const string UnreadCount = """
+        SELECT count(*)::integer AS n FROM (
+            SELECT 1 FROM messaging.messages x
+            WHERE x.conversation_id = p.id AND x.seq > p.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2
+            ORDER BY x.seq
+            LIMIT 100) AS capped
+        WHERE p.last_message_seq > p.last_read_seq
+        """;
+
+    // Text with parameter numbers written in: "head" + $number + "tail" (+ number + tail ...), never a value from a request.
+    private static string CultureInfoless(string head, int number, string tail) =>
+        string.Concat(head, number.ToString(System.Globalization.CultureInfo.InvariantCulture), tail);
+
+    private static string CultureInfoless(string text1, int number1, string text2, int number2, string text3)
+    {
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        return string.Concat(text1, number1.ToString(invariant), text2, number2.ToString(invariant), text3);
+    }
+}

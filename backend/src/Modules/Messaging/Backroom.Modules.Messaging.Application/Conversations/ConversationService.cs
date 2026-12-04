@@ -4,6 +4,9 @@ using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Sidebar;
+using Backroom.Modules.Messaging.Contracts;
+using Backroom.Modules.Organization.Contracts;
 
 namespace Backroom.Modules.Messaging.Application.Conversations;
 
@@ -23,7 +26,14 @@ namespace Backroom.Modules.Messaging.Application.Conversations;
 /// </para>
 /// </summary>
 internal sealed class ConversationService(
-    IConversationStore conversations, IOrganizationContext context, ICellEpoch cellEpoch, ReadStateFeature readState, DirectMessagesFeature directMessages)
+    IConversationStore conversations,
+    IOrganizationContext context,
+    ICellEpoch cellEpoch,
+    ReadStateFeature readState,
+    DirectMessagesFeature directMessages,
+    SidebarPrefsFeature sidebarPrefs,
+    IMemberNames memberNames,
+    TimeProvider timeProvider)
 {
     public const int DefaultPageSize = 50;
     public const int MaxPageSize = 100;
@@ -34,7 +44,11 @@ internal sealed class ConversationService(
     public static readonly Error CursorInvalid =
         Error.Validation("messaging.cursor_invalid", "The cursor is not one this list returned.");
 
-    public async Task<Result<ConversationPage>> ListAsync(Guid accountId, bool archived, string? after, int? limit, CancellationToken cancellationToken)
+    public static readonly Error FilterInvalid =
+        Error.Validation("messaging.filter_invalid", "The filter, kind or search text of the list is not valid; the reason names which.");
+
+    public async Task<Result<ConversationPage>> ListAsync(
+        Guid accountId, bool archived, string? after, int? limit, string? filter, string? kind, string? q, CancellationToken cancellationToken)
     {
         var pageSize = limit ?? DefaultPageSize;
         if (pageSize is < 1 or > MaxPageSize)
@@ -47,6 +61,36 @@ internal sealed class ConversationService(
         if (after is not null && !ConversationCursor.TryDecode(after, out cursorAt, out cursorId))
         {
             return CursorInvalid;
+        }
+
+        // The filters belong to the sidebar prefs: without the flag the three parameters are ignored.
+        var withPrefs = sidebarPrefs.Enabled;
+        if (withPrefs)
+        {
+            if (filter is not null && !ConversationFilters.IsKnown(filter))
+            {
+                return FilterInvalid.WithReason("filter");
+            }
+
+            if (string.Equals(filter, ConversationFilters.Unread, StringComparison.Ordinal) && !readState.Enabled)
+            {
+                return FilterInvalid.WithReason("unread_unavailable");
+            }
+
+            if (kind is not null && kind is not (ConversationKinds.PublicChannel or ConversationKinds.PrivateChannel or ConversationKinds.Dm or ConversationKinds.GroupDm))
+            {
+                return FilterInvalid.WithReason("kind");
+            }
+        }
+        else
+        {
+            (filter, kind, q) = (null, null, null);
+        }
+
+        var search = q?.Trim();
+        if (search is not null && (search.Length is 0 or > IMemberNames.MaxNameQueryLength))
+        {
+            return FilterInvalid.WithReason("q");
         }
 
         var organizationId = context.OrganizationId ?? throw new InvalidOperationException("The request has not entered an organization.");
@@ -62,8 +106,23 @@ internal sealed class ConversationService(
             epoch = confirmed.ToString(CultureInfo.InvariantCulture);
         }
 
+        // The people whose names match, then the DMs they are in: a person only ever sees conversations they are in, and no name leaves here.
+        IReadOnlyList<Guid>? participantIds = null;
+        if (search is not null)
+        {
+            participantIds = await memberNames.FindActiveByNamePrefixAsync(search, cancellationToken);
+            if (participantIds.Count == 0)
+            {
+                return new ConversationPage([], null, epoch);
+            }
+        }
+
         // One more than asked for tells whether another page follows.
-        var found = await conversations.ListForAccountAsync(organizationId, accountId, archived, cursorAt, cursorId, pageSize + 1, readState.Enabled, directMessages.Enabled, cancellationToken);
+        var found = await conversations.ListForAccountAsync(
+            new ConversationListQuery(
+                organizationId, accountId, archived, cursorAt, cursorId, pageSize + 1, readState.Enabled, directMessages.Enabled, withPrefs, filter, kind, participantIds,
+                timeProvider.GetUtcNow()),
+            cancellationToken);
         return found.Count > pageSize
             ? new ConversationPage([.. found.Take(pageSize)], ConversationCursor.Encode(found[pageSize - 1].SortAt, found[pageSize - 1].Id), epoch)
             : new ConversationPage(found, null, epoch);

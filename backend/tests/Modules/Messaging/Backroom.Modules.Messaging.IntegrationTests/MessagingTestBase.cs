@@ -84,6 +84,9 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// <summary><c>Features:Forwarding</c> for the cell of this test class.</summary>
     protected virtual bool ForwardingEnabled => false;
 
+    /// <summary><c>Features:SidebarPrefs</c> for the cell of this test class.</summary>
+    protected virtual bool SidebarPrefsEnabled => false;
+
     /// <summary>
     /// <c>Messaging:RateLimits:SendsPerWindow</c> for the cell of this test class. Raised by default, because many tests send more than
     /// the contract's 20 messages in 10 seconds; <c>null</c> keeps the contract's value (<see cref="SendRateLimitTests"/>).
@@ -131,6 +134,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Configuration["Features:DirectMessages"] = DirectMessagesEnabled ? "true" : "false";
         builder.Configuration["Features:ActivityFeed"] = ActivityFeedEnabled ? "true" : "false";
         builder.Configuration["Features:Forwarding"] = ForwardingEnabled ? "true" : "false";
+        builder.Configuration["Features:SidebarPrefs"] = SidebarPrefsEnabled ? "true" : "false";
         if (SendsPerWindow is { } sendsPerWindow)
         {
             builder.Configuration["Messaging:RateLimits:SendsPerWindow"] = sendsPerWindow.ToString(System.Globalization.CultureInfo.InvariantCulture);

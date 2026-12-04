@@ -78,14 +78,14 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
             await context.ExecuteNonQueryAsync(CancellationToken);
         }
 
-        var sql = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + ConversationStore.ListWithReadStateSql : ConversationStore.ListWithReadStateSql;
+        var statement = ConversationListSql.For(new ListShape(archived, true, false, false, null, false, false)).Sql;
+        var sql = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + statement : statement;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = reader });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MaxValue });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = archived });
         var output = new StringBuilder();
         var rows = 0;
         await using (var result = await command.ExecuteReaderAsync(CancellationToken))

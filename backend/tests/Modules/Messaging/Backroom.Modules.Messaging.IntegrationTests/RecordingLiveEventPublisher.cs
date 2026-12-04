@@ -18,6 +18,8 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
     private readonly List<ThreadSummaryChangedPayload> _threadSummaries = [];
     private readonly List<ReadStateChangedPayload> _readStates = [];
     private readonly List<ReadStatesResetPayload> _resets = [];
+    private readonly List<ConversationPrefsChangedPayload> _prefs = [];
+    private readonly List<SidebarSectionsChangedPayload> _sections = [];
     private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
 
     public bool Fail { get; set; }
@@ -236,6 +238,46 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
         lock (_lock)
         {
             _resets.Add(payload);
+        }
+    }
+
+    public IReadOnlyList<ConversationPrefsChangedPayload> PrefsChanges
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _prefs];
+            }
+        }
+    }
+
+    public IReadOnlyList<SidebarSectionsChangedPayload> SectionChanges
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _sections];
+            }
+        }
+    }
+
+    public async Task PublishAsync(ConversationPrefsChangedPayload payload, CancellationToken cancellationToken)
+    {
+        await BeforeAsync();
+        lock (_lock)
+        {
+            _prefs.Add(payload);
+        }
+    }
+
+    public async Task PublishAsync(SidebarSectionsChangedPayload payload, CancellationToken cancellationToken)
+    {
+        await BeforeAsync();
+        lock (_lock)
+        {
+            _sections.Add(payload);
         }
     }
 
