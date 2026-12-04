@@ -22,16 +22,16 @@ export type LiveMessage = {
   clientMessageId: string;
   authorAccountId: string;
   text: string;
-  /** The rich text blocks, when the event carries them (`MessagePosted.v2`). Unchecked: read with `parseBlocks`. */
+  /** The rich text blocks, when the event carries them. Unchecked: read with `parseBlocks`. */
   blocks?: unknown;
   createdAt: string;
   /** The quote, when the message is a reply. */
   replyTo?: LiveQuote | null | undefined;
-  /** `MessagePosted.v2` only: the number of the message's latest change (equal to `seq` for a new message). */
+  /** The number of the message's latest change (equal to `seq` for a new message). */
   versionSeq?: number | undefined;
-  /** `MessagePosted.v2` only: `text`, or `thread_broadcast` for a reference row. */
+  /** `text`, or `thread_broadcast` for a reference row. */
   kind?: string | undefined;
-  /** `MessagePosted.v2` only: set on a reference row. */
+  /** Set on a reference row. */
   broadcastOf?: LiveBroadcast | null | undefined;
 };
 

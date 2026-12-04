@@ -55,7 +55,7 @@ export default function () {
 
   const newest = historyPage(org, channelId, token, { limit: 1 });
   pageMs.add(newest.timings.duration);
-  const latest = newest.status === 200 ? (newest.json('messages.0.seq') ?? 0) : null;
+  const latest = newest.status === 200 ? (newest.json('items.0.seq') ?? 0) : null;
   if (latest === null) {
     catchUpFailed.add(1);
     return;

@@ -37,7 +37,7 @@ public sealed class PublisherTests
 
         metrics.Total("backroom.realtime.publish_failures").Should().Be(1);
         logs.Entries.Should().ContainSingle().Which.Should()
-            .Contain("MessagePosted").And.Contain(s_message.OrgId.ToString()).And.NotContain(SecretText);
+            .Contain("MessagePosted.v2").And.Contain(s_message.OrgId.ToString()).And.NotContain(SecretText);
     }
 
     [Fact]
