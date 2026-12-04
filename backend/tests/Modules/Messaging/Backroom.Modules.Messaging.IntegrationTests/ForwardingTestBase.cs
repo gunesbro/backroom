@@ -35,6 +35,12 @@ public abstract class ForwardingTestBase(PostgresDatabase database, KeycloakReal
 
     protected async Task<JsonArray> HistoryAsync(Guid organizationId, Guid conversationId, string username, string query = "")
     {
+        // A cursor read names the epoch it belongs to (Phase 2 step 15).
+        if (query.Contains("changed_after", StringComparison.Ordinal) || query.Contains("before=", StringComparison.Ordinal) || query.Contains("after=", StringComparison.Ordinal))
+        {
+            query += $"&epoch={TestCellEpoch.Initial.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        }
+
         using var response = await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{conversationId}/messages{query}", username);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         return (await ReadJsonAsync(response))["items"]!.AsArray();

@@ -82,7 +82,6 @@ public static class MessagingModule
         services.TryAddScoped<ReadStateService>();
         services.TryAddScoped<MessageService>();
         services.TryAddScoped<ForwardService>();
-        services.TryAddScoped<ForwardedCopyRefresher>();
         services.TryAddScoped<ThreadService>();
         services.TryAddScoped<SyncService>();
         return services;
