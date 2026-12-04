@@ -124,7 +124,7 @@ public sealed class MessageReplyRaceAndReadTests(PostgresDatabase database, Keyc
         var path = $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages";
         var next = (long)(await QuerySingleAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channelId))[0]! + 1;
 
-        foreach (var query in new[] { "?after=0", $"?before={next}", $"?epoch={epoch}&changed_after=0" })
+        foreach (var query in new[] { $"?epoch={epoch}&after=0", $"?epoch={epoch}&before={next}", $"?epoch={epoch}&changed_after=0" })
         {
             using var page = await GetAsync(path + query, Alice);
             page.StatusCode.Should().Be(HttpStatusCode.OK, query);
