@@ -37,6 +37,8 @@ import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } fr
 import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
 import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './threads-list';
 import { scheduleAllDmsRefresh } from './all-dms/list';
+import { applySavedChanged } from './saved/saved-actions';
+import { refreshSavedLists } from './saved/saved-cache';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 import type { MessageSync } from './sync/use-sync';
@@ -362,6 +364,11 @@ export function useLiveUpdates({
         // The sections are read again; the conversations of a deleted one lose their `sectionId` by the sidebar's own rule.
         void queryClient.invalidateQueries({ queryKey: sectionsKey(event.orgId) });
       }),
+      gated('SavedChanged', (event) => {
+        if (!config.savedEnabled || event.orgId !== latest.current.orgId) return;
+        // The person's own saved state changed (here or on another device): the lists and the messages that show it are read again.
+        applySavedChanged(queryClient, event);
+      }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);
       }),
@@ -402,6 +409,7 @@ export function useLiveUpdates({
             catchUp(true);
           }
           refreshPins(queryClient, latest.current.orgId);
+          if (config.savedEnabled) refreshSavedLists(queryClient, latest.current.orgId);
         }
       }),
     ];

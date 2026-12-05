@@ -92,6 +92,8 @@ import {
 } from './queries';
 import { cancelListRefresh } from './read-state';
 import { cancelAllDmsRefresh } from './all-dms/list';
+import { useMessageSaving } from './saved/use-message-saving';
+import type { SavedItem } from './saved/types';
 import { cancelThreadsRefresh, knownThreadPosition, useThreadsMarker } from './threads-list';
 import { turkishSince } from './text';
 import { UnreadBanner } from './unread-banner';
@@ -128,6 +130,9 @@ const MAX_FOLLOW_CHOICES = 20;
 /** The followed threads view: loaded when it is first opened. */
 const ThreadsView = lazy(() => import('./threads-view').then(({ ThreadsView: view }) => ({ default: view })));
 /** The "Tüm DM'ler" screen (Phase 2 step 17): loaded when it is first opened, and only with the sidebar prefs flag. */
+/** The saved messages and reminders view: loaded when it is first opened. */
+const SavedView = lazy(() => import('./saved/saved-view').then(({ SavedView: view }) => ({ default: view })));
+
 const AllDmsView = lazy(() =>
   import('./all-dms/all-dms-view').then(({ AllDmsView: view }) => ({ default: view })),
 );
@@ -350,7 +355,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   });
   const { clearActivity } = live;
   // The "Thread'ler" view takes the main area in place of the open channel (the entry is offered when the server has threads on).
-  const [view, setView] = useState<'channel' | 'threads' | 'allDms'>('channel');
+  const [view, setView] = useState<'channel' | 'threads' | 'allDms' | 'saved'>('channel');
   const [threadRequest, setThreadRequest] = useState<ThreadRequest | undefined>();
   const [jumpRequest, setJumpRequest] = useState<JumpRequest | undefined>();
   const [forwardedNotice, setForwardedNotice] = useState<ForwardedNotice | undefined>();
@@ -563,6 +568,17 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     },
     [openConversation],
   );
+  /** A saved message: its conversation opens at the message (a thread reply: the thread, with the reply marked). */
+  const openSavedItem = useCallback(
+    (item: SavedItem) => {
+      goToMessage({
+        conversationId: item.conversationId,
+        messageId: item.message.id,
+        ...(item.threadId === undefined ? {} : { threadId: item.threadId }),
+      });
+    },
+    [goToMessage],
+  );
   const forwarded = useCallback(
     (result: Forwarded) => {
       void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
@@ -577,6 +593,21 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
       );
     },
     [queryClient, orgId, t],
+  );
+  // "Kaydedilenler" (Phase 2 step 18): offered with its flag; a cell that has it off says so when the view is opened.
+  const savedAvailable = config.savedEnabled && api.saved !== undefined;
+  const savedEntry = useMemo(
+    () =>
+      savedAvailable
+        ? {
+            current: view === 'saved',
+            onOpen: () => {
+              setView('saved');
+              setNotice('');
+            },
+          }
+        : undefined,
+    [savedAvailable, view],
   );
   const threadsEntry = useMemo(
     () =>
@@ -626,6 +657,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
             state={channelsState}
             selectedId={view === 'channel' ? selectedId : undefined}
             threads={threadsEntry}
+            saved={savedEntry}
             directMessages={directMessages}
             personal={personal}
             onSelect={select}
@@ -685,6 +717,18 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
                 authorName={threadAuthorName}
                 locale={locale}
                 onOpen={openFollowedThread}
+              />
+            </Suspense>
+          ) : view === 'saved' && savedEntry ? (
+            <Suspense fallback={null}>
+              <SavedView
+                api={api}
+                orgId={orgId}
+                conversation={conversationOf}
+                titleOf={conversationTitle}
+                authorName={threadAuthorName}
+                locale={locale}
+                onOpen={openSavedItem}
               />
             </Suspense>
           ) : view === 'allDms' && allDmsEntry ? (
@@ -1134,6 +1178,12 @@ function ChannelView({
   const [deleting, setDeleting] = useState<string | undefined>();
   /** What went wrong with the last delete (an edit shows its error in its own editor). */
   const [changeError, setChangeError] = useState('');
+  // Saved messages and reminders (Phase 2 step 18): the save button of the messages, here and in the thread panel.
+  const { saving: messageSaving, dialog: savingDialog } = useMessageSaving({
+    api,
+    orgId,
+    onError: setChangeError,
+  });
   const locale = useLocale();
   // A message deleted while it is edited (by a live event) is not edited any more.
   const activeEditingId =
@@ -1666,11 +1716,12 @@ function ChannelView({
   useEffect(() => {
     if (!jumpRequest || jumpRequest.conversationId !== channel.id || !messagesReady) return;
     onJumpRequestHandled();
-    if (jumpRequest.threadId !== undefined && jumpRequest.rootMessageId !== undefined) {
+    if (jumpRequest.threadId !== undefined) {
+      // A saved reply does not know its thread's root: the thread opens by its id.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       openThreadById(
         jumpRequest.threadId,
-        jumpRequest.rootMessageId,
+        jumpRequest.rootMessageId ?? jumpRequest.messageId,
         jumpRequest.rootMessageId,
         jumpRequest.messageId,
       );
@@ -1918,6 +1969,7 @@ function ChannelView({
             editingId={activeEditingId}
             reacting={threadReacting}
             pinning={threadPinning}
+            saving={messageSaving}
             focusMessageId={shownThread.focusId}
             onClose={closeThread}
           />
@@ -1976,6 +2028,7 @@ function ChannelView({
             onReply={replyEnabled ? startReply : undefined}
             reacting={reacting}
             pinning={pinning}
+            saving={messageSaving}
             threading={threading}
             forwarding={forwarding}
             onViewed={readOn ? viewed : undefined}
@@ -2029,6 +2082,7 @@ function ChannelView({
           </Button>
         </div>
       )}
+      {savingDialog}
       {deleting !== undefined && (
         <DeleteMessageDialog
           onConfirm={() => {

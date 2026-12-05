@@ -9,6 +9,7 @@ import { Composer } from './composer';
 import { MessageList, type MessageEditing, type MessageListHandle, type Row } from './message-list';
 import { ForwardedContent } from './forwarded-message';
 import type { MessagePinning } from './message-pins';
+import type { MessageSaving } from './saved/types';
 import type { MessageReacting } from './message-reactions';
 import { messages } from './messages';
 import { formatCount } from './reply-count';
@@ -48,6 +49,7 @@ export function ThreadPanel({
   editingId,
   reacting,
   pinning,
+  saving,
   focusMessageId,
   onClose,
 }: {
@@ -84,6 +86,7 @@ export function ThreadPanel({
   editingId?: string | undefined;
   reacting?: MessageReacting | undefined;
   pinning?: MessagePinning | undefined;
+  saving?: MessageSaving | undefined;
   /** A reply to scroll to and mark once it is in the list (the original of a forwarded copy). */
   focusMessageId?: string | undefined;
   /** `returnFocus`: closed from the keyboard, so the summary that opened the panel takes the focus back. */
@@ -322,6 +325,7 @@ export function ThreadPanel({
           editingId={editingId}
           reacting={reacting}
           pinning={pinning}
+          saving={saving}
           ref={listRef}
         />
       )}

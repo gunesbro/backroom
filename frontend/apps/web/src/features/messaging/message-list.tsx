@@ -28,6 +28,10 @@ import { QuoteLine } from './message-quote';
 import { canForward } from './can-forward';
 import { ForwardedContent, type MessageForwarding } from './forwarded-message';
 import { PinMark, type MessagePinning } from './message-pins';
+import { savedMenuEntries } from './saved/saved-entries';
+import { SavedMark } from './saved/saved-mark';
+import { savedMessages } from './saved/saved-messages';
+import type { MessageSaving } from './saved/types';
 import { ReactionChips, ReactionPicker, type MessageReacting } from './message-reactions';
 import { MessageBody } from './rich-text/message-blocks';
 import { editableBlocks, type Block } from './rich-text/blocks';
@@ -130,6 +134,7 @@ export function MessageList({
   onReply,
   reacting,
   pinning,
+  saving,
   threading,
   forwarding,
   onViewed,
@@ -173,6 +178,8 @@ export function MessageList({
   reacting?: MessageReacting | undefined;
   /** Pinning (Phase 2 step 10); absent without it or without the right: no pin button in the action bar. */
   pinning?: MessagePinning | undefined;
+  /** Saving and reminders (Phase 2 step 18); absent without them: the save button stays passive. */
+  saving?: MessageSaving | undefined;
   /** Threads (Phase 2 step 12); absent without them or where they are off: no thread button, summary or label. */
   threading?: MessageThreading | undefined;
   /** Forwarding (Phase 2 step 16); absent without it: no "İlet" action. A copy that exists is drawn either way. */
@@ -742,6 +749,7 @@ export function MessageList({
                   onReply={onReply}
                   reacting={reacting}
                   pinning={pinning}
+                  saving={saving}
                   threading={threading}
                   forwarding={forwarding}
                   onMarkUnread={onMarkUnread}
@@ -861,6 +869,7 @@ function MessageActions({
   onReply,
   onReact,
   onPin,
+  onSave,
   onThread,
   onForward,
   onMarkUnread,
@@ -873,6 +882,8 @@ function MessageActions({
   onReact: ((emoji: string) => void) | undefined;
   /** Pins this message, or takes its pin away (`pinned`: it is pinned now): the pin button is drawn. */
   onPin: { pinned: boolean; toggle: () => void } | undefined;
+  /** Saves this message or sets a reminder (the save button opens the menu); absent: the button stays passive. */
+  onSave: { message: Message; saving: MessageSaving } | undefined;
   /** Opens this message's thread, or starts one (`exists`: it has one): the thread button works. */
   onThread: { exists: boolean; open: () => void } | undefined;
   /** Forwards this message: the "İlet" button is drawn. */
@@ -881,6 +892,7 @@ function MessageActions({
   onMarkUnread: (() => void) | undefined;
 }) {
   const t = useTranslate(messages);
+  const tSaved = useTranslate(savedMessages);
   const [picking, setPicking] = useState(false);
   const reactRef = useRef<HTMLButtonElement>(null);
   const closePicker = useCallback((returnFocus: boolean) => {
@@ -949,6 +961,15 @@ function MessageActions({
               menuClassName="bm-actions__menu"
               placement="auto"
               entries={entries}
+            />
+          ) : action.key === 'save' && onSave ? (
+            <MenuButton
+              key={action.key}
+              label={tSaved('savedMenu')}
+              button={<Icon name={action.icon} size={16} />}
+              menuClassName="bm-actions__menu"
+              placement="auto"
+              entries={savedMenuEntries(onSave.message, onSave.saving, tSaved)}
             />
           ) : action.key === 'startThread' && onThread ? (
             <button
@@ -1102,6 +1123,7 @@ const MessageRow = memo(function MessageRow({
   onReply,
   reacting,
   pinning,
+  saving,
   threading,
   forwarding,
   onMarkUnread,
@@ -1130,6 +1152,7 @@ const MessageRow = memo(function MessageRow({
   onReply: ((message: Message) => void) | undefined;
   reacting: MessageReacting | undefined;
   pinning: MessagePinning | undefined;
+  saving: MessageSaving | undefined;
   threading: MessageThreading | undefined;
   forwarding: MessageForwarding | undefined;
   onMarkUnread: ((message: Message) => void) | undefined;
@@ -1175,6 +1198,8 @@ const MessageRow = memo(function MessageRow({
   // Confirmed, not deleted and carrying `pinned` (the server has pins on), for a person who may pin.
   const pinTarget =
     pinning && message && !deleted && !row.overlay && message.pinned !== undefined ? message : undefined;
+  // Confirmed and not deleted: any message can be saved, whether the server has saved items on is learned from its answer.
+  const saveTarget = saving && message && !deleted && !row.overlay ? message : undefined;
   // Confirmed, not deleted and a plain message (`kind` is sent only with threads on): it can have a thread. A reference
   // row stands for a reply that is in a thread already.
   const threadTarget =
@@ -1335,6 +1360,7 @@ const MessageRow = memo(function MessageRow({
                 }
               : undefined
           }
+          onSave={saveTarget && saving ? { message: saveTarget, saving } : undefined}
           onPin={
             pinTarget && pinning
               ? {
@@ -1405,6 +1431,7 @@ const MessageRow = memo(function MessageRow({
           {message?.editedAt && !forward && <span className="ph-muted"> · {t('edited')}</span>}
         </p>
         {message?.pinned && <PinMark message={message} nameOf={nameOf} locale={locale} />}
+        {message?.saved && <SavedMark message={message} locale={locale} />}
         {/* Plain text, never markup: React escapes it; line breaks are kept by the style. */}
         {editing && editingMessage ? (
           <Suspense fallback={<p className="bm-text bm-text--sending">{text}</p>}>
