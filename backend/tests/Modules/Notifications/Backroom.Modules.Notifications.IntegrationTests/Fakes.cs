@@ -132,6 +132,7 @@ internal sealed class RecordingPublisher : ILiveEventPublisher
     public Task PublishAsync(ReadStatesResetPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
     public Task PublishAsync(ConversationPrefsChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
     public Task PublishAsync(SidebarSectionsChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task PublishAsync(SavedChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
     public Task PublishAsync(ScheduledChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task PublishAsync(Guid recipientAccountId, SeenChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;

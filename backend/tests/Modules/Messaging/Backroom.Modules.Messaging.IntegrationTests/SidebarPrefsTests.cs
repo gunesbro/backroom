@@ -145,6 +145,7 @@ public sealed class SidebarPrefsTests(PostgresDatabase database, KeycloakRealm k
     [InlineData("too-far", "muted_until")]
     [InlineData("garbage", "muted_until")]
     [InlineData("number", "muted_until")]
+    [InlineData("no-zone", "muted_until")]
     [InlineData("starred-text", "starred")]
     [InlineData("hidden-number", "hidden")]
     [InlineData("section-garbage", "section")]
@@ -160,6 +161,8 @@ public sealed class SidebarPrefsTests(PostgresDatabase database, KeycloakRealm k
             "too-far" => new { mutedUntil = In(TimeSpan.FromDays(400)) },
             "garbage" => new { mutedUntil = "tomorrow" },
             "number" => new { mutedUntil = 5 },
+            // Two days ahead in every zone of the world: a time without a zone is refused, never read in the server's zone.
+            "no-zone" => new { mutedUntil = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) },
             "starred-text" => new { starred = "yes" },
             "hidden-number" => new { hidden = 1 },
             "section-garbage" => new { sectionId = "x" },

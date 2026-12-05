@@ -25,7 +25,7 @@ using Backroom.Modules.Permissions.Contracts;
 
 namespace Backroom.Modules.Messaging.Presentation;
 
-public static class MessagingEndpoints
+public static partial class MessagingEndpoints
 {
     /// <summary>A channel name: 80 characters, a few bytes each, plus the JSON around it.</summary>
     // Room for the 50 initial members.
@@ -136,6 +136,7 @@ public static class MessagingEndpoints
             .PublishLiveEventsAfterCommit()
             .InOrganization()
             .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name);
+        MapSavedEndpoints(endpoints);
         // Scheduled messages (behind Features:ScheduledMessages) and the off-hours check (behind Features:DirectMessages).
         endpoints.MapScheduledEndpoints();
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync", SyncDeltaAsync).InOrganization();
@@ -206,6 +207,7 @@ public static class MessagingEndpoints
             options.AddPolicy<string, MessagePinRateLimitPolicy>(MessagePinRateLimitPolicy.Name);
             options.AddPolicy<string, MarkAllReadRateLimitPolicy>(MarkAllReadRateLimitPolicy.Name);
             options.AddPolicy<string, SidebarWriteRateLimitPolicy>(SidebarWriteRateLimitPolicy.Name);
+            options.AddPolicy<string, SavedWriteRateLimitPolicy>(SavedWriteRateLimitPolicy.Name);
             options.AddPolicy<string, ScheduledWriteRateLimitPolicy>(ScheduledWriteRateLimitPolicy.Name);
         });
     }
@@ -648,10 +650,10 @@ public static class MessagingEndpoints
     // A tombstone answers with its numbers and times only (docs/adr/0011): no author, no client id, no content; a deleted root keeps its
     // thread summary, so its thread stays reachable (docs/contracts/phase-2.md, flow 2: deleting a root keeps its thread under a tombstone).
     private static MessageResponse ToResponse(MessageEntry message) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks)
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks, ToSaved(message.Saved))
         : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 
     private static SentMessageResponse ToResponse(MessageEntry message, string epoch) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks)
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks, ToSaved(message.Saved))
         : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, epoch, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 }
