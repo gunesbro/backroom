@@ -19,6 +19,7 @@ Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md) (fl
 - `IPresenceReader.ReadAsync(accountIds)`: in the current unit of work; accounts that are not active members of that organization are left out (`IOrganizationMembershipCheck.SelectActiveMembersAsync`, one statement under RLS). Never the time zone.
 - `IAccountStatusSink.ApplyAsync(copy)`: stores only a newer version (Lua compare-and-set); throws when Valkey fails, so the link retries.
 - `IPresenceTracker` (the hub, app role) and `IPresenceMemberships.ForgetAsync(org, account)` (the member-removed consumer). Realtime registers no-op fallbacks, replaced by `AddPresence` / `AddPresenceTracking`.
+- `IAccountTimeZones.ReadAsync(accountIds)` (Presence.Contracts, at most 200 ids, active members only): the zone ids of accounts, for server-side rules only (Messaging's off-hours answer). Never put a zone in an answer or event.
 
 ## Depends on
 

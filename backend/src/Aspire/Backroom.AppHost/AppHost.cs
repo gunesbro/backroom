@@ -135,6 +135,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Features__SidebarPrefs", "true")
         // Saved messages and reminders (docs/contracts/phase-2.md, flow 2 and 5; step 18): behind a flag; on in development (the worker needs it too).
         .WithEnvironment("Features__SavedItems", "true")
+        // Scheduled messages (docs/contracts/phase-2.md, flow 5; step 18): the endpoints and the worker's dispatch; behind a flag, on in development (the worker needs it too).
+        .WithEnvironment("Features__ScheduledMessages", "true")
         // Typing indicator (docs/contracts/phase-2.md, flow 2; step 10): the hub method is behind a flag; on in development.
         .WithEnvironment("Features__Typing", "true")
         .WithWebOrigins()
@@ -177,6 +179,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Features__Forwarding", "true")
         // Reminders of saved messages (docs/contracts/phase-2.md, flow 5; step 18), behind a flag; on in development.
         .WithEnvironment("Features__SavedItems", "true")
+        // Due scheduled messages are sent by the worker (docs/contracts/phase-2.md, flow 5; step 18), behind a flag; on in development.
+        .WithEnvironment("Features__ScheduledMessages", "true")
         // The worker decides notifications on messaging.activity-added.v1 (flag as on the app role).
         .WithEnvironment("Features__Notifications", "true")
         .WithEnvironment("Authentication__Authority", authority)

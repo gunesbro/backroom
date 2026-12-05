@@ -137,6 +137,8 @@ public static partial class MessagingEndpoints
             .InOrganization()
             .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name);
         MapSavedEndpoints(endpoints);
+        // Scheduled messages (behind Features:ScheduledMessages) and the off-hours check (behind Features:DirectMessages).
+        endpoints.MapScheduledEndpoints();
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync", SyncDeltaAsync).InOrganization();
         // One REPEATABLE READ snapshot for the whole request (before InOrganization, which begins the unit of work).
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync/snapshot", SyncSnapshotAsync).WithRepeatableRead().InOrganization();
@@ -206,6 +208,7 @@ public static partial class MessagingEndpoints
             options.AddPolicy<string, MarkAllReadRateLimitPolicy>(MarkAllReadRateLimitPolicy.Name);
             options.AddPolicy<string, SidebarWriteRateLimitPolicy>(SidebarWriteRateLimitPolicy.Name);
             options.AddPolicy<string, SavedWriteRateLimitPolicy>(SavedWriteRateLimitPolicy.Name);
+            options.AddPolicy<string, ScheduledWriteRateLimitPolicy>(ScheduledWriteRateLimitPolicy.Name);
         });
     }
 

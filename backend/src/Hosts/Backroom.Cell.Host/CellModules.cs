@@ -108,6 +108,13 @@ internal static class CellModules
                 builder.Services.AddMessagingForwardConsumers();
             }
 
+            // Due scheduled messages are sent as their authors (Phase 2 step 18), behind a flag; the retention job of failed drafts runs whatever the flag says.
+            if (builder.Configuration.GetValue<bool>(MessagingModule.ScheduledMessagesFlag))
+            {
+                builder.Services.AddMessagingScheduledConsumers();
+            }
+
+            builder.Services.AddMessagingErasure();
             builder.Services.AddMessagingJobs();
 
             // The modules registered their event handlers and outbox schemas above. Consumers before the relay,

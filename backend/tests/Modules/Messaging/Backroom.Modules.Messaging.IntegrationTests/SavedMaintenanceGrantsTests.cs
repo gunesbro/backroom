@@ -45,10 +45,10 @@ public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, Keycl
             (await ScalarAsync<bool>(connection, $"SELECT has_table_privilege('{Role}', 'messaging.outbox', '{privilege}') OR (CASE WHEN '{privilege}' = 'DELETE' THEN false ELSE has_any_column_privilege('{Role}', 'messaging.outbox', '{privilege}') END)")).Should().BeFalse("outbox " + privilege);
         }
 
-        // Of the functions in the schema it may run only the one.
+        // Of the functions in the schema it may run only the one of each job (this one and the scheduled messages' own, tested with them).
         (await ScalarAsync<bool>(connection, $"SELECT has_function_privilege('{Role}', 'messaging.enqueue_reminder_due(uuid[], uuid[], uuid[], uuid[], timestamptz)', 'EXECUTE')")).Should().BeTrue();
         (await ScalarAsync<long>(connection,
-            $"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'messaging' AND p.proname <> 'enqueue_reminder_due' AND has_function_privilege('{Role}', p.oid, 'EXECUTE')"))
+            $"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'messaging' AND p.proname NOT IN ('enqueue_reminder_due', 'enqueue_scheduled_due') AND has_function_privilege('{Role}', p.oid, 'EXECUTE')"))
             .Should().Be(0);
     }
 

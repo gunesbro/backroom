@@ -40,6 +40,8 @@ public interface ILiveEventPublisher
 
     /// <summary>Sends <c>SavedChanged</c> to the account group of the payload's account and to nobody else.</summary>
     Task PublishAsync(SavedChangedPayload payload, CancellationToken cancellationToken);
+    /// <summary>Sends <c>ScheduledChanged</c> to the account group of the payload's account and to nobody else.</summary>
+    Task PublishAsync(ScheduledChangedPayload payload, CancellationToken cancellationToken);
 
     /// <summary>
     /// Sends <c>SeenChanged</c> to the account group of <paramref name="recipientAccountId"/> (an author whose messages were seen) and to
