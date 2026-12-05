@@ -102,6 +102,12 @@ export const config = {
    * "Tüm DM'ler" screen or entry to it. On in development.
    */
   sidebarPrefsEnabled: import.meta.env.VITE_SIDEBAR_PREFS_ENABLED === 'true',
+  /**
+   * Feature flag: scheduled messages and the off-hours warning (Phase 2 step 18), with the cells' `Features:ScheduledMessages`.
+   * Off: no schedule menu in the composer, no "Zamanlanmış mesajlar" view and no call to the scheduled routes or to
+   * `recipient-hours`. On in development.
+   */
+  scheduledEnabled: import.meta.env.VITE_SCHEDULED_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

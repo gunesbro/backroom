@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react';
 import { requestJson, type AccessTokenSource } from '@/shared/http';
 import type { Block } from './rich-text/blocks';
+import { createScheduledApi } from './scheduled/scheduled-api';
+import type { ScheduledApi } from './scheduled/types';
 import { createSidebarApi } from './sidebar/sidebar-api';
 import type { SidebarApi, SidebarPrefs } from './sidebar/types';
 import type { DeltaPage, SnapshotPage } from './sync/types';
@@ -302,6 +304,8 @@ export const SYNC_PAGE_SIZE = 500;
 export interface MessagingApi {
   /** Sidebar sections and prefs (Phase 2 step 17); present on the real client, used only with the feature on. */
   sidebar?: SidebarApi;
+  /** Scheduled messages and the off-hours read (Phase 2 step 18); present on the real client, used only with the feature on. */
+  scheduled?: ScheduledApi;
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
   listConversations: (
     orgId: string,
@@ -532,6 +536,7 @@ export function createMessagingApi(
     `${org(orgId)}/messages/${encodeURIComponent(messageId)}`;
   return {
     sidebar: createSidebarApi(org, getAccessToken),
+    scheduled: createScheduledApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');
