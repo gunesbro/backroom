@@ -89,12 +89,13 @@ internal sealed class AddSavedItems : Migration
                 -- The outbox and saved_items are under forced row-level security, which applies to this function's owner too: each row is handled in its
                 -- own organization's context (which also lets it see that organization's saved rows), and the caller's setting is put back. A row is
                 -- written only for a saved item whose reminder was claimed at exactly `occurred`: ids that are not such a claim write nothing.
-                previous := coalesce(current_setting('app.org_id', true), '');
+                -- The definer sets the organization per row, transaction-locally, and restores it (ADR 0010); hence nosemgrep below.
+                previous := coalesce(current_setting('app.org_id', true), ''); -- nosemgrep
                 FOR item IN
                     SELECT t.id, t.org_id, t.account_id, t.message_id
                     FROM unnest(event_ids, org_ids, account_ids, message_ids) AS t(id, org_id, account_id, message_id)
                 LOOP
-                    PERFORM set_config('app.org_id', item.org_id::text, true);
+                    PERFORM set_config('app.org_id', item.org_id::text, true); -- nosemgrep
                     INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at)
                     SELECT item.id, item.org_id, 'messaging.reminder-due.v1',
                         convert_to(jsonb_build_object(
@@ -108,7 +109,7 @@ internal sealed class AddSavedItems : Migration
                           AND s.remind_at IS NOT NULL AND s.reminded_at = occurred);
                     written := written + (CASE WHEN FOUND THEN 1 ELSE 0 END);
                 END LOOP;
-                PERFORM set_config('app.org_id', previous, true);
+                PERFORM set_config('app.org_id', previous, true); -- nosemgrep
                 RETURN written;
             END
             $fn$;
