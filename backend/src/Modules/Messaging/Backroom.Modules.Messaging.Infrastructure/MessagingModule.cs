@@ -14,6 +14,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Saved;
 using Backroom.Modules.Messaging.Application.Sidebar;
 using Backroom.Modules.Messaging.Application.Sync;
 using Backroom.Modules.Messaging.Application.Threads;
@@ -64,6 +65,7 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new ActivityFeed(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ActivityFeed.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ForwardingFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ForwardingFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new SidebarPrefsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[SidebarPrefsFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new SavedItemsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[SavedItemsFeature.Flag], out var enabled) && enabled));
         services.TryAddScoped<IFeedStore, FeedStore>();
         services.TryAddScoped<ISidebarStore, SidebarStore>();
         services.TryAddScoped<IConversationPrefs, ConversationPrefsReader>();
@@ -74,6 +76,8 @@ public static class MessagingModule
         services.TryAddScoped<IConversationStore, ConversationStore>();
         services.TryAddScoped<IConversationReadAccess, ConversationReadAccess>();
         services.TryAddScoped<IMessageStore, MessageStore>();
+        // The saved list shares the message page's statement parts, so one class serves both.
+        services.TryAddScoped<ISavedStore>(provider => (MessageStore)provider.GetRequiredService<IMessageStore>());
         services.TryAddScoped<IReadStateStore, ReadStateStore>();
         services.TryAddScoped<IMessageFileAccess, MessageFileAccess>();
         services.TryAddScoped<IMessagePreviews, MessagePreviews>();
@@ -107,6 +111,7 @@ public static class MessagingModule
             .AddIntegrationEventHandler<ConversationMemberAdded, MemberAddedFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<ConversationMemberRemoved, MemberRemovedFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<InvitationAcceptedEvent, InvitationAcceptedFeedHandler>(MessagingDbContext.Schema)
+            .AddIntegrationEventHandler<ReminderDue, ReminderDueFeedHandler>(MessagingDbContext.Schema)
             .AddIntegrationEventHandler<SettingsChanged, MentionSettingsHandler>(MessagingDbContext.Schema);
     }
 
@@ -138,6 +143,8 @@ public static class MessagingModule
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddMaintenanceJob<ActivityRetentionJob>();
+        // Reminders of saved messages (Phase 2 step 18); it claims nothing unless Features:SavedItems and Features:ActivityFeed are on.
+        services.AddMaintenanceJob<ReminderDueJob>();
         return services;
     }
 }

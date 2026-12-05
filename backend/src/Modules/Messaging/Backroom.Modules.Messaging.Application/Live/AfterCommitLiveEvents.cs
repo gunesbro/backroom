@@ -25,6 +25,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     private readonly List<ReadStatesResetPayload> _resets = [];
     private readonly List<ConversationPrefsChangedPayload> _prefs = [];
     private readonly List<SidebarSectionsChangedPayload> _sections = [];
+    private readonly List<SavedChangedPayload> _saved = [];
     private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
 
     public void Add(MessagePostedV2Payload payload) => _messagesV2.Add(payload);
@@ -61,6 +62,9 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     /// <summary>To the person's own account group: their sidebar sections changed (clients refetch them).</summary>
     public void Add(SidebarSectionsChangedPayload payload) => _sections.Add(payload);
 
+    /// <summary>To the person's own account group: their saved messages or a reminder changed (ids only).</summary>
+    public void Add(SavedChangedPayload payload) => _saved.Add(payload);
+
     /// <summary>To the account group of <paramref name="recipientAccountId"/> only: an author whose messages the reader newly saw.</summary>
     public void AddSeen(Guid recipientAccountId, SeenChangedPayload payload) => _seen.Add((recipientAccountId, payload));
 
@@ -83,6 +87,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         var seen = _seen.ToArray();
         var prefs = _prefs.ToArray();
         var sections = _sections.ToArray();
+        var saved = _saved.ToArray();
         _messagesV2.Clear();
         _channels.Clear();
         _removals.Clear();
@@ -98,6 +103,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         _seen.Clear();
         _prefs.Clear();
         _sections.Clear();
+        _saved.Clear();
 
         // Removals first: a removed account must not get what follows.
         foreach (var (orgId, conversationId, accountId) in removals)
@@ -281,6 +287,20 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 #pragma warning restore CA1031
             {
                 LogConversationEventFailed(logger, LiveEventNames.SidebarSectionsChanged, exception.GetType().Name, change.OrgId, Guid.Empty);
+            }
+        }
+
+        foreach (var change in saved)
+        {
+            try
+            {
+                await publisher.PublishAsync(change, cancellationToken);
+            }
+#pragma warning disable CA1031 // See above.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                LogConversationEventFailed(logger, LiveEventNames.SavedChanged, exception.GetType().Name, change.OrgId, Guid.Empty);
             }
         }
 

@@ -233,7 +233,7 @@ internal static class SidebarParsing
         return value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out position) && double.IsFinite(position) && Math.Abs(position) <= MaxPosition;
     }
 
-    private static bool TryTime(string? text, out DateTimeOffset time)
+    internal static bool TryTime(string? text, out DateTimeOffset time)
     {
         time = default;
         return text is { Length: > 0 and <= MaxTimeTextLength }

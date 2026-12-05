@@ -1,0 +1,45 @@
+using Backroom.BuildingBlocks.Application.Messaging;
+using Backroom.Modules.Messaging.Application.Saved;
+using Backroom.Modules.Messaging.Contracts;
+
+namespace Backroom.Modules.Messaging.Application.Feed;
+
+/// <summary>
+/// <c>messaging.reminder-due.v1</c> → a <c>reminder_due</c> row for the person who set the reminder (docs/contracts/phase-2.md, "Server details (step 18,
+/// saved and reminders)"). The reminder job claimed the saved row; this handler, in the organization's own context, checks that the claim still stands
+/// (the row is still saved with its fired reminder, not cleared or replaced since) and that the person may read the message now (the same check as
+/// every read: an active organization member of a conversation they can read, a thread's access being its parent's; Owner and Admin roles give
+/// nothing). If so it writes the row and the <c>messaging.activity-added.v1</c> event, which is how Notifications is told; if not the reminder is dropped
+/// silently (the saved entry stays, without a reminder). The row names the message's readable conversation and the person themselves as the actor.
+/// Ids only, no text in events or logs. Not covered by <c>feed_pending</c>: the job's claim is the mark.
+/// </summary>
+internal sealed class ReminderDueFeedHandler(IFeedStore store, ISavedStore saved, IConversationReadAccess conversations, FeedWriter writer)
+    : IIntegrationEventHandler<ReminderDue>
+{
+    public async Task HandleAsync(ReminderDue integrationEvent, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(integrationEvent);
+        var organizationId = integrationEvent.OrgId;
+        var accountId = integrationEvent.AccountId;
+        var messageId = integrationEvent.MessageId;
+
+        IEnumerable<FeedEntry> entries = [];
+        Guid? conversationId = null;
+        if (await saved.HasFiredReminderAsync(organizationId, accountId, messageId, cancellationToken))
+        {
+            if (await store.FindMessageAsync(organizationId, messageId, cancellationToken) is { Deleted: false } message
+                && (await conversations.ReadersAsync(organizationId, message.ConversationId, [accountId], cancellationToken)).Contains(accountId))
+            {
+                entries = [new FeedEntry(accountId, ActivityKinds.ReminderDue)];
+                conversationId = message.ConversationId;
+            }
+            else
+            {
+                await saved.DropFiredReminderAsync(organizationId, accountId, messageId, cancellationToken);
+            }
+        }
+
+        await writer.WriteAsync(
+            organizationId, integrationEvent.EventId, entries, conversationId, entries.Any() ? messageId : null, accountId, cancellationToken, requiresPending: false);
+    }
+}

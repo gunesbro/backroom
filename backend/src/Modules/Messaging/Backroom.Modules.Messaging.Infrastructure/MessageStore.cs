@@ -8,7 +8,7 @@ using Backroom.Modules.Messaging.Application.Messages;
 namespace Backroom.Modules.Messaging.Infrastructure;
 
 /// <summary>Messages; row-level security limits every statement to the entered organization.</summary>
-internal sealed class MessageStore(DatabaseSession session) : IMessageStore
+internal sealed partial class MessageStore(DatabaseSession session) : IMessageStore
 {
     // The quote of a reply comes with the page: one LEFT JOIN by primary key on the original (at most one row per message of the page, no
     // second statement, no N+1). q.id is null when the original row is gone, which reads as a deleted original. left() bounds what is read
@@ -176,7 +176,8 @@ internal sealed class MessageStore(DatabaseSession session) : IMessageStore
         WITH erased_mentions AS (DELETE FROM messaging.message_mentions WHERE message_id = $1),
              erased_links AS (DELETE FROM messaging.message_links WHERE message_id = $1),
              erased_reactions AS (DELETE FROM messaging.reactions WHERE message_id = $1),
-             erased_pins AS (DELETE FROM messaging.pins WHERE message_id = $1)
+             erased_pins AS (DELETE FROM messaging.pins WHERE message_id = $1),
+             erased_saved AS (DELETE FROM messaging.saved_items WHERE message_id = $1)
         UPDATE messaging.messages
         SET text = NULL, blocks = NULL, forward_note_blocks = NULL, forward_of_message_id = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
         WHERE id = $1 AND deleted_at IS NULL

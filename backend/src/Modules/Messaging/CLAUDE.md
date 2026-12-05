@@ -235,3 +235,21 @@ Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md), "S
 - Deactivating an organization member closes no memberships today, so their prefs stay until the membership closes; a deactivated account cannot read them.
 - Measured (1,000 memberships, 150 messages each, application role, 30 runs): the list page p95 4.4 ms before and 4.9 ms with the prefs join; filters and `q` 4.0 to 4.7 ms. No plan reads `messages` sequentially.
 - Tests: `SidebarPrefsTests`, `SidebarSectionsTests`, `SidebarListTests` (including `tr-TR` names), `SidebarSyncTests`, `SidebarFlagTests`, `SidebarReadStateOffTests`, `SidebarPrivacyTests` (tagged `Privacy`), `SidebarListQueryTests` (plans and timings, no-match scenarios included), `SidebarReviewFixTests`; Organization's `NameSearchTests`.
+
+## Phase 2 step 18: saved messages and reminders (server)
+
+- Flag  (off by default, read once at start): off, , / answer , reads carry no , the reminder job claims nothing.
+- Migration :  under RLS, primary key ; list, reminders and due indexes. The maintenance role gets column grants on it (select ids and times, update ) and insert of five columns on ; it reads no content.
+- ,  (), : save with optional  (1 minute to 366 days), cap 5,000, one-statement keyset list filtered by current read access.  on message reads comes from one batch statement per page ().
+-  (worker, 10 s, batch 500, ) claims due rows and writes  (ids only);  re-checks access, writes a  feed row and the activity-added event, or drops the reminder silently.
+- Live:  to the account group. Not in sync. A message delete erases the saved rows in its statement.
+- Tests:  (including  in the privacy suite and , the measured plan).
+
+## Phase 2 step 18: saved messages and reminders (server)
+
+- Flag `Features:SavedItems` (off by default, read once at start): off, `GET /saved`, `PUT`/`DELETE /saved/{messageId}` answer `404 messaging.saved_items_unavailable`, reads carry no `saved`, the reminder job claims nothing.
+- Migration `20261208100000_AddSavedItems`: `saved_items (org_id, account_id, message_id, remind_at, reminded_at, created_at)` under RLS, primary key `(org_id, account_id, message_id)`; list, reminders and due indexes. The maintenance role gets column grants on it (select ids and times, update `reminded_at`) and insert of five columns on `outbox`; it reads no content.
+- `MessageService.Saved.cs`, `MessageStore.Saved.cs` (`ISavedStore`), `MessagingEndpoints.Saved.cs`: save with optional `remindAt` (1 minute to 366 days), cap 5,000, one-statement keyset list filtered by current read access. `saved` on message reads comes from one batch statement per page (`WithSavedAsync`).
+- `ReminderDueJob` (worker, 10 s, batch 500, `SKIP LOCKED`) claims due rows and writes `messaging.reminder-due.v1` (ids only); `ReminderDueFeedHandler` re-checks access, writes a `reminder_due` feed row and the activity-added event, or drops the reminder silently.
+- Live: `SavedChanged` to the account group. Not in sync. A message delete erases the saved rows in its statement.
+- Tests: `Saved*Tests` (including `SavedPrivacyTests` in the privacy suite and `SavedListQueryTests`, the measured plan).
