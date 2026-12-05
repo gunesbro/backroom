@@ -36,13 +36,39 @@ export function failureOf(error: unknown): SavedFailure {
   }
 }
 
-// One counter per message and client: only the newest request of a message may write its answer or its rollback, so
-// a late answer never overwrites a newer change. An entry lives only while a request of the message is in flight.
-const tickets = new WeakMap<QueryClient, Map<string, number>>();
-// The messages the person changed here a moment ago: their own `SavedChanged` echo needs no refetch.
+// Tickets only increase (one counter per client), and the newest ticket of each message is remembered: only the newest
+// request of a message may write its answer or its rollback, so a late answer never overwrites a newer change. A message's
+// entry lives while any request of it is in flight, so a ticket is never handed out twice.
+type InFlight = { newest: number; pending: number };
+const inFlight = new WeakMap<QueryClient, Map<string, InFlight>>();
+const counters = new WeakMap<QueryClient, number>();
+// The messages the person changed here a moment ago: their own SavedChanged echo needs no refetch.
 const ECHO_MS = 5_000;
 const echoes = new WeakMap<QueryClient, Map<string, number>>();
 const MAX_ECHOES = 200;
+
+// The lists are read again once, after the changes and events of a moment (as the followed threads are).
+const REFRESH_DELAY_MS = 300;
+const REFRESH_MAX_WAIT_MS = 2_000;
+const MAX_PENDING_REFRESHES = 20;
+const refreshes = new Map<string, { first: number; timer: ReturnType<typeof setTimeout> }>();
+
+/** Reads the person's saved lists of the organization again, once for a burst of calls. */
+export function scheduleSavedRefresh(queryClient: QueryClient, orgId: string): void {
+  const now = Date.now();
+  const waiting = refreshes.get(orgId);
+  if (!waiting && refreshes.size >= MAX_PENDING_REFRESHES) return;
+  const first = waiting?.first ?? now;
+  clearTimeout(waiting?.timer);
+  const wait = Math.max(0, Math.min(REFRESH_DELAY_MS, REFRESH_MAX_WAIT_MS - (now - first)));
+  refreshes.set(orgId, {
+    first,
+    timer: setTimeout(() => {
+      refreshes.delete(orgId);
+      refreshSavedLists(queryClient, orgId);
+    }, wait),
+  });
+}
 
 function mapOf<T>(store: WeakMap<QueryClient, Map<string, T>>, queryClient: QueryClient): Map<string, T> {
   let map = store.get(queryClient);
@@ -93,19 +119,22 @@ export async function changeSaved({
   now?: () => number;
 }): Promise<SavedFailure | undefined> {
   const id = savedTargetId(message);
-  const ids = id === message.id ? [id] : [id, message.id];
-  const counters = mapOf(tickets, queryClient);
-  const ticket = (counters.get(id) ?? 0) + 1;
-  counters.set(id, ticket);
+  const flights = mapOf(inFlight, queryClient);
+  const ticket = (counters.get(queryClient) ?? 0) + 1;
+  counters.set(queryClient, ticket);
+  const flight = flights.get(id) ?? { newest: ticket, pending: 0 };
+  flight.newest = ticket;
+  flight.pending += 1;
+  flights.set(id, flight);
   const before = cachedSaved(queryClient, orgId, id) ?? message.saved ?? null;
   const guess = nextSaved(change, before);
-  for (const each of ids) setMessageSaved(queryClient, orgId, each, guess);
+  setMessageSaved(queryClient, orgId, id, guess);
   patchSavedLists(queryClient, orgId, id, guess);
-  const newest = () => counters.get(id) === ticket;
+  const newest = () => flight.newest === ticket;
   try {
     if (change.kind === 'unsave') {
       await api.unsave(orgId, id);
-      if (newest()) for (const each of ids) setMessageSaved(queryClient, orgId, each, null);
+      if (newest()) setMessageSaved(queryClient, orgId, id, null);
     } else {
       const answer = await api.save(
         orgId,
@@ -114,25 +143,32 @@ export async function changeSaved({
       );
       const truth: SavedState = answer.remindAt === undefined ? {} : { remindAt: answer.remindAt };
       if (newest()) {
-        for (const each of ids) setMessageSaved(queryClient, orgId, each, truth);
+        setMessageSaved(queryClient, orgId, id, truth);
         patchSavedLists(queryClient, orgId, id, truth);
       }
     }
     return undefined;
   } catch (error) {
     if (newest()) {
-      for (const each of ids) setMessageSaved(queryClient, orgId, each, before);
-      patchSavedLists(queryClient, orgId, id, before);
+      if (flight.pending > 1) {
+        // Older requests of the message are still out: what 'before' was is not known, so the truth is read again.
+        refreshMessagesHolding(queryClient, orgId, id);
+      } else {
+        setMessageSaved(queryClient, orgId, id, before);
+        patchSavedLists(queryClient, orgId, id, before);
+      }
     }
     return failureOf(error);
   } finally {
-    if (newest()) {
-      counters.delete(id);
+    const last = newest();
+    flight.pending -= 1;
+    if (flight.pending === 0) flights.delete(id);
+    if (last) {
       const recent = mapOf(echoes, queryClient);
       if (recent.size >= MAX_ECHOES) recent.clear();
       recent.set(id, now() + ECHO_MS);
+      scheduleSavedRefresh(queryClient, orgId);
     }
-    refreshSavedLists(queryClient, orgId);
   }
 }
 
@@ -147,9 +183,9 @@ export function applySavedChanged(
   now: () => number = Date.now,
 ): void {
   const { orgId, messageId } = event;
-  refreshSavedLists(queryClient, orgId);
-  if (tickets.get(queryClient)?.has(messageId)) return;
+  if (inFlight.get(queryClient)?.has(messageId)) return;
   const until = echoes.get(queryClient)?.get(messageId);
   if (until !== undefined && until > now()) return;
+  scheduleSavedRefresh(queryClient, orgId);
   if (isMessageCached(queryClient, orgId, messageId)) refreshMessagesHolding(queryClient, orgId, messageId);
 }

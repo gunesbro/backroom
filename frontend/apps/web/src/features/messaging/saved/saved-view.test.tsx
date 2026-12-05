@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ApiError } from '@/shared/http';
 import { LocaleProvider } from '@/shared/locale-provider';
 import type { Channel, Message, MessagingApi } from '../api';
+import { savedUnavailableKey } from './saved-cache';
 import { SavedView } from './saved-view';
 import type { SavedApi, SavedItem, SavedPage, SavedTab } from './types';
 
@@ -201,6 +202,29 @@ describe('SavedView', () => {
 
     expect(screen.getByRole('tab', { name: 'Reminders', selected: true })).toHaveFocus();
     expect(await screen.findByText('You have no reminders.')).toBeInTheDocument();
+  });
+
+  it('Tabs_WithHomeAndEnd_MoveToTheFirstAndLastTab', async () => {
+    renderView(fakeSaved());
+    await screen.findByText('You have not saved any messages yet.');
+    const tab = screen.getByRole('tab', { name: 'Saved' });
+    tab.focus();
+
+    fireEvent.keyDown(tab, { key: 'End' });
+    expect(screen.getByRole('tab', { name: 'Reminders', selected: true })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Reminders' }), { key: 'Home' });
+
+    expect(screen.getByRole('tab', { name: 'Saved', selected: true })).toHaveFocus();
+  });
+
+  it('View_WhenTheCellHasSavedItemsOff_RemembersItForTheOrganization', async () => {
+    const list = vi.fn(() => Promise.reject(new ApiError(404, 'messaging.saved_items_unavailable')));
+    const { queryClient } = renderView(fakeSaved({ list }));
+    await screen.findByText('Saved messages are not available right now.');
+
+    await waitFor(() => {
+      expect(queryClient.getQueryData(savedUnavailableKey(ORG))).toBe(true);
+    });
   });
 
   it('Paging_WhenTheEndIsReached_ReadsTheNextPageWithItsCursor', async () => {

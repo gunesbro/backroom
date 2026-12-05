@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { formatDateTime, formatMessageTime, type Locale } from '@backroom/i18n';
 import { Alert, Button, Icon, MenuButton, Spinner, Status } from '@backroom/ui';
@@ -10,7 +11,7 @@ import { ChannelMark } from '../channel-mark';
 import { messages } from '../messages';
 import { savedMenuEntries } from './saved-entries';
 import { savedMessages } from './saved-messages';
-import { useSavedList } from './saved-cache';
+import { markSavedUnavailable, useSavedList } from './saved-cache';
 import type { MessageSaving, SavedApi, SavedItem, SavedTab } from './types';
 import { useMessageSaving } from './use-message-saving';
 import './saved.css';
@@ -74,9 +75,14 @@ export function SavedView({
 
   const moveTab = (event: KeyboardEvent, from: SavedTab) => {
     const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-    if (step === 0) return;
+    if (step === 0 && event.key !== 'Home' && event.key !== 'End') return;
     event.preventDefault();
-    const next = TABS[(TABS.indexOf(from) + step + TABS.length) % TABS.length];
+    const next =
+      event.key === 'Home'
+        ? TABS[0]
+        : event.key === 'End'
+          ? TABS.at(-1)
+          : TABS[(TABS.indexOf(from) + step + TABS.length) % TABS.length];
     if (!next) return;
     setTab(next);
     tabRefs.current.get(next)?.focus();
@@ -182,6 +188,10 @@ function SavedList({
   }, [hasNextPage, isFetchingNextPage, isError, lastIndex, items.length, fetchNextPage]);
   const unavailable =
     query.error instanceof ApiError && query.error.code === 'messaging.saved_items_unavailable';
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (unavailable) markSavedUnavailable(queryClient, orgId);
+  }, [unavailable, queryClient, orgId]);
 
   return (
     <>

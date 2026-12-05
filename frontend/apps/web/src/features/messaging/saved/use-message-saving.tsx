@@ -5,6 +5,7 @@ import { useTranslate } from '@/shared/locale';
 import type { Message, MessagingApi } from '../api';
 import { LazyReminderDialog } from './lazy-reminder-dialog';
 import { reminderTime, remindAtValue } from './reminder-times';
+import { markSavedUnavailable, useSavedUnavailable } from './saved-cache';
 import { changeSaved, type SavedChange, type SavedFailure } from './saved-actions';
 import { savedMessages, type SavedMessageKey } from './saved-messages';
 import type { MessageSaving } from './types';
@@ -35,7 +36,7 @@ export function useMessageSaving({
   const t = useTranslate(savedMessages);
   const queryClient = useQueryClient();
   const savedApi = config.savedEnabled ? api.saved : undefined;
-  const [unavailable, setUnavailable] = useState(false);
+  const unavailable = useSavedUnavailable(orgId);
   const [custom, setCustom] = useState<{ message: Message; now: Date } | undefined>();
   const latest = useRef({ onError, t });
   useLayoutEffect(() => {
@@ -47,7 +48,7 @@ export function useMessageSaving({
       if (!savedApi) return;
       const failure = await changeSaved({ api: savedApi, queryClient, orgId, message, change });
       if (failure === undefined) return;
-      if (failure === 'unavailable') setUnavailable(true);
+      if (failure === 'unavailable') markSavedUnavailable(queryClient, orgId);
       latest.current.onError(latest.current.t(FAILURE_TEXT[failure]));
     },
     [savedApi, queryClient, orgId],

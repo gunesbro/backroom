@@ -1,4 +1,4 @@
-import { useInfiniteQuery, type InfiniteData, type QueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import type { Message, MessagePage } from '../api';
 import type { SavedApi, SavedItem, SavedPage, SavedState, SavedTab } from './types';
 
@@ -42,15 +42,14 @@ export function setMessageSaved(
   });
   for (const [key, data] of matches) {
     if (!data) continue;
-    const pageIndex = data.pages.findIndex((page) => page.messages.some(holds(messageId)));
-    const page = data.pages[pageIndex];
-    if (!page) continue;
+    if (!data.pages.some((page) => page.messages.some(holds(messageId)))) continue;
     queryClient.setQueryData<MessagePages>(key, {
       ...data,
-      pages: data.pages.with(pageIndex, {
-        ...page,
-        messages: page.messages.map((message) => withSaved(message, messageId, saved)),
-      }),
+      pages: data.pages.map((page) =>
+        page.messages.some(holds(messageId))
+          ? { ...page, messages: page.messages.map((message) => withSaved(message, messageId, saved)) }
+          : page,
+      ),
     });
   }
 }
@@ -60,7 +59,8 @@ const holds = (messageId: string) => (message: Message) =>
   message.id === messageId || message.broadcastOf?.messageId === messageId;
 
 function withSaved(message: Message, messageId: string, saved: SavedState | null): Message {
-  if (message.id !== messageId) return message;
+  // The reference row ("also send to channel") shows its reply's state.
+  if (!holds(messageId)(message)) return message;
   const next = { ...message };
   if (saved === null) delete next.saved;
   else next.saved = saved;
@@ -142,4 +142,23 @@ export function refreshMessagesHolding(queryClient: QueryClient, orgId: string, 
       ((state.data as MessagePages | undefined)?.pages.some((page) => page.messages.some(holds(messageId))) ??
         false),
   });
+}
+
+/** Whether the cell answered that it has saved items off: kept per organization, so every view of it knows. */
+export const savedUnavailableKey = (orgId: string) => ['orgs', orgId, 'saved-unavailable'] as const;
+
+export function markSavedUnavailable(queryClient: QueryClient, orgId: string): void {
+  queryClient.setQueryData(savedUnavailableKey(orgId), true);
+}
+
+export function useSavedUnavailable(orgId: string): boolean {
+  return (
+    useQuery({
+      queryKey: savedUnavailableKey(orgId),
+      queryFn: () => false,
+      enabled: false,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    }).data === true
+  );
 }

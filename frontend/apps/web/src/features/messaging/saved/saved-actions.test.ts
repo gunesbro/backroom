@@ -1,5 +1,5 @@
 import { QueryClient, type InfiniteData } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/shared/http';
 import type { Message, MessagePage } from '../api';
 import { messagesKey } from '../queries';
@@ -247,31 +247,183 @@ describe('changeSaved', () => {
     gate.resolve(undefined);
     await done;
   });
+
+  it('Changes_AWhenASlowBFastAndCNew_NeverLetAWin', async () => {
+    const queryClient = setup();
+    const slowA = deferred<{ messageId: string; remindAt?: string }>();
+    const slowC = deferred<{ messageId: string; remindAt?: string }>();
+    const save = vi
+      .fn<SavedApi['save']>()
+      .mockReturnValueOnce(slowA.promise)
+      .mockResolvedValueOnce({ messageId: 'm1', remindAt: '2026-12-09T09:00:00Z' })
+      .mockReturnValueOnce(slowC.promise);
+    const api = fakeApi({ save });
+    const a = changeSaved({
+      api,
+      queryClient,
+      orgId: ORG,
+      message: message('m1'),
+      change: { kind: 'remind', remindAt: '2026-12-08T09:00:00Z' },
+    });
+    await changeSaved({
+      api,
+      queryClient,
+      orgId: ORG,
+      message: message('m1'),
+      change: { kind: 'remind', remindAt: '2026-12-09T09:00:00Z' },
+    });
+    // B finished while A is still out; C is new and takes a ticket above both.
+    const c = changeSaved({
+      api,
+      queryClient,
+      orgId: ORG,
+      message: message('m1'),
+      change: { kind: 'remind', remindAt: '2026-12-10T09:00:00Z' },
+    });
+    slowA.resolve({ messageId: 'm1', remindAt: '2026-12-08T09:00:00Z' });
+    await a;
+    expect(savedOf(queryClient, 'm1')).toEqual({ remindAt: '2026-12-10T09:00:00Z' });
+    slowC.resolve({ messageId: 'm1', remindAt: '2026-12-10T09:00:00Z' });
+    await c;
+
+    expect(savedOf(queryClient, 'm1')).toEqual({ remindAt: '2026-12-10T09:00:00Z' });
+  });
+
+  it('Changes_WhenTheNewestAndAnOlderBothFail_ReadTheMessageAgainInsteadOfGuessing', async () => {
+    const queryClient = setup();
+    const slow = deferred<{ messageId: string }>();
+    const save = vi
+      .fn<SavedApi['save']>()
+      .mockReturnValueOnce(slow.promise)
+      .mockRejectedValueOnce(new ApiError(500, 'internal'));
+    const api = fakeApi({ save });
+    const first = changeSaved({
+      api,
+      queryClient,
+      orgId: ORG,
+      message: message('m1'),
+      change: { kind: 'save' },
+    });
+    const failure = await changeSaved({
+      api,
+      queryClient,
+      orgId: ORG,
+      message: message('m1', { saved: {} }),
+      change: { kind: 'remind', remindAt: '2026-12-09T09:00:00Z' },
+    });
+    slow.reject(new ApiError(500, 'internal'));
+    await first;
+
+    expect(failure).toBe('failed');
+    expect(queryClient.getQueryState(messagesKey(ORG, 'c1'))?.isInvalidated).toBe(true);
+  });
+
+  it('Save_OfAReply_MarksTheReferenceRowThatStandsForIt', async () => {
+    const row = message('row1', {
+      kind: 'thread_broadcast',
+      broadcastOf: { messageId: 'reply1', threadId: 't1' },
+    });
+    const queryClient = setup([row, message('reply1')]);
+
+    await changeSaved({
+      api: fakeApi(),
+      queryClient,
+      orgId: ORG,
+      message: message('reply1'),
+      change: { kind: 'save' },
+    });
+
+    expect(savedOf(queryClient, 'reply1')).toEqual({});
+    expect(savedOf(queryClient, 'row1')).toEqual({});
+  });
+
+  it('Save_WhenTheMessageIsOnSeveralPages_MarksEveryCopy', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const row = message('row1', {
+      kind: 'thread_broadcast',
+      broadcastOf: { messageId: 'reply1', threadId: 't1' },
+    });
+    queryClient.setQueryData<InfiniteData<MessagePage>>(messagesKey(ORG, 'c1'), {
+      pages: [
+        { messages: [row], next: 5 },
+        { messages: [message('x')], next: 2 },
+        { messages: [{ ...row, id: 'row2' }], next: null },
+      ],
+      pageParams: [undefined, 5, 2],
+    });
+
+    await changeSaved({
+      api: fakeApi(),
+      queryClient,
+      orgId: ORG,
+      message: message('reply1'),
+      change: { kind: 'save' },
+    });
+
+    const marked = queryClient
+      .getQueryData<InfiniteData<MessagePage>>(messagesKey(ORG, 'c1'))
+      ?.pages.flatMap((page) =>
+        page.messages.filter((item) => item.saved !== undefined).map((item) => item.id),
+      );
+    expect(marked).toEqual(['row1', 'row2']);
+  });
 });
 
 describe('applySavedChanged', () => {
   const stateOf = (queryClient: QueryClient) => queryClient.getQueryState(messagesKey(ORG, 'c1'));
+  const listsInvalidated = (queryClient: QueryClient) =>
+    queryClient.getQueryState(savedKey(ORG, 'saved'))?.isInvalidated;
+  const withLists = (queryClient: QueryClient) => {
+    queryClient.setQueryData(savedKey(ORG, 'saved'), { pages: [], pageParams: [] });
+    return vi.spyOn(queryClient, 'invalidateQueries');
+  };
+  const listReads = (spy: ReturnType<typeof withLists>) =>
+    spy.mock.calls.filter(([filter]) => filter?.queryKey?.[2] === 'saved').length;
+
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+  });
 
   it('Event_FromAnotherDevice_ReadsTheListsAndTheMessageAgain', () => {
+    vi.useFakeTimers();
     const queryClient = setup();
-    queryClient.setQueryData(savedKey(ORG, 'saved'), { pages: [], pageParams: [] });
+    withLists(queryClient);
 
     applySavedChanged(queryClient, { orgId: ORG, messageId: 'm1' });
+    vi.advanceTimersByTime(400);
 
     expect(stateOf(queryClient)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(savedKey(ORG, 'saved'))?.isInvalidated).toBe(true);
+    expect(listsInvalidated(queryClient)).toBe(true);
   });
 
   it('Event_ForAMessageThatIsNotLoaded_ReadsOnlyTheLists', () => {
+    vi.useFakeTimers();
     const queryClient = setup();
+    withLists(queryClient);
 
     applySavedChanged(queryClient, { orgId: ORG, messageId: 'unknown' });
+    vi.advanceTimersByTime(400);
 
     expect(stateOf(queryClient)?.isInvalidated).toBe(false);
+    expect(listsInvalidated(queryClient)).toBe(true);
+  });
+
+  it('Events_InABurst_ReadTheListsOnce', () => {
+    vi.useFakeTimers();
+    const queryClient = setup();
+    const spy = withLists(queryClient);
+
+    for (const messageId of ['a', 'b', 'c', 'd']) applySavedChanged(queryClient, { orgId: ORG, messageId });
+    vi.advanceTimersByTime(1_000);
+
+    expect(listReads(spy)).toBe(1);
   });
 
   it('Event_RightAfterTheirOwnChange_IsNotReadAgain', async () => {
+    vi.useFakeTimers();
     const queryClient = setup();
+    const spy = withLists(queryClient);
     await changeSaved({
       api: fakeApi(),
       queryClient,
@@ -280,12 +432,64 @@ describe('applySavedChanged', () => {
       change: { kind: 'save' },
       now: () => 1_000,
     });
+    vi.advanceTimersByTime(1_000);
+    expect(listReads(spy)).toBe(1);
 
     applySavedChanged(queryClient, { orgId: ORG, messageId: 'm1' }, () => 2_000);
+    vi.advanceTimersByTime(1_000);
     expect(stateOf(queryClient)?.isInvalidated).toBe(false);
+    expect(listReads(spy)).toBe(1);
 
     applySavedChanged(queryClient, { orgId: ORG, messageId: 'm1' }, () => 7_000);
+    vi.advanceTimersByTime(1_000);
     expect(stateOf(queryClient)?.isInvalidated).toBe(true);
+    expect(listReads(spy)).toBe(2);
+  });
+
+  it('Change_OfOneMessage_ReadsTheListsOnce', async () => {
+    vi.useFakeTimers();
+    const queryClient = setup();
+    const spy = withLists(queryClient);
+
+    await changeSaved({
+      api: fakeApi(),
+      queryClient,
+      orgId: ORG,
+      message: message('m1'),
+      change: { kind: 'save' },
+    });
+    vi.advanceTimersByTime(1_000);
+
+    expect(listReads(spy)).toBe(1);
+  });
+
+  it('Change_WhenAnOlderOneEndsFirst_ReadsTheListsOnlyForTheNewest', async () => {
+    vi.useFakeTimers();
+    const queryClient = setup();
+    const spy = withLists(queryClient);
+    const slow = deferred<{ messageId: string }>();
+    const api = fakeApi({
+      save: vi
+        .fn<SavedApi['save']>()
+        .mockReturnValueOnce(slow.promise)
+        .mockResolvedValue({ messageId: 'm1' }),
+    });
+    const first = changeSaved({
+      api,
+      queryClient,
+      orgId: ORG,
+      message: message('m1'),
+      change: { kind: 'save' },
+    });
+    await changeSaved({ api, queryClient, orgId: ORG, message: message('m1'), change: { kind: 'save' } });
+    vi.advanceTimersByTime(1_000);
+    const afterNewest = listReads(spy);
+    slow.resolve({ messageId: 'm1' });
+    await first;
+    vi.advanceTimersByTime(1_000);
+
+    expect(afterNewest).toBe(1);
+    expect(listReads(spy)).toBe(1);
   });
 });
 

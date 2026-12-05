@@ -129,10 +129,9 @@ const MAX_FOLLOW_CHOICES = 20;
 
 /** The followed threads view: loaded when it is first opened. */
 const ThreadsView = lazy(() => import('./threads-view').then(({ ThreadsView: view }) => ({ default: view })));
-/** The "Tüm DM'ler" screen (Phase 2 step 17): loaded when it is first opened, and only with the sidebar prefs flag. */
 /** The saved messages and reminders view: loaded when it is first opened. */
 const SavedView = lazy(() => import('./saved/saved-view').then(({ SavedView: view }) => ({ default: view })));
-
+/** The "Tüm DM'ler" screen (Phase 2 step 17): loaded when it is first opened, and only with the sidebar prefs flag. */
 const AllDmsView = lazy(() =>
   import('./all-dms/all-dms-view').then(({ AllDmsView: view }) => ({ default: view })),
 );

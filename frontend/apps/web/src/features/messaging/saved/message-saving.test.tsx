@@ -338,6 +338,25 @@ describe('Save and remind on messages', () => {
     });
   });
 
+  it('Unavailable_AfterTheCellSaysSo_StaysSoWhenAnotherChannelIsOpened', async () => {
+    const saved = fakeSaved({
+      save: vi.fn(() => Promise.reject(new ApiError(404, 'messaging.saved_items_unavailable'))),
+    });
+    renderWorkspace(fakeApi({ saved }, four()));
+    const log = await openLog();
+    await chooseFrom(log, 'message 3', 'Save message');
+    await screen.findByText('Saved messages are not available right now.');
+
+    fireEvent.click(await screen.findByRole('button', { name: /random/ }));
+    const other = await screen.findByRole('feed');
+    await waitFor(() => {
+      expect(within(other).queryAllByRole('article').length).toBeGreaterThan(0);
+    });
+
+    await hover(rowOf(other, 'message 3')).findByRole('button', { name: 'More' });
+    expect(within(rowOf(other, 'message 3')).queryByRole('button', { name: 'Save and remind' })).toBeNull();
+  });
+
   describe('with a fixed clock', () => {
     afterEach(() => {
       vi.useRealTimers();
