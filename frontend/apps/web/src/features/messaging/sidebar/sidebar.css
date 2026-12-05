@@ -1,0 +1,86 @@
+/* The personal sidebar (docs/design: Sections): section drop targets, row marks and the row menu. */
+.bm-psection {
+  border-radius: var(--ph-radius-sm);
+}
+
+.bm-psection--over {
+  background: var(--ph-accent-soft);
+  outline: 2px dashed var(--ph-accent);
+  outline-offset: -2px;
+}
+
+.bm-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.bm-row > .bm-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.bm-item--faded {
+  color: var(--ph-muted);
+  opacity: 0.8;
+}
+
+.bm-item__mark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  color: var(--ph-muted);
+}
+
+/* The row's options show on hover and keyboard focus only, as the section's do. */
+.bm-row > .ph-menu-anchor {
+  flex: none;
+  display: none;
+}
+
+.bm-row:hover > .ph-menu-anchor,
+.bm-row:focus-within > .ph-menu-anchor {
+  display: flex;
+}
+
+.bm-row__more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ph-radius-xs);
+  background: none;
+  color: var(--ph-muted);
+  cursor: pointer;
+}
+
+.bm-row__more:hover {
+  background: var(--ph-hover-strong);
+}
+
+.bm-row__more:focus-visible {
+  outline: 2px solid var(--ph-accent);
+}
+
+.ph-menu.bm-menu {
+  left: auto;
+  right: 0;
+  width: 250px;
+}
+
+.bm-sidebar-error {
+  padding: var(--ph-space-4) var(--ph-space-8);
+}
+
+.bm-psections {
+  display: contents;
+}
+
+/* At least 24 by 24 pixels (the plain sidebar's 22 is kept where it is not ours). */
+.bm-psection .bm-section__action {
+  width: 24px;
+  height: 24px;
+}

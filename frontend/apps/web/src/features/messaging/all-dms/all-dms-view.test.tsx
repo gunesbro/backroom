@@ -22,7 +22,9 @@ vi.mock('@/config', async (importOriginal) => {
   };
 });
 
+const OWN_ID = 'a-own';
 const NAMES = new Map([
+  [OWN_ID, 'Alice Example'],
   ['a-veli', 'Veli Yılmaz'],
   ['a-zeynep', 'Zeynep Arslan'],
   ['a-mert', 'Mert Şahin'],
@@ -112,6 +114,8 @@ function renderView(
           titleOf={(conversation) =>
             (conversation.participantAccountIds ?? []).map((id) => NAMES.get(id) ?? '?').join(', ')
           }
+          ownAccountId={OWN_ID}
+          authorName={(id) => NAMES.get(id)}
           isNameKnown={(id) => NAMES.has(id)}
           onNeedNames={props.onNeedNames ?? vi.fn()}
           onOpen={props.onOpen ?? vi.fn()}
@@ -138,6 +142,67 @@ describe('AllDmsView', () => {
     expect(groupRow.textContent).toContain('Veli Yılmaz, Zeynep Arslan');
   });
 
+  it('Preview_OwnOthersInGroupAndPlainDm_FollowsTheDesign', async () => {
+    const now = new Date();
+    renderView(
+      listOf(
+        dm('c-veli', 'a-veli', {
+          lastMessageAt: now.toISOString(),
+          preview: { messageId: 'm1', authorAccountId: OWN_ID, text: 'Tamam, gönderiyorum.' },
+        }),
+        dm('c-mert', 'a-mert', {
+          preview: { messageId: 'm2', authorAccountId: 'a-mert', text: 'Toplantı notlarını paylaştım' },
+        }),
+        group('c-group', {
+          preview: { messageId: 'm3', authorAccountId: 'a-zeynep', text: 'Öğle yemeği 12:30 mu?' },
+        }),
+        dm('c-none', 'a-zeynep'),
+      ),
+    );
+    const veli = await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    expect(veli.textContent).toContain('You: Tamam, gönderiyorum.');
+    expect(screen.getByRole('button', { name: /^Mert Şahin/ }).textContent).toContain(
+      'Toplantı notlarını paylaştım',
+    );
+    expect(screen.getByRole('button', { name: /^Mert Şahin/ }).textContent).not.toContain('Mert: ');
+    expect(screen.getByRole('button', { name: /^Group message/ }).textContent).toContain(
+      'Zeynep: Öğle yemeği 12:30 mu?',
+    );
+    expect(screen.getByRole('button', { name: /^Zeynep Arslan/ }).querySelector('time')).toBeNull();
+  });
+
+  it('Preview_InTurkish_UsesSenForTheOwnMessage', async () => {
+    renderView(
+      listOf(
+        dm('c-veli', 'a-veli', {
+          preview: { messageId: 'm1', authorAccountId: OWN_ID, text: 'Teşekkürler!' },
+        }),
+      ),
+      { locale: 'tr' },
+    );
+    expect((await screen.findByRole('button', { name: /^Veli Yılmaz/ })).textContent).toContain(
+      'Sen: Teşekkürler!',
+    );
+  });
+
+  it('Time_TodayShowsTheTimeAndAnotherDayTheDate', async () => {
+    const now = new Date();
+    const old = new Date(now.getFullYear() - 1, 9, 12, 10, 0);
+    renderView(
+      listOf(
+        dm('c-veli', 'a-veli', { lastMessageAt: now.toISOString() }),
+        dm('c-mert', 'a-mert', { lastMessageAt: old.toISOString() }),
+      ),
+    );
+    const veli = await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    const time = veli.querySelector('time');
+    expect(time?.getAttribute('datetime')).toBe(now.toISOString());
+    expect(time?.textContent).toMatch(/^\d{1,2}:\d{2}\s?(AM|PM)$/);
+    expect(screen.getByRole('button', { name: /^Mert Şahin/ }).querySelector('time')?.textContent).toBe(
+      `Oct 12, ${String(old.getFullYear())}`,
+    );
+  });
+
   it('Render_InTurkish_ShowsDesignTexts', async () => {
     renderView(listOf(VELI), { locale: 'tr' });
     await screen.findByRole('button', { name: /^Veli Yılmaz/ });
@@ -149,23 +214,11 @@ describe('AllDmsView', () => {
     expect(screen.getByRole('img', { name: 'Yıldızlı' })).toBeTruthy();
   });
 
-  it('Render_DropsChannelsFromTheAnswer', async () => {
-    const channel: Channel = {
-      id: 'c-gen',
-      name: 'general',
-      kind: 'public_channel',
-      createdAt: '2026-11-20T09:00:00Z',
-    };
-    renderView(listOf(channel, VELI));
-    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
-    expect(screen.queryByText('general')).toBeNull();
-  });
-
   it('Filters_EachChip_AsksTheServerForItsFilter', async () => {
     const list = listOf(VELI);
     renderView(list);
     await screen.findByRole('button', { name: /^Veli Yılmaz/ });
-    expect(lastOptions(list)).toEqual({});
+    expect(lastOptions(list)).toEqual({ kind: 'direct' });
     const cases = [
       ['Unread', 'unread'],
       ['Groups', 'groups'],
@@ -176,7 +229,7 @@ describe('AllDmsView', () => {
     for (const [label, filter] of cases) {
       fireEvent.click(screen.getByRole('button', { name: label }));
       await waitFor(() => {
-        expect(lastOptions(list)).toEqual({ filter });
+        expect(lastOptions(list)).toEqual({ kind: 'direct', filter });
       });
       expect(screen.getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true');
     }
@@ -204,7 +257,7 @@ describe('AllDmsView', () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     await waitFor(() => {
-      expect(lastOptions(list)).toEqual({ q: 'vel' });
+      expect(lastOptions(list)).toEqual({ kind: 'direct', q: 'vel' });
     });
     expect(list.mock.calls.length).toBe(callsBefore + 1);
   });
@@ -273,26 +326,6 @@ describe('AllDmsView', () => {
     renderView(list);
     await screen.findByRole('button', { name: /^Mert Şahin/ });
     expect(list.mock.calls.map((call) => call[1])).toEqual([undefined, 'cursor-1']);
-  });
-
-  it('Paging_PagesOfChannels_ReadOnUntilDirectMessagesAppearThenStopAtTheCap', async () => {
-    const channel = (id: string): Channel => ({
-      id,
-      name: id,
-      kind: 'public_channel',
-      createdAt: '2026-11-20T09:00:00Z',
-    });
-    const list = vi.fn<ListFn>((_org, after) => {
-      const n = after === undefined ? 0 : Number(after);
-      return Promise.resolve(page([channel(`ch-${String(n)}`)], String(n + 1)));
-    });
-    renderView(list);
-    await screen.findByRole('button', { name: 'Load more' });
-    expect(list.mock.calls.length).toBe(10);
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
-    await waitFor(() => {
-      expect(list.mock.calls.length).toBe(11);
-    });
   });
 
   it('Empty_NoConversations_SaysSo', async () => {

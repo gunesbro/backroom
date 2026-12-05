@@ -10,13 +10,14 @@ type Key =
   | 'filterMuted'
   | 'starred'
   | 'muted'
+  | 'previewOwn'
+  | 'previewBy'
   // Proposals (not in the design):
   | 'filterLabel'
   | 'searchLabel'
   | 'loadFailed'
   | 'empty'
-  | 'emptyMatch'
-  | 'loadMore';
+  | 'emptyMatch';
 
 export type AllDmsMessageKey = Key;
 
@@ -30,12 +31,13 @@ export const allDmsMessages: Messages<Key> = {
     filterMuted: 'Muted',
     starred: 'Starred',
     muted: 'Muted',
+    previewOwn: 'You: {text}',
+    previewBy: '{name}: {text}',
     filterLabel: 'Filter',
     searchLabel: 'Search people or groups',
     loadFailed: "Couldn't load your conversations.",
     empty: "You don't have any direct messages yet.",
     emptyMatch: 'No conversations match.',
-    loadMore: 'Load more',
   },
   tr: {
     filterAll: 'Tümü',
@@ -46,11 +48,12 @@ export const allDmsMessages: Messages<Key> = {
     filterMuted: 'Sessizde',
     starred: 'Yıldızlı',
     muted: 'Sessize alındı',
+    previewOwn: 'Sen: {text}',
+    previewBy: '{name}: {text}',
     filterLabel: 'Filtre',
     searchLabel: 'Kişi ya da grup ara',
     loadFailed: 'Konuşmalar yüklenemedi.',
     empty: 'Henüz doğrudan mesajın yok.',
     emptyMatch: 'Eşleşen konuşma yok.',
-    loadMore: 'Daha fazla yükle',
   },
 };

@@ -13,5 +13,6 @@ export async function preloadWorkspaceModules(): Promise<void> {
     import('./thread-panel'),
     import('./forward-dialog'),
     import('./threads-view'),
+    import('./sidebar/personal-sidebar'),
   ]);
 }

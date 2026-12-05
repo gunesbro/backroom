@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Locale } from '@backroom/i18n';
 import { Alert, Avatar, Button, Spinner, Status } from '@backroom/ui';
 import { config } from '@/config';
+import { EmojiText } from '@/features/emoji';
 import { useTranslate } from '@/shared/locale';
 import type { Channel, MessagingApi } from '../api';
 import { conversationErrorText } from '../conversation-errors';
@@ -13,22 +14,16 @@ import {
   ALL_DMS_FILTERS,
   MAX_QUERY_LENGTH,
   isUnreadUnavailable,
-  onlyDirect,
   useAllDms,
   useDebouncedQuery,
   type AllDmsFilter,
 } from './list';
+import { formatRowTime } from './row-time';
 import './all-dms.css';
 
-const ESTIMATED_ITEM_HEIGHT = 56;
+const ESTIMATED_ITEM_HEIGHT = 60;
 /** The next page is read when the view comes within this many rows of the end. */
 const LOAD_AHEAD = 4;
-/**
- * A page holds conversations of every kind, so a list of few direct messages may need many pages. After this many pages
- * the screen stops reading on its own while the list is still short, and offers a button instead.
- */
-const MAX_AUTO_PAGES = 10;
-const SHORT_LIST = 20;
 
 const FILTER_TEXT = {
   all: 'filterAll',
@@ -49,6 +44,8 @@ export function AllDmsView({
   orgId,
   locale,
   titleOf,
+  ownAccountId,
+  authorName,
   isNameKnown,
   onNeedNames,
   onOpen,
@@ -59,6 +56,10 @@ export function AllDmsView({
   locale: Locale;
   /** What a conversation is called (a DM by its person, a group by its people). */
   titleOf: (conversation: Channel) => string;
+  /** The signed-in person's account, if known: their own messages read "Sen: …". */
+  ownAccountId: string | undefined;
+  /** A person's display name, if loaded. */
+  authorName: (accountId: string) => string | undefined;
   /** Whether a participant's name is loaded (the members load page by page). */
   isNameKnown: (accountId: string) => boolean;
   /** Asks for the next page of member names; the workspace limits how far it goes. */
@@ -85,9 +86,11 @@ export function AllDmsView({
   const showUnread = config.readStateEnabled && !unreadUnavailable;
   const filters = ALL_DMS_FILTERS.filter((entry) => entry !== 'unread' || showUnread);
 
-  const items = useMemo(() => onlyDirect(data?.pages.flatMap((page) => page.conversations) ?? []), [data]);
-  const unknownName = items.some((item) =>
-    (item.participantAccountIds ?? []).some((accountId) => !isNameKnown(accountId)),
+  const items = useMemo(() => data?.pages.flatMap((page) => page.conversations) ?? [], [data]);
+  const unknownName = items.some(
+    (item) =>
+      (item.participantAccountIds ?? []).some((accountId) => !isNameKnown(accountId)) ||
+      (item.preview !== undefined && !isNameKnown(item.preview.authorAccountId)),
   );
   useEffect(() => {
     if (unknownName) onNeedNames();
@@ -106,20 +109,12 @@ export function AllDmsView({
   const virtualItems = virtualizer.getVirtualItems();
   const lastIndex = virtualItems.at(-1)?.index ?? -1;
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
-  const pagesRead = data?.pages.length ?? 0;
-  const stalled = items.length < SHORT_LIST && pagesRead >= MAX_AUTO_PAGES;
   useEffect(() => {
     // A page that failed is asked for again by the person (the button below), not in a loop.
-    if (
-      hasNextPage &&
-      !isFetchingNextPage &&
-      !isError &&
-      !stalled &&
-      lastIndex >= items.length - LOAD_AHEAD
-    ) {
+    if (hasNextPage && !isFetchingNextPage && !isError && lastIndex >= items.length - LOAD_AHEAD) {
       void fetchNextPage();
     }
-  }, [hasNextPage, isFetchingNextPage, isError, stalled, lastIndex, items.length, pagesRead, fetchNextPage]);
+  }, [hasNextPage, isFetchingNextPage, isError, lastIndex, items.length, fetchNextPage]);
 
   const searching = q !== '';
   return (
@@ -195,7 +190,14 @@ export function AllDmsView({
                   aria-setsize={hasNextPage ? -1 : items.length}
                   style={{ transform: `translateY(${String(virtual.start)}px)` }}
                 >
-                  <DmRow conversation={conversation} title={titleOf(conversation)} onOpen={onOpen} />
+                  <DmRow
+                    conversation={conversation}
+                    title={titleOf(conversation)}
+                    locale={locale}
+                    ownAccountId={ownAccountId}
+                    authorName={authorName}
+                    onOpen={onOpen}
+                  />
                 </li>
               );
             })}
@@ -219,15 +221,6 @@ export function AllDmsView({
             </Status>
           )}
         </div>
-      )}
-      {data && stalled && hasNextPage && !isFetchingNextPage && !isError && (
-        <Button
-          onClick={() => {
-            void fetchNextPage();
-          }}
-        >
-          {ta('loadMore')}
-        </Button>
       )}
     </section>
   );
@@ -261,10 +254,16 @@ const iconProps = {
 const DmRow = memo(function DmRow({
   conversation,
   title,
+  locale,
+  ownAccountId,
+  authorName,
   onOpen,
 }: {
   conversation: Channel;
   title: string;
+  locale: Locale;
+  ownAccountId: string | undefined;
+  authorName: (accountId: string) => string | undefined;
   onOpen: (conversation: Channel) => void;
 }) {
   const t = useTranslate(messages);
@@ -273,6 +272,21 @@ const DmRow = memo(function DmRow({
   const people = (conversation.participantAccountIds?.length ?? 0) + 1;
   const count = config.readStateEnabled ? (conversation.readState?.unreadCount ?? 0) : 0;
   const muted = conversation.prefs?.muted === true;
+  const preview = conversation.preview;
+  const own = preview !== undefined && preview.authorAccountId === ownAccountId;
+  // Design: "Sen: …" for the person's own message, "Mert: …" (first name) for another's in a group, plain in a 1:1 DM.
+  const previewText =
+    preview === undefined
+      ? undefined
+      : own
+        ? ta('previewOwn', { text: preview.text })
+        : group
+          ? ta('previewBy', {
+              name: (authorName(preview.authorAccountId) ?? t('member')).split(/\s+/)[0] ?? '',
+              text: preview.text,
+            })
+          : preview.text;
+  const sentAt = conversation.lastMessageAt === undefined ? undefined : new Date(conversation.lastMessageAt);
   const classNames = ['bm-alldms__open'];
   if (count > 0) classNames.push('bm-alldms__open--unread');
   if (muted) classNames.push('bm-alldms__open--muted');
@@ -293,36 +307,53 @@ const DmRow = memo(function DmRow({
           <Avatar name={title} toneKey={conversation.participantAccountIds?.[0]} size="sm" />
         )}
       </span>
-      <span className="bm-alldms__name">
-        {group && (
-          <>
-            <span className="bm-sr-only">{t('groupMessageLabel', { count: people })}</span>{' '}
-          </>
-        )}
-        {title}
-      </span>
-      {conversation.prefs?.starred === true && (
-        <svg {...iconProps} className="bm-alldms__flag" role="img" aria-label={ta('starred')}>
-          <path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />
-        </svg>
-      )}
-      {muted && (
-        <svg {...iconProps} className="bm-alldms__flag" role="img" aria-label={ta('muted')}>
-          <path d="M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17 17 0 0 1 18 8M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20" />
-        </svg>
-      )}
-      {count > 0 && (
-        <span className="bm-badge">
-          <span aria-hidden="true">{count >= MAX_UNREAD ? '99+' : count}</span>
-          <span className="bm-sr-only">
-            {count >= MAX_UNREAD
-              ? t('unreadMessagesMore')
-              : count === 1
-                ? t('unreadMessagesOne')
-                : t('unreadMessagesMany', { count })}
-          </span>
+      <span className="bm-alldms__text">
+        <span className="bm-alldms__name">
+          {group && (
+            <>
+              <span className="bm-sr-only">{t('groupMessageLabel', { count: people })}</span>{' '}
+            </>
+          )}
+          {title}
+          {conversation.prefs?.starred === true && (
+            <svg {...iconProps} className="bm-alldms__flag" role="img" aria-label={ta('starred')}>
+              <path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />
+            </svg>
+          )}
         </span>
-      )}
+        {previewText !== undefined && (
+          // Plain text, never markup: React escapes it; emoji are drawn as images of our set.
+          <span className="bm-alldms__preview ph-muted">
+            <EmojiText text={previewText} />
+          </span>
+        )}
+      </span>
+      <span className="bm-alldms__end">
+        {sentAt && (
+          <time className="bm-alldms__time ph-muted" dateTime={conversation.lastMessageAt}>
+            {formatRowTime(sentAt, locale, new Date())}
+          </time>
+        )}
+        <span className="bm-alldms__marks">
+          {muted && (
+            <svg {...iconProps} className="bm-alldms__flag" role="img" aria-label={ta('muted')}>
+              <path d="M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17 17 0 0 1 18 8M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20" />
+            </svg>
+          )}
+          {count > 0 && (
+            <span className="bm-badge">
+              <span aria-hidden="true">{count >= MAX_UNREAD ? '99+' : count}</span>
+              <span className="bm-sr-only">
+                {count >= MAX_UNREAD
+                  ? t('unreadMessagesMore')
+                  : count === 1
+                    ? t('unreadMessagesOne')
+                    : t('unreadMessagesMany', { count })}
+              </span>
+            </span>
+          )}
+        </span>
+      </span>
     </button>
   );
 });

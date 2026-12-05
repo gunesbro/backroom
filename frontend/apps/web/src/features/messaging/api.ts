@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react';
 import { requestJson, type AccessTokenSource } from '@/shared/http';
 import type { Block } from './rich-text/blocks';
+import { createSidebarApi } from './sidebar/sidebar-api';
+import type { SidebarApi, SidebarPrefs } from './sidebar/types';
 import type { DeltaPage, SnapshotPage } from './sync/types';
 
 /** The kinds of conversation (docs/contracts/phase-2.md, flow 1); the sidebar lists channels only so far. */
@@ -11,19 +13,10 @@ export type ConversationKind = 'public_channel' | 'private_channel' | 'dm' | 'gr
  * read state off: nothing about unread is then shown.
  */
 export type ReadState = { lastReadSeq: number; version: number; unreadCount: number };
-/**
- * The person's own prefs of a conversation (docs/contracts/phase-2.md, "Server details (step 17)"); sent with the cell's
- * `Features:SidebarPrefs`. `mutedUntil` is an ISO time, `"forever"` or null.
- */
-export type ConversationPrefs = {
-  starred: boolean;
-  muted: boolean;
-  mutedUntil: string | null;
-  hidden: boolean;
-  sectionId: string | null;
-};
 /** The list's `filter` values (step 17); `unread` needs the cell's read state. */
 export type ConversationFilter = 'unread' | 'starred' | 'muted' | 'groups' | 'people';
+/** The newest live message of a conversation as the list shows it: at most 120 characters of plain text. */
+export type ConversationPreview = { messageId: string; authorAccountId: string; text: string };
 /** `kind` is missing only in data made before private channels: such a channel is public. */
 export type Channel = {
   id: string;
@@ -34,11 +27,21 @@ export type Channel = {
   readState?: ReadState | undefined;
   /** DMs and group DMs: the other open members (at most 8), by account id; missing on channels. */
   participantAccountIds?: string[] | undefined;
-  /** The person's prefs; missing while the server has sidebar prefs off. */
-  prefs?: ConversationPrefs | undefined;
+  /** The newest send's time (ISO) and the newest live message's preview (list, with sidebar prefs on); missing when none. */
+  lastMessageAt?: string | undefined;
+  preview?: ConversationPreview | undefined;
   /** Sync (step 15): the conversation's change and newest message numbers, as of the last sync. */
   changeSeq?: number | undefined;
   lastMessageSeq?: number | undefined;
+  /** Sidebar prefs (step 17): the person's own, as the list or sync carried them; missing with the feature off. */
+  prefs?: SidebarPrefs | undefined;
+  /**
+   * The newest message number this client knew when the conversation was hidden (until a message with a higher number
+   * arrives, it stays out). Set by the client only, never sent by the server.
+   */
+  hiddenAtSeq?: number | undefined;
+  /** When (ms) the newest live message of this session was posted; orders "recent activity" until the list is read again. Client only. */
+  lastActivityAt?: number | undefined;
 };
 /** One conversation as its reader sees it. `role` is the reader's own (null without a membership). */
 export type ConversationDetail = {
@@ -297,6 +300,8 @@ export const SYNC_PAGE_SIZE = 500;
 
 /** A cell's conversation, channel and message endpoints (docs/contracts/phase-2.md, "HTTP APIs", Messaging). */
 export interface MessagingApi {
+  /** Sidebar sections and prefs (Phase 2 step 17); present on the real client, used only with the feature on. */
+  sidebar?: SidebarApi;
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
   listConversations: (
     orgId: string,
@@ -306,7 +311,12 @@ export interface MessagingApi {
      * `archived`: only the person's archived conversations instead, which the plain list leaves out. `filter`, `kind`
      * and `q` (a participant's name, 1 to 100 characters) are step 17's: the cell ignores them with sidebar prefs off.
      */
-    options?: { archived?: boolean; filter?: ConversationFilter; kind?: ConversationKind; q?: string },
+    options?: {
+      archived?: boolean;
+      filter?: ConversationFilter;
+      kind?: ConversationKind | 'direct';
+      q?: string;
+    },
   ) => Promise<ConversationPage>;
   /**
    * Sets the person's read position (`PUT .../conversations/{id}/read-state`). `auto` only moves forward and only with
@@ -521,6 +531,7 @@ export function createMessagingApi(
   const message = (orgId: string, messageId: string) =>
     `${org(orgId)}/messages/${encodeURIComponent(messageId)}`;
   return {
+    sidebar: createSidebarApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');

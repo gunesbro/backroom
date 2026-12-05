@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RealtimeClient } from '@backroom/realtime';
 import { AuthProvider } from '@/features/auth';
@@ -37,7 +37,10 @@ const DM: Channel = {
 
 function fakeApi() {
   const listConversations = vi.fn<MessagingApi['listConversations']>((_org, _after, _signal, options) =>
-    Promise.resolve({ conversations: options?.filter === 'starred' ? [] : [GENERAL, DM], next: null }),
+    Promise.resolve({
+      conversations: options?.filter === 'starred' ? [] : options?.kind === 'direct' ? [DM] : [GENERAL, DM],
+      next: null,
+    }),
   );
   const api = {
     listConversations,
@@ -78,7 +81,16 @@ function fakeApi() {
   return { api, listConversations };
 }
 
+/** The events the workspace subscribed to, so a test can send one. */
+const listeners = new Map<string, ((payload: never) => void)[]>();
+const emit = (event: string, payload: unknown) => {
+  act(() => {
+    for (const listener of listeners.get(event) ?? []) listener(payload as never);
+  });
+};
+
 function renderWorkspace(api: MessagingApi) {
+  listeners.clear();
   const realtime = {
     start: vi.fn(),
     stop: vi.fn(() => Promise.resolve()),
@@ -89,7 +101,10 @@ function renderWorkspace(api: MessagingApi) {
     watchPresence: vi.fn(),
     reportActivity: vi.fn(),
     typing: vi.fn(),
-    on: () => () => undefined,
+    on: (event: string, listener: (payload: never) => void) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      return () => undefined;
+    },
     onStatus: () => () => undefined,
     status: () => 'connected',
   } as unknown as RealtimeClient;
@@ -164,7 +179,7 @@ describe('All DMs in the workspace', () => {
     expect(rows[0]?.textContent).toContain('Veli Yilmaz');
     fireEvent.click(screen.getByRole('button', { name: 'Starred' }));
     await waitFor(() => {
-      expect(listConversations.mock.calls.at(-1)?.[3]).toEqual({ filter: 'starred' });
+      expect(listConversations.mock.calls.at(-1)?.[3]).toEqual({ kind: 'direct', filter: 'starred' });
     });
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
     fireEvent.click(await screen.findByText('Veli Yilmaz', { selector: '.bm-alldms__name' }));
@@ -172,5 +187,28 @@ describe('All DMs in the workspace', () => {
       expect(document.querySelector('.bm-alldms')).toBeNull();
     });
     expect(screen.getByRole('button', { name: /^Veli Yilmaz/ }).getAttribute('aria-current')).toBe('true');
+  });
+
+  it('AllDms_LiveChangesToADm_ReadTheOpenListAgainOnceAfterAPause', async () => {
+    const { api, listConversations } = fakeApi();
+    renderWorkspace(api);
+    fireEvent.click(await screen.findByRole('button', { name: 'All DMs' }));
+    await waitFor(() => {
+      expect(document.querySelectorAll('.bm-alldms__open').length).toBe(1);
+    });
+    const directReads = () =>
+      listConversations.mock.calls.filter((call) => call[3]?.kind === 'direct').length;
+    const before = directReads();
+    // A burst of live changes to the DM (a prefs change on another device, a membership event) is one read.
+    const prefs = { starred: true, muted: false, mutedUntil: null, hidden: false, sectionId: null };
+    emit('ConversationPrefsChanged', { orgId: 'org-1', accountId: 'a', conversationId: DM.id, prefs });
+    emit('MembershipChanged', { orgId: 'org-1', conversationId: DM.id, change: 'added' });
+    emit('ConversationPrefsChanged', { orgId: 'org-1', accountId: 'a', conversationId: DM.id, prefs });
+    expect(directReads()).toBe(before);
+    await waitFor(() => {
+      expect(directReads()).toBe(before + 1);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(directReads()).toBe(before + 1);
   });
 });

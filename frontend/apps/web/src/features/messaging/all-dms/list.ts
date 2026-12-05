@@ -1,8 +1,14 @@
-import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { ApiError } from '@/shared/http';
-import type { Channel, ConversationFilter, MessagingApi } from '../api';
+import type { ConversationFilter, ConversationPage, MessagingApi } from '../api';
 import { isDirectKind } from '../direct-messages';
+import { conversationsKey, type ConversationPages } from '../queries';
 
 // The "Tüm DM'ler" screen's list (docs/contracts/phase-2.md, "Server details (step 17)", List): the person's DMs and
 // group DMs, by filter and by a participant's name, page by page (keyset).
@@ -59,14 +65,9 @@ export const isUnreadUnavailable = (error: unknown): boolean =>
   error.code === 'messaging.filter_invalid' &&
   error.reason === 'unread_unavailable';
 
-/** Only direct messages and group DMs belong on the screen (a filter such as "starred" also lists channels). */
-export const onlyDirect = (conversations: readonly Channel[]): Channel[] =>
-  conversations.filter((conversation) => isDirectKind(conversation.kind));
-
 /**
- * The person's DMs and group DMs. A page answers 50 conversations of every kind, so the screen drops the channels:
- * `pages` counts what was read, `items` what is shown. A search or a new filter keeps the old list until its answer
- * arrives, and the request it replaces is cancelled.
+ * The person's DMs and group DMs (`kind=direct`, with any filter). A search or a new filter keeps the old list until
+ * its answer arrives, and the request it replaces is cancelled.
  */
 export function useAllDms(
   api: MessagingApi,
@@ -79,6 +80,7 @@ export function useAllDms(
     queryKey: allDmsKey(orgId, filter, q),
     queryFn: ({ pageParam, signal }) =>
       api.listConversations(orgId, pageParam, signal, {
+        kind: 'direct',
         ...(filter === 'all' ? {} : { filter }),
         ...(q === '' ? {} : { q }),
       }),
@@ -89,4 +91,68 @@ export function useAllDms(
     retry: false,
     enabled,
   });
+}
+
+// Keeping the open screen current: a live change to a DM reads the first page of every cached list again, once the burst
+// of changes has settled (a trailing debounce with a longest wait), like the followed threads. Nothing polls, and
+// nothing happens while no list of the organization is cached (the screen was never opened).
+
+export const ALL_DMS_REFRESH_DELAY_MS = 750;
+export const ALL_DMS_REFRESH_MAX_WAIT_MS = 5000;
+const MAX_PENDING_REFRESHES = 50;
+const pendingRefreshes = new Map<string, { timer: ReturnType<typeof setTimeout>; first: number }>();
+
+const cachedLists = (queryClient: QueryClient, orgId: string) =>
+  queryClient.getQueryCache().findAll({ queryKey: [...allDmsScopeKey(orgId)] });
+
+/** Whether a change to this conversation may change an All DMs list (channels cannot). */
+function mayBeListed(queryClient: QueryClient, orgId: string, conversationId: string): boolean {
+  for (const query of cachedLists(queryClient, orgId)) {
+    const data = query.state.data as InfiniteData<ConversationPage> | undefined;
+    if (data?.pages.some((page) => page.conversations.some((item) => item.id === conversationId)))
+      return true;
+  }
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: conversationsKey(orgId) })) {
+    const data = query.state.data as ConversationPages | undefined;
+    const known = data?.pages
+      .flatMap((page) => page.conversations)
+      .find((item) => item.id === conversationId);
+    if (known) return isDirectKind(known.kind);
+  }
+  return true;
+}
+
+/**
+ * A DM changed (a message, its prefs, its read position, its membership): the cached All DMs lists are read again soon.
+ * Does nothing for a conversation known to be a channel.
+ */
+export function scheduleAllDmsRefresh(queryClient: QueryClient, orgId: string, conversationId: string): void {
+  if (cachedLists(queryClient, orgId).length === 0) return;
+  if (!mayBeListed(queryClient, orgId, conversationId)) return;
+  const now = Date.now();
+  const waiting = pendingRefreshes.get(orgId);
+  if (!waiting && pendingRefreshes.size >= MAX_PENDING_REFRESHES) return;
+  const first = waiting?.first ?? now;
+  clearTimeout(waiting?.timer);
+  const wait = Math.max(0, Math.min(ALL_DMS_REFRESH_DELAY_MS, ALL_DMS_REFRESH_MAX_WAIT_MS - (now - first)));
+  pendingRefreshes.set(orgId, {
+    first,
+    timer: setTimeout(() => {
+      pendingRefreshes.delete(orgId);
+      queryClient.setQueriesData<InfiniteData<ConversationPage, string | undefined>>(
+        { queryKey: [...allDmsScopeKey(orgId)] },
+        (data) =>
+          data && data.pages.length > 1
+            ? { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) }
+            : data,
+      );
+      void queryClient.invalidateQueries({ queryKey: [...allDmsScopeKey(orgId)] });
+    }, wait),
+  });
+}
+
+/** Drops a pending refresh (the workspace of the organization is closing). */
+export function cancelAllDmsRefresh(orgId: string): void {
+  clearTimeout(pendingRefreshes.get(orgId)?.timer);
+  pendingRefreshes.delete(orgId);
 }

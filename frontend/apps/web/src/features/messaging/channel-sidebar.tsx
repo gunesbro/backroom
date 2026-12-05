@@ -1,4 +1,4 @@
-import { memo, useId, useState, type MouseEvent } from 'react';
+import { lazy, memo, Suspense, useId, useMemo, useState, type MouseEvent } from 'react';
 import type { ConnectionStatus } from '@backroom/realtime';
 import {
   Alert,
@@ -15,9 +15,17 @@ import { useTranslate } from '@/shared/locale';
 import type { Channel } from './api';
 import { ChannelMark } from './channel-mark';
 import { ConnectionNotice } from './connection-notice';
-import { config } from '@/config';
 import { messages } from './messages';
-import { MAX_UNREAD } from './read-state';
+import type { BuiltinExtras } from './sidebar/personal-sidebar';
+import type { SidebarActions } from './sidebar/sidebar-actions';
+import type { SidebarSection } from './sidebar/types';
+import { readStateOf } from './sidebar/read-state-of';
+import { UnreadMarks } from './sidebar/unread-marks';
+
+// The personal sidebar is its own chunk: it is loaded only with the feature on.
+const PersonalSections = lazy(() =>
+  import('./sidebar/personal-sidebar').then((module) => ({ default: module.PersonalSections })),
+);
 
 /** The direct messages section (Phase 2 step 8); absent while DMs are off: it stays a placeholder. */
 export type DirectMessagesSection = {
@@ -27,6 +35,17 @@ export type DirectMessagesSection = {
   onNew: () => void;
   /** The "Tüm DM'ler" entry (Phase 2 step 17); absent while sidebar prefs are off. */
   allDms?: { current: boolean; onOpen: () => void } | undefined;
+};
+
+/** The personal sidebar (Phase 2 step 17): sections and prefs on the conversations; absent with the feature off. */
+export type PersonalSidebar = {
+  sections: readonly SidebarSection[];
+  /** Every conversation of the list (channels and direct messages), prefs included. */
+  conversations: readonly Channel[];
+  describe: (conversation: Channel) => { title: string; people: number | undefined };
+  actions: SidebarActions;
+  error: unknown;
+  onDismissError: () => void;
 };
 
 export type ChannelsState = {
@@ -66,6 +85,7 @@ export function ChannelSidebar({
   connection,
   threads,
   directMessages,
+  personal,
 }: {
   organizationName: string;
   state: ChannelsState;
@@ -79,6 +99,7 @@ export function ChannelSidebar({
   /** The "Thread'ler" entry (Phase 2 step 12); absent while the server has threads off: it stays a placeholder. */
   threads?: { unread: boolean; current: boolean; onOpen: () => void } | undefined;
   directMessages?: DirectMessagesSection | undefined;
+  personal?: PersonalSidebar | undefined;
 }) {
   const t = useTranslate(messages);
   const channelsHeading = useId();
@@ -93,6 +114,90 @@ export function ChannelSidebar({
           (readStateOf(channel) ? (readStateOf(channel)?.unreadCount ?? 0) > 0 : activity.has(channel.id)),
       )
     : state.channels;
+
+  const noChannels = !state.loading && !state.failed && state.channels.length === 0;
+  const { hasMore, loadingMore, loadMore } = state;
+  // Stable while nothing they show changes, so the sections (memoized) are not drawn again by every event.
+  const channelExtras = useMemo<BuiltinExtras>(
+    () => ({
+      actions: (
+        <button
+          type="button"
+          className="bm-section__action"
+          aria-label={t('sectionAdd', { name: t('channels') })}
+          title={t('sectionAdd', { name: t('channels') })}
+          onClick={onAdd}
+        >
+          <Icon name="plus" size={14} />
+        </button>
+      ),
+      empty: noChannels ? <p className="ph-muted bm-section__empty">{t('noChannels')}</p> : undefined,
+      footer: (
+        <>
+          {hasMore && (
+            <LinkButton disabled={loadingMore} onClick={loadMore}>
+              {t('showMoreChannels')}
+            </LinkButton>
+          )}
+          <button type="button" className="bm-item bm-item--muted" onClick={onBrowse}>
+            <span className="bm-item__icon">
+              <Icon name="more" size={16} />
+            </span>
+            <span className="bm-item__text">{t('browseChannels')}</span>
+          </button>
+          <button type="button" className="bm-item bm-item--muted" onClick={onAdd}>
+            <span className="bm-item__icon">
+              <Icon name="plus" size={16} />
+            </span>
+            <span className="bm-item__text">{t('addChannel')}</span>
+          </button>
+        </>
+      ),
+    }),
+    [t, onAdd, onBrowse, noChannels, hasMore, loadingMore, loadMore],
+  );
+  const onNewDm = directMessages?.onNew;
+  const allDms = directMessages?.allDms;
+  const dmExtras = useMemo<BuiltinExtras | undefined>(
+    () =>
+      onNewDm && {
+        actions: (
+          <button
+            type="button"
+            className="bm-section__action"
+            aria-label={t('sectionAdd', { name: t('directMessages') })}
+            title={t('newMessage')}
+            onClick={onNewDm}
+          >
+            <Icon name="plus" size={14} />
+          </button>
+        ),
+        footer: (
+          <>
+            {allDms && (
+              <button
+                type="button"
+                className="bm-item bm-item--muted"
+                aria-current={allDms.current ? 'true' : undefined}
+                onClick={allDms.onOpen}
+              >
+                <span className="bm-item__icon">
+                  <Icon name="more" size={16} />
+                </span>
+                <span className="bm-item__text">{t('allDms')}</span>
+              </button>
+            )}
+            <button type="button" className="bm-item bm-item--muted" onClick={onNewDm}>
+              <span className="bm-item__icon">
+                <Icon name="plus" size={16} />
+              </span>
+              <span className="bm-item__text">{t('newMessage')}</span>
+            </button>
+          </>
+        ),
+      },
+    [t, onNewDm, allDms],
+  );
 
   return (
     <nav className="bm-nav" aria-label={organizationName}>
@@ -123,172 +228,223 @@ export function ChannelSidebar({
         ))}
       </ul>
       <div className="bm-scroll">
-        <section aria-labelledby={channelsHeading}>
-          <div className="bm-section">
-            <h2 id={channelsHeading} className="bm-section__title">
-              <button
-                type="button"
-                className="bm-section__toggle"
-                aria-expanded={!collapsed}
-                aria-controls={channelsList}
-                onClick={() => {
-                  setCollapsed((value) => !value);
-                }}
-              >
-                <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
-                {t('channels')}
-              </button>
-            </h2>
-            <SoonButton
-              className="bm-section__action"
-              label={t('sectionOptions', { name: t('channels') })}
-              soon={t('soon')}
+        {personal ? (
+          <>
+            {state.loading && (
+              <Status>
+                <Spinner />
+                {t('loading')}
+              </Status>
+            )}
+            {state.failed && !state.signInPending && (
+              <div className="bm-stack">
+                <Alert>{t(state.unavailable ? 'serverUnavailable' : 'generic')}</Alert>
+                <Button onClick={state.reload}>{t('tryAgain')}</Button>
+              </div>
+            )}
+            <Suspense
+              fallback={
+                <Status>
+                  <Spinner />
+                  {t('loading')}
+                </Status>
+              }
             >
-              <Icon name="more" size={14} />
-            </SoonButton>
-            <button
-              type="button"
-              className="bm-section__action"
-              aria-label={t('sectionAdd', { name: t('channels') })}
-              title={t('sectionAdd', { name: t('channels') })}
-              onClick={onAdd}
-            >
-              <Icon name="plus" size={14} />
-            </button>
-          </div>
-          {state.loading && (
-            <Status>
-              <Spinner />
-              {t('loading')}
-            </Status>
-          )}
-          {state.failed && !state.signInPending && (
-            <div className="bm-stack">
-              <Alert>{t(state.unavailable ? 'serverUnavailable' : 'generic')}</Alert>
-              <Button onClick={state.reload}>{t('tryAgain')}</Button>
-            </div>
-          )}
-          {!collapsed && !state.loading && !state.failed && state.channels.length === 0 && (
-            <p className="ph-muted bm-section__empty">{t('noChannels')}</p>
-          )}
-          <ul id={channelsList} className="bm-list">
-            {shown.map((channel) => (
-              <ChannelRow
-                key={channel.id}
-                channel={channel}
-                current={channel.id === selectedId}
-                newActivity={activity.has(channel.id)}
+              <PersonalSections
+                sections={personal.sections}
+                conversations={personal.conversations}
+                selectedId={selectedId}
+                activity={activity}
+                describe={personal.describe}
                 onSelect={onSelect}
+                actions={personal.actions}
+                error={personal.error}
+                onDismissError={personal.onDismissError}
+                channels={channelExtras}
+                directMessages={dmExtras}
               />
-            ))}
-          </ul>
-          {!collapsed && state.hasMore && (
-            <LinkButton disabled={state.loadingMore} onClick={state.loadMore}>
-              {t('showMoreChannels')}
-            </LinkButton>
-          )}
-          {!collapsed && (
-            <button type="button" className="bm-item bm-item--muted" onClick={onBrowse}>
-              <span className="bm-item__icon">
-                <Icon name="more" size={16} />
-              </span>
-              <span className="bm-item__text">{t('browseChannels')}</span>
-            </button>
-          )}
-          {!collapsed && (
-            <button type="button" className="bm-item bm-item--muted" onClick={onAdd}>
-              <span className="bm-item__icon">
-                <Icon name="plus" size={16} />
-              </span>
-              <span className="bm-item__text">{t('addChannel')}</span>
-            </button>
-          )}
-        </section>
-        {directMessages ? (
-          <section aria-labelledby={dmsHeading}>
-            <div className="bm-section">
-              <h2 id={dmsHeading} className="bm-section__title">
-                <span className="bm-section__label">
-                  <Icon name="chevronDown" size={12} />
-                  {t('directMessages')}
-                </span>
-              </h2>
-              <button
-                type="button"
-                className="bm-section__action"
-                aria-label={t('sectionAdd', { name: t('directMessages') })}
-                title={t('newMessage')}
-                onClick={directMessages.onNew}
-              >
-                <Icon name="plus" size={14} />
-              </button>
-            </div>
-            <ul className="bm-list">
-              {directMessages.conversations.map((conversation) => {
-                const { title, people } = directMessages.describe(conversation);
-                return (
-                  <DirectRow
-                    key={conversation.id}
-                    conversation={conversation}
-                    title={title}
-                    people={people}
-                    current={conversation.id === selectedId}
-                    newActivity={activity.has(conversation.id)}
+            </Suspense>
+            {!directMessages && <DmsPlaceholder />}
+          </>
+        ) : (
+          <>
+            <section aria-labelledby={channelsHeading}>
+              <div className="bm-section">
+                <h2 id={channelsHeading} className="bm-section__title">
+                  <button
+                    type="button"
+                    className="bm-section__toggle"
+                    aria-expanded={!collapsed}
+                    aria-controls={channelsList}
+                    onClick={() => {
+                      setCollapsed((value) => !value);
+                    }}
+                  >
+                    <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
+                    {t('channels')}
+                  </button>
+                </h2>
+                <SoonButton
+                  className="bm-section__action"
+                  label={t('sectionOptions', { name: t('channels') })}
+                  soon={t('soon')}
+                >
+                  <Icon name="more" size={14} />
+                </SoonButton>
+                <button
+                  type="button"
+                  className="bm-section__action"
+                  aria-label={t('sectionAdd', { name: t('channels') })}
+                  title={t('sectionAdd', { name: t('channels') })}
+                  onClick={onAdd}
+                >
+                  <Icon name="plus" size={14} />
+                </button>
+              </div>
+              {state.loading && (
+                <Status>
+                  <Spinner />
+                  {t('loading')}
+                </Status>
+              )}
+              {state.failed && !state.signInPending && (
+                <div className="bm-stack">
+                  <Alert>{t(state.unavailable ? 'serverUnavailable' : 'generic')}</Alert>
+                  <Button onClick={state.reload}>{t('tryAgain')}</Button>
+                </div>
+              )}
+              {!collapsed && !state.loading && !state.failed && state.channels.length === 0 && (
+                <p className="ph-muted bm-section__empty">{t('noChannels')}</p>
+              )}
+              <ul id={channelsList} className="bm-list">
+                {shown.map((channel) => (
+                  <ChannelRow
+                    key={channel.id}
+                    channel={channel}
+                    current={channel.id === selectedId}
+                    newActivity={activity.has(channel.id)}
                     onSelect={onSelect}
                   />
-                );
-              })}
-            </ul>
-            {directMessages.allDms && (
-              <button
-                type="button"
-                className="bm-item bm-item--muted"
-                aria-current={directMessages.allDms.current ? 'true' : undefined}
-                onClick={directMessages.allDms.onOpen}
-              >
-                <span className="bm-item__icon">
-                  <Icon name="more" size={16} />
-                </span>
-                <span className="bm-item__text">{t('allDms')}</span>
-              </button>
+                ))}
+              </ul>
+              {!collapsed && state.hasMore && (
+                <LinkButton disabled={state.loadingMore} onClick={state.loadMore}>
+                  {t('showMoreChannels')}
+                </LinkButton>
+              )}
+              {!collapsed && (
+                <button type="button" className="bm-item bm-item--muted" onClick={onBrowse}>
+                  <span className="bm-item__icon">
+                    <Icon name="more" size={16} />
+                  </span>
+                  <span className="bm-item__text">{t('browseChannels')}</span>
+                </button>
+              )}
+              {!collapsed && (
+                <button type="button" className="bm-item bm-item--muted" onClick={onAdd}>
+                  <span className="bm-item__icon">
+                    <Icon name="plus" size={16} />
+                  </span>
+                  <span className="bm-item__text">{t('addChannel')}</span>
+                </button>
+              )}
+            </section>
+            {directMessages ? (
+              <section aria-labelledby={dmsHeading}>
+                <div className="bm-section">
+                  <h2 id={dmsHeading} className="bm-section__title">
+                    <span className="bm-section__label">
+                      <Icon name="chevronDown" size={12} />
+                      {t('directMessages')}
+                    </span>
+                  </h2>
+                  <button
+                    type="button"
+                    className="bm-section__action"
+                    aria-label={t('sectionAdd', { name: t('directMessages') })}
+                    title={t('newMessage')}
+                    onClick={directMessages.onNew}
+                  >
+                    <Icon name="plus" size={14} />
+                  </button>
+                </div>
+                <ul className="bm-list">
+                  {directMessages.conversations.map((conversation) => {
+                    const { title, people } = directMessages.describe(conversation);
+                    return (
+                      <DirectRow
+                        key={conversation.id}
+                        conversation={conversation}
+                        title={title}
+                        people={people}
+                        current={conversation.id === selectedId}
+                        newActivity={activity.has(conversation.id)}
+                        onSelect={onSelect}
+                      />
+                    );
+                  })}
+                </ul>
+                {directMessages.allDms && (
+                  <button
+                    type="button"
+                    className="bm-item bm-item--muted"
+                    aria-current={directMessages.allDms.current ? 'true' : undefined}
+                    onClick={directMessages.allDms.onOpen}
+                  >
+                    <span className="bm-item__icon">
+                      <Icon name="more" size={16} />
+                    </span>
+                    <span className="bm-item__text">{t('allDms')}</span>
+                  </button>
+                )}
+                <button type="button" className="bm-item bm-item--muted" onClick={directMessages.onNew}>
+                  <span className="bm-item__icon">
+                    <Icon name="plus" size={16} />
+                  </span>
+                  <span className="bm-item__text">{t('newMessage')}</span>
+                </button>
+              </section>
+            ) : (
+              <DmsPlaceholder />
             )}
-            <button type="button" className="bm-item bm-item--muted" onClick={directMessages.onNew}>
-              <span className="bm-item__icon">
-                <Icon name="plus" size={16} />
-              </span>
-              <span className="bm-item__text">{t('newMessage')}</span>
-            </button>
-          </section>
-        ) : (
-          <section aria-labelledby={dmsHeading}>
-            <div className="bm-section">
-              <h2 id={dmsHeading} className="bm-section__title">
-                <span className="bm-section__label">
-                  <Icon name="chevronDown" size={12} />
-                  {t('directMessages')}
-                </span>
-              </h2>
-              <SoonButton
-                className="bm-section__action"
-                label={t('sectionOptions', { name: t('directMessages') })}
-                soon={t('soon')}
-              >
-                <Icon name="more" size={14} />
-              </SoonButton>
-              <SoonButton
-                className="bm-section__action"
-                label={t('sectionAdd', { name: t('directMessages') })}
-                soon={t('soon')}
-              >
-                <Icon name="plus" size={14} />
-              </SoonButton>
-            </div>
-            <SoonItem label={t('allDms')} soon={t('soon')} icon="more" muted />
-          </section>
+          </>
         )}
       </div>
       <ConnectionNotice status={connection} />
     </nav>
+  );
+}
+
+/** The direct messages section while they are off: a placeholder, marked as coming soon. */
+function DmsPlaceholder() {
+  const t = useTranslate(messages);
+  const dmsHeading = useId();
+  return (
+    <section aria-labelledby={dmsHeading}>
+      <div className="bm-section">
+        <h2 id={dmsHeading} className="bm-section__title">
+          <span className="bm-section__label">
+            <Icon name="chevronDown" size={12} />
+            {t('directMessages')}
+          </span>
+        </h2>
+        <SoonButton
+          className="bm-section__action"
+          label={t('sectionOptions', { name: t('directMessages') })}
+          soon={t('soon')}
+        >
+          <Icon name="more" size={14} />
+        </SoonButton>
+        <SoonButton
+          className="bm-section__action"
+          label={t('sectionAdd', { name: t('directMessages') })}
+          soon={t('soon')}
+        >
+          <Icon name="plus" size={14} />
+        </SoonButton>
+      </div>
+      <SoonItem label={t('allDms')} soon={t('soon')} icon="more" muted />
+    </section>
   );
 }
 
@@ -375,32 +531,6 @@ const ChannelRow = memo(function ChannelRow({
   );
 });
 
-/** The unread count of a row (stops at "99+"), or the dot that says there is activity where read state is off. */
-function UnreadMarks({ count, dot }: { count: number; dot: boolean }) {
-  const t = useTranslate(messages);
-  return (
-    <>
-      {count > 0 && (
-        <span className="bm-badge">
-          <span aria-hidden="true">{count >= MAX_UNREAD ? '99+' : count}</span>
-          <span className="bm-sr-only">
-            {count >= MAX_UNREAD
-              ? t('unreadMessagesMore')
-              : count === 1
-                ? t('unreadMessagesOne')
-                : t('unreadMessagesMany', { count })}
-          </span>
-        </span>
-      )}
-      {dot && (
-        <span className="bm-dot">
-          <span className="bm-sr-only">{t('newActivity')}</span>
-        </span>
-      )}
-    </>
-  );
-}
-
 /**
  * One direct message of the list (docs/design: Main): a person, or a group with the number of its people in a small
  * square. Memoized like the channels: a change of one row's unread count draws this row only.
@@ -456,8 +586,3 @@ const DirectRow = memo(function DirectRow({
     </li>
   );
 });
-
-/** The channel's read state, unless the feature is off here (then the server's is ignored). */
-function readStateOf(channel: Channel) {
-  return config.readStateEnabled ? channel.readState : undefined;
-}
