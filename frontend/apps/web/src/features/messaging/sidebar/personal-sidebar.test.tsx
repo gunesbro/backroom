@@ -94,7 +94,7 @@ function setup({
 
 /** Reaches a row's menu the way a keyboard does: focus the row (which mounts its menu button), then open it. */
 function openRowMenu(name: string) {
-  const row = screen.getByRole('button', { name: new RegExp(`^${name}`) });
+  const row = screen.getByRole('button', { name: (accessibleName) => accessibleName.startsWith(name) });
   fireEvent.focus(row);
   const trigger = screen.getByRole('button', { name: `Options for ${name}` });
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
