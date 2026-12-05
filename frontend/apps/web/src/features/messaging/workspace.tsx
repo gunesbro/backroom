@@ -119,6 +119,10 @@ const MAX_FOLLOW_CHOICES = 20;
 
 /** The followed threads view: loaded when it is first opened. */
 const ThreadsView = lazy(() => import('./threads-view').then(({ ThreadsView: view }) => ({ default: view })));
+/** The "Tüm DM'ler" screen (Phase 2 step 17): loaded when it is first opened, and only with the sidebar prefs flag. */
+const AllDmsView = lazy(() =>
+  import('./all-dms/all-dms-view').then(({ AllDmsView: view }) => ({ default: view })),
+);
 
 /** A message to go to in its conversation (the original of a forwarded copy): handled once by the channel view. */
 type JumpRequest = { conversationId: string; messageId: string; threadId?: string; rootMessageId?: string };
@@ -337,7 +341,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   });
   const { clearActivity } = live;
   // The "Thread'ler" view takes the main area in place of the open channel (the entry is offered when the server has threads on).
-  const [view, setView] = useState<'channel' | 'threads'>('channel');
+  const [view, setView] = useState<'channel' | 'threads' | 'allDms'>('channel');
   const [threadRequest, setThreadRequest] = useState<ThreadRequest | undefined>();
   const [jumpRequest, setJumpRequest] = useState<JumpRequest | undefined>();
   const [forwardedNotice, setForwardedNotice] = useState<ForwardedNotice | undefined>();
@@ -391,6 +395,20 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     [memberNames, t],
   );
   const nameOfMember = useCallback((accountId: string) => memberNames.get(accountId), [memberNames]);
+  const allDmsEnabled = config.sidebarPrefsEnabled && config.dmsEnabled;
+  const allDmsEntry = useMemo(
+    () =>
+      allDmsEnabled
+        ? {
+            current: view === 'allDms',
+            onOpen: () => {
+              setView('allDms');
+              setNotice('');
+            },
+          }
+        : undefined,
+    [allDmsEnabled, view],
+  );
   const directMessages = useMemo<DirectMessagesSection | undefined>(
     () =>
       config.dmsEnabled
@@ -405,9 +423,10 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
             onNew: () => {
               setMessageDialog({ addTo: undefined });
             },
+            allDms: allDmsEntry,
           }
         : undefined,
-    [directList, nameOfMember, t],
+    [directList, nameOfMember, t, allDmsEntry],
   );
   // Names of the people in the listed DMs that are not known yet: the next page of members, a few pages at most.
   const {
@@ -432,6 +451,16 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
       void fetchMembers();
     }
   }, [unknownParticipant, moreMembers, loadingMembers, memberPages, fetchMembers]);
+  // The All DMs screen lists people the sidebar may not: it asks for more member names (the same page limit applies).
+  const needMoreNames = useCallback(() => {
+    if (moreMembers && !loadingMembers && memberPages > 0 && memberPages < MAX_MEMBER_PAGES) {
+      void fetchMembers();
+    }
+  }, [moreMembers, loadingMembers, memberPages, fetchMembers]);
+  const isNameKnown = useCallback((accountId: string) => memberNames.has(accountId), [memberNames]);
+  const openNewMessage = useCallback(() => {
+    setMessageDialog({ addTo: undefined });
+  }, []);
   const threadAuthorName = useCallback(
     (accountId: string) =>
       accountId === liveOwnAccountId ? user.name : (memberNames.get(accountId) ?? t('member')),
@@ -553,7 +582,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
           <ChannelSidebar
             organizationName={organization.name}
             state={channelsState}
-            selectedId={view === 'threads' ? undefined : selectedId}
+            selectedId={view === 'channel' ? selectedId : undefined}
             threads={threadsEntry}
             directMessages={directMessages}
             onSelect={select}
@@ -613,6 +642,19 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
                 authorName={threadAuthorName}
                 locale={locale}
                 onOpen={openFollowedThread}
+              />
+            </Suspense>
+          ) : view === 'allDms' && allDmsEntry ? (
+            <Suspense fallback={null}>
+              <AllDmsView
+                api={api}
+                orgId={orgId}
+                locale={locale}
+                titleOf={conversationTitle}
+                isNameKnown={isNameKnown}
+                onNeedNames={needMoreNames}
+                onOpen={select}
+                onNew={openNewMessage}
               />
             </Suspense>
           ) : selected ? (

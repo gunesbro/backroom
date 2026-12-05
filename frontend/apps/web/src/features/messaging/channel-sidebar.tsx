@@ -25,6 +25,8 @@ export type DirectMessagesSection = {
   /** What a row is called, and how many people a group has (undefined for a DM). */
   describe: (conversation: Channel) => { title: string; people: number | undefined };
   onNew: () => void;
+  /** The "Tüm DM'ler" entry (Phase 2 step 17); absent while sidebar prefs are off. */
+  allDms?: { current: boolean; onOpen: () => void } | undefined;
 };
 
 export type ChannelsState = {
@@ -237,6 +239,19 @@ export function ChannelSidebar({
                 );
               })}
             </ul>
+            {directMessages.allDms && (
+              <button
+                type="button"
+                className="bm-item bm-item--muted"
+                aria-current={directMessages.allDms.current ? 'true' : undefined}
+                onClick={directMessages.allDms.onOpen}
+              >
+                <span className="bm-item__icon">
+                  <Icon name="more" size={16} />
+                </span>
+                <span className="bm-item__text">{t('allDms')}</span>
+              </button>
+            )}
             <button type="button" className="bm-item bm-item--muted" onClick={directMessages.onNew}>
               <span className="bm-item__icon">
                 <Icon name="plus" size={16} />

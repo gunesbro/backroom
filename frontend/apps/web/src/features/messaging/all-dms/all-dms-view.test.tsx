@@ -1,0 +1,376 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import axe from 'axe-core';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LocaleProvider } from '@/shared/locale-provider';
+import { ApiError } from '@/shared/http';
+import type { Channel, ConversationPage, MessagingApi } from '../api';
+import { AllDmsView } from './all-dms-view';
+import { SEARCH_DEBOUNCE_MS } from './list';
+
+const flags = vi.hoisted(() => ({ readState: true }));
+
+vi.mock('@/config', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/config')>();
+  return {
+    config: {
+      ...original.config,
+      get readStateEnabled() {
+        return flags.readState;
+      },
+    },
+  };
+});
+
+const NAMES = new Map([
+  ['a-veli', 'Veli Yılmaz'],
+  ['a-zeynep', 'Zeynep Arslan'],
+  ['a-mert', 'Mert Şahin'],
+]);
+
+const prefs = (extra: Partial<NonNullable<Channel['prefs']>> = {}) => ({
+  starred: false,
+  muted: false,
+  mutedUntil: null,
+  hidden: false,
+  sectionId: null,
+  ...extra,
+});
+const dm = (id: string, person: string, extra: Partial<Channel> = {}): Channel => ({
+  id,
+  name: '',
+  kind: 'dm',
+  createdAt: '2026-11-20T09:00:00Z',
+  participantAccountIds: [person],
+  prefs: prefs(),
+  ...extra,
+});
+const group = (id: string, extra: Partial<Channel> = {}): Channel => ({
+  id,
+  name: '',
+  kind: 'group_dm',
+  createdAt: '2026-11-20T09:00:00Z',
+  participantAccountIds: ['a-veli', 'a-zeynep'],
+  prefs: prefs(),
+  ...extra,
+});
+const page = (conversations: Channel[], next: string | null = null): ConversationPage => ({
+  conversations,
+  next,
+});
+
+const VELI = dm('c-veli', 'a-veli', { prefs: prefs({ starred: true }) });
+const ZEYNEP = dm('c-zeynep', 'a-zeynep', { readState: { lastReadSeq: 1, version: 1, unreadCount: 3 } });
+const MERT = dm('c-mert', 'a-mert', { prefs: prefs({ muted: true, mutedUntil: 'forever' }) });
+const GROUP = group('c-group');
+
+beforeAll(() => {
+  // jsdom has no layout: the scroll area is 400 px tall and a row 56 px.
+  Object.defineProperties(HTMLElement.prototype, {
+    offsetHeight: {
+      configurable: true,
+      get: function (this: HTMLElement) {
+        return this.classList.contains('bm-alldms__scroll') ? 400 : 56;
+      },
+    },
+    offsetWidth: { configurable: true, get: () => 600 },
+    clientWidth: { configurable: true, get: () => 600 },
+    clientHeight: {
+      configurable: true,
+      get: function (this: HTMLElement) {
+        return this.classList.contains('bm-alldms__scroll') ? 400 : 0;
+      },
+    },
+  });
+});
+
+beforeEach(() => {
+  flags.readState = true;
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+type ListFn = MessagingApi['listConversations'];
+
+function renderView(
+  listConversations: ListFn,
+  props: { onOpen?: (conversation: Channel) => void; onNeedNames?: () => void; locale?: 'en' | 'tr' } = {},
+) {
+  const api = { listConversations } as unknown as MessagingApi;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const locale = props.locale ?? 'en';
+  return render(
+    <LocaleProvider locale={locale}>
+      <QueryClientProvider client={queryClient}>
+        <AllDmsView
+          api={api}
+          orgId="org-1"
+          locale={locale}
+          titleOf={(conversation) =>
+            (conversation.participantAccountIds ?? []).map((id) => NAMES.get(id) ?? '?').join(', ')
+          }
+          isNameKnown={(id) => NAMES.has(id)}
+          onNeedNames={props.onNeedNames ?? vi.fn()}
+          onOpen={props.onOpen ?? vi.fn()}
+          onNew={vi.fn()}
+        />
+      </QueryClientProvider>
+    </LocaleProvider>,
+  );
+}
+
+const listOf = (...conversations: Channel[]) => vi.fn<ListFn>(() => Promise.resolve(page(conversations)));
+const lastOptions = (list: ReturnType<typeof listOf>) => list.mock.calls.at(-1)?.[3];
+
+describe('AllDmsView', () => {
+  it('Render_WithDirectMessages_ShowsNamesStarMuteAndUnreadCount', async () => {
+    renderView(listOf(VELI, ZEYNEP, MERT, GROUP));
+    const veli = await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    expect(within(veli).getByRole('img', { name: 'Starred' })).toBeTruthy();
+    expect(within(screen.getByRole('button', { name: /^Zeynep Arslan/ })).getByText('3')).toBeTruthy();
+    const mert = screen.getByRole('button', { name: /^Mert Şahin/ });
+    expect(within(mert).getByRole('img', { name: 'Muted' })).toBeTruthy();
+    expect(mert.className).toContain('--muted');
+    const groupRow = screen.getByRole('button', { name: /^Group message, 3 people/ });
+    expect(groupRow.textContent).toContain('Veli Yılmaz, Zeynep Arslan');
+  });
+
+  it('Render_InTurkish_ShowsDesignTexts', async () => {
+    renderView(listOf(VELI), { locale: 'tr' });
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    const chips = within(screen.getByRole('group', { name: 'Filtre' }));
+    for (const name of ['Tümü', 'Okunmamış', 'Gruplar', 'Kişiler', 'Yıldızlı', 'Sessizde']) {
+      expect(chips.getByRole('button', { name })).toBeTruthy();
+    }
+    expect(screen.getByRole('heading', { name: 'Doğrudan mesajlar' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'Yıldızlı' })).toBeTruthy();
+  });
+
+  it('Render_DropsChannelsFromTheAnswer', async () => {
+    const channel: Channel = {
+      id: 'c-gen',
+      name: 'general',
+      kind: 'public_channel',
+      createdAt: '2026-11-20T09:00:00Z',
+    };
+    renderView(listOf(channel, VELI));
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    expect(screen.queryByText('general')).toBeNull();
+  });
+
+  it('Filters_EachChip_AsksTheServerForItsFilter', async () => {
+    const list = listOf(VELI);
+    renderView(list);
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    expect(lastOptions(list)).toEqual({});
+    const cases = [
+      ['Unread', 'unread'],
+      ['Groups', 'groups'],
+      ['People', 'people'],
+      ['Starred', 'starred'],
+      ['Muted', 'muted'],
+    ] as const;
+    for (const [label, filter] of cases) {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      await waitFor(() => {
+        expect(lastOptions(list)).toEqual({ filter });
+      });
+      expect(screen.getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true');
+    }
+    // The plain list was read before: it comes back from the cache without another request.
+    const calls = list.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+    expect(list.mock.calls.length).toBe(calls);
+  });
+
+  it('Search_TypedText_IsSentOnceAfterThePauseTrimmed', async () => {
+    const list = listOf(VELI);
+    renderView(list);
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const box = screen.getByRole('searchbox', { name: 'Search people or groups' });
+    fireEvent.change(box, { target: { value: ' ve' } });
+    fireEvent.change(box, { target: { value: ' vel ' } });
+    const callsBefore = list.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS - 50);
+    });
+    expect(list.mock.calls.length).toBe(callsBefore);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await waitFor(() => {
+      expect(lastOptions(list)).toEqual({ q: 'vel' });
+    });
+    expect(list.mock.calls.length).toBe(callsBefore + 1);
+  });
+
+  it('Search_LimitsTheTextToTheServersMaximum', () => {
+    renderView(listOf(VELI));
+    expect(screen.getByRole('searchbox').getAttribute('maxlength')).toBe('100');
+  });
+
+  it('Search_Cleared_ShowsThePlainListAtOnce', async () => {
+    const list = vi.fn<ListFn>((_org, _after, _signal, options) =>
+      Promise.resolve(page([options?.q === undefined ? VELI : ZEYNEP])),
+    );
+    renderView(list);
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const box = screen.getByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'vel' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+    await screen.findByRole('button', { name: /^Zeynep Arslan/ });
+    fireEvent.change(box, { target: { value: '   ' } });
+    expect(await screen.findByRole('button', { name: /^Veli Yılmaz/ })).toBeTruthy();
+  });
+
+  it('Search_SlowOlderAnswer_NeverReplacesTheNewerOne', async () => {
+    let releaseOld: (value: ConversationPage) => void = () => undefined;
+    const signals: (AbortSignal | undefined)[] = [];
+    const list = vi.fn<ListFn>((_org, _after, signal, options) => {
+      signals.push(signal);
+      if (options?.q === 've') {
+        return new Promise<ConversationPage>((resolve) => {
+          releaseOld = resolve;
+        });
+      }
+      return Promise.resolve(page(options?.q === 'vel' ? [VELI] : [ZEYNEP]));
+    });
+    renderView(list);
+    await screen.findByRole('button', { name: /^Zeynep Arslan/ });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const box = screen.getByRole('searchbox');
+    fireEvent.change(box, { target: { value: 've' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+    fireEvent.change(box, { target: { value: 'vel' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    // The request for "ve" was cancelled, and its late answer changes nothing.
+    expect(signals[1]?.aborted).toBe(true);
+    await act(async () => {
+      releaseOld(page([ZEYNEP]));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('button', { name: /^Veli Yılmaz/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Zeynep Arslan/ })).toBeNull();
+  });
+
+  it('Paging_ReachingTheEnd_AsksForTheNextPageWithTheCursor', async () => {
+    const list = vi.fn<ListFn>((_org, after) =>
+      Promise.resolve(after === 'cursor-1' ? page([MERT]) : page([VELI, ZEYNEP], 'cursor-1')),
+    );
+    renderView(list);
+    await screen.findByRole('button', { name: /^Mert Şahin/ });
+    expect(list.mock.calls.map((call) => call[1])).toEqual([undefined, 'cursor-1']);
+  });
+
+  it('Paging_PagesOfChannels_ReadOnUntilDirectMessagesAppearThenStopAtTheCap', async () => {
+    const channel = (id: string): Channel => ({
+      id,
+      name: id,
+      kind: 'public_channel',
+      createdAt: '2026-11-20T09:00:00Z',
+    });
+    const list = vi.fn<ListFn>((_org, after) => {
+      const n = after === undefined ? 0 : Number(after);
+      return Promise.resolve(page([channel(`ch-${String(n)}`)], String(n + 1)));
+    });
+    renderView(list);
+    await screen.findByRole('button', { name: 'Load more' });
+    expect(list.mock.calls.length).toBe(10);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => {
+      expect(list.mock.calls.length).toBe(11);
+    });
+  });
+
+  it('Empty_NoConversations_SaysSo', async () => {
+    renderView(listOf());
+    expect(await screen.findByText("You don't have any direct messages yet.")).toBeTruthy();
+  });
+
+  it('Empty_WithFilter_SaysNothingMatches', async () => {
+    const list = listOf(VELI);
+    renderView(list);
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    list.mockImplementation(() => Promise.resolve(page([])));
+    fireEvent.click(screen.getByRole('button', { name: 'Muted' }));
+    expect(await screen.findByText('No conversations match.')).toBeTruthy();
+  });
+
+  it('Open_PressingARow_OpensThatConversation', async () => {
+    const onOpen = vi.fn();
+    renderView(listOf(VELI, ZEYNEP), { onOpen });
+    fireEvent.click(await screen.findByRole('button', { name: /^Zeynep Arslan/ }));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'c-zeynep' }));
+  });
+
+  it('Names_UnknownParticipant_AsksForMoreNames', async () => {
+    const onNeedNames = vi.fn();
+    renderView(listOf(dm('c-x', 'a-unknown')), { onNeedNames });
+    await waitFor(() => {
+      expect(onNeedNames).toHaveBeenCalled();
+    });
+  });
+
+  it('Unread_ServerSaysUnavailable_HidesTheChipAndShowsThePlainList', async () => {
+    const list = vi.fn<ListFn>((_org, _after, _signal, options) =>
+      options?.filter === 'unread'
+        ? Promise.reject(new ApiError(400, 'messaging.filter_invalid', undefined, 'unread_unavailable'))
+        : Promise.resolve(page([VELI])),
+    );
+    renderView(list);
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Unread' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Unread' })).toBeNull();
+    });
+    expect(await screen.findByRole('button', { name: /^Veli Yılmaz/ })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('Unread_ReadStateFlagOff_HasNoUnreadChip', async () => {
+    flags.readState = false;
+    renderView(listOf(VELI));
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    expect(screen.queryByRole('button', { name: 'Unread' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Groups' })).toBeTruthy();
+  });
+
+  it('Errors_RateLimited_ShowsTheWaitAndRetries', async () => {
+    const list = vi
+      .fn<ListFn>()
+      .mockRejectedValueOnce(new ApiError(429, 'messaging.rate_limited', 120))
+      .mockResolvedValue(page([VELI]));
+    renderView(list);
+    expect((await screen.findByRole('alert')).textContent).toContain('2 minutes');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: /^Veli Yılmaz/ })).toBeTruthy();
+  });
+
+  it('Errors_OtherFailure_ShowsTheLoadFailedText', async () => {
+    renderView(vi.fn<ListFn>(() => Promise.reject(new ApiError(500, 'server_error'))));
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load your conversations.");
+  });
+
+  it('Accessibility_TheScreen_HasNoAxeViolations', async () => {
+    const { container } = renderView(listOf(VELI, ZEYNEP, MERT, GROUP));
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false }, region: { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+});

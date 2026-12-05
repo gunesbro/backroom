@@ -255,6 +255,25 @@ describe('createMessagingApi conversation routes', () => {
     expect(fetchSpy.mock.calls[0]?.[0]).toBe(`${base}/conversations?limit=50&after=c0`);
   });
 
+  it('ListConversations_WithFilterKindAndSearch_SendsThemEncodedAndReadsPrefs', async () => {
+    const prefs = { starred: true, muted: false, mutedUntil: null, hidden: false, sectionId: null };
+    const fetchSpy = answer({
+      items: [{ id: 'c1', kind: 'dm', name: null, createdAt: 't', prefs }],
+      next: null,
+    });
+
+    const page = await api.listConversations('o', undefined, undefined, {
+      filter: 'groups',
+      kind: 'group_dm',
+      q: 'Şeyma & Ali',
+    });
+
+    expect(page.conversations[0]?.prefs).toEqual(prefs);
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(
+      `${base}/conversations?limit=50&filter=groups&kind=group_dm&q=%C5%9Eeyma+%26+Ali`,
+    );
+  });
+
   it('SendMessage_PostsToTheConversation', async () => {
     const fetchSpy = answer(message(1));
 

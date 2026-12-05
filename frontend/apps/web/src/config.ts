@@ -86,6 +86,11 @@ export const config = {
    */
   dmsEnabled: import.meta.env.VITE_DMS_ENABLED === 'true',
   /**
+   * Feature flag: the sidebar's personal prefs (Phase 2 step 17), with the cells' `Features:SidebarPrefs`. Off: no "Tüm
+   * DM'ler" screen and no entry to it, whatever the server sends. On in development.
+   */
+  sidebarPrefsEnabled: import.meta.env.VITE_SIDEBAR_PREFS_ENABLED === 'true',
+  /**
    * Feature flag: forwarding messages (Phase 2 step 16), with the cells' `Features:Forwarding`. Off: no "İlet" action
    * and no dialog code is loaded; copies that exist still show, because the server sends them. On in development.
    */
