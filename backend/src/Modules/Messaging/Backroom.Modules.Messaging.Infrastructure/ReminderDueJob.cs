@@ -44,12 +44,9 @@ internal sealed partial class ReminderDueJob(
         RETURNING s.org_id, s.account_id, s.message_id
         """;
 
-    // The outbox rows of the claimed ones; the relay publishes them. $1 ids, $2 orgs, $3 payloads, $4 time.
-    private const string OutboxSql = """
-        INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at)
-        SELECT t.id, t.org_id, $5, t.payload, $4
-        FROM unnest($1::uuid[], $2::uuid[], $3::bytea[]) AS t(id, org_id, payload)
-        """;
+    // The outbox rows of the claimed ones (the relay publishes them), through the one function the role may run: it fixes the event type and
+    // builds the ids-only payload. $1 event ids, $2 orgs, $3 accounts, $4 messages, $5 time.
+    private const string OutboxSql = "SELECT messaging.enqueue_reminder_due($1, $2, $3, $4, $5)";
 
     // $1: now, $2: the bound.
     private const string BacklogSql = """
@@ -98,11 +95,9 @@ internal sealed partial class ReminderDueJob(
         }
 
         var eventIds = new Guid[orgs.Count];
-        var payloads = new byte[orgs.Count][];
         for (var index = 0; index < orgs.Count; index++)
         {
             eventIds[index] = ids.NewId();
-            payloads[index] = IntegrationEventSerializer.Serialize(new ReminderDue(eventIds[index], orgs[index], now, accounts[index], messages[index]));
         }
 
 #pragma warning disable CA2100 // The statements are constants.
@@ -111,10 +106,10 @@ internal sealed partial class ReminderDueJob(
         {
             outbox.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = eventIds });
             outbox.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. orgs] });
-            outbox.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bytea, Value = payloads });
+            outbox.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. accounts] });
+            outbox.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. messages] });
             outbox.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
-            outbox.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ReminderDue.EventType });
-            await outbox.ExecuteNonQueryAsync(cancellationToken);
+            await outbox.ExecuteScalarAsync(cancellationToken);
         }
 
         LogClaimed(logger, JobName, orgs.Count);

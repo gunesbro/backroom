@@ -18,8 +18,9 @@ namespace Backroom.Modules.Messaging.Infrastructure.Migrations;
 /// <item>The foreign key to <c>messages (id)</c> is single-column like <c>pins</c>; a delete keeps the message row, so the delete statement erases
 /// the rows itself.</item>
 /// <item>The maintenance role (docs/adr/0010) runs the reminder job: it reads only ids and the two times of <c>saved_items</c>, updates only
-/// <c>reminded_at</c>, and may insert the columns of an outbox row (the <c>messaging.reminder-due.v1</c> event, ids only); it reads no content
-/// and no access data. The read-access check happens in the consumer, in the organization's own context.</item>
+/// <c>reminded_at</c>, and writes the event through <c>messaging.enqueue_reminder_due</c>, a <c>SECURITY DEFINER</c> function that
+/// hard-codes the type <c>messaging.reminder-due.v1</c> and builds the ids-only payload; the role has no privilege on <c>messaging.outbox</c> itself
+/// (it could forge any event for any organization); it reads no content and no access data. The read-access check happens in the consumer, in the organization's own context.</item>
 /// </list>
 /// New and empty: no data step.
 /// </summary>
@@ -60,16 +61,63 @@ internal sealed class AddSavedItems : Migration
         // The reminder job (docs/adr/0010): bounded batches over saved_items_due_idx. No cascades.
         migrationBuilder.GrantMaintenanceColumns(MessagingDbContext.Schema, "saved_items", s_select, s_update);
 
-        // It writes the event it claims a row for into the outbox, as the application role does (ids only). Insert only: no read, no update.
-        migrationBuilder.Sql(
-            $"GRANT INSERT (id, org_id, event_type, payload, occurred_at) ON messaging.outbox TO {DatabaseRoles.Maintenance};");
+        // The only way the role writes the outbox: one function that fixes the event type and builds the ids-only payload (JSON, snake_case, as
+        // IntegrationEventSerializer writes ReminderDue). It checks the arrays and cannot be told another type, organization-wide forgery is out of reach.
+        migrationBuilder.Sql($"""
+            CREATE FUNCTION messaging.enqueue_reminder_due(
+                event_ids uuid[], org_ids uuid[], account_ids uuid[], message_ids uuid[], occurred timestamptz)
+            RETURNS integer
+            LANGUAGE plpgsql
+            SECURITY DEFINER
+            SET search_path = pg_catalog, pg_temp
+            AS $fn$
+            DECLARE
+                written integer := 0;
+                previous text;
+                item record;
+            BEGIN
+                IF event_ids IS NULL OR org_ids IS NULL OR account_ids IS NULL OR message_ids IS NULL OR occurred IS NULL
+                    OR cardinality(event_ids) > 1000
+                    OR cardinality(event_ids) <> cardinality(org_ids)
+                    OR cardinality(event_ids) <> cardinality(account_ids)
+                    OR cardinality(event_ids) <> cardinality(message_ids)
+                    OR array_position(event_ids, NULL) IS NOT NULL OR array_position(org_ids, NULL) IS NOT NULL
+                    OR array_position(account_ids, NULL) IS NOT NULL OR array_position(message_ids, NULL) IS NOT NULL THEN
+                    RAISE EXCEPTION 'invalid reminder batch' USING ERRCODE = '22023';
+                END IF;
+
+                -- The outbox is under forced row-level security, which applies to this function's owner too: each row is written in its own
+                -- organization's context, and the caller's setting is put back.
+                previous := coalesce(current_setting('app.org_id', true), '');
+                FOR item IN
+                    SELECT t.id, t.org_id, t.account_id, t.message_id
+                    FROM unnest(event_ids, org_ids, account_ids, message_ids) AS t(id, org_id, account_id, message_id)
+                LOOP
+                    PERFORM set_config('app.org_id', item.org_id::text, true);
+                    INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at)
+                    VALUES (item.id, item.org_id, 'messaging.reminder-due.v1',
+                        convert_to(jsonb_build_object(
+                            'event_id', item.id, 'org_id', item.org_id,
+                            'occurred_at', to_char(occurred AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                            'account_id', item.account_id, 'message_id', item.message_id)::text, 'UTF8'),
+                        occurred);
+                    written := written + 1;
+                END LOOP;
+                PERFORM set_config('app.org_id', previous, true);
+                RETURN written;
+            END
+            $fn$;
+
+            REVOKE ALL ON FUNCTION messaging.enqueue_reminder_due(uuid[], uuid[], uuid[], uuid[], timestamptz) FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION messaging.enqueue_reminder_due(uuid[], uuid[], uuid[], uuid[], timestamptz) TO {DatabaseRoles.Maintenance};
+            """);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
 
-        migrationBuilder.Sql($"REVOKE ALL ON messaging.outbox FROM {DatabaseRoles.Maintenance};");
+        migrationBuilder.Sql("DROP FUNCTION messaging.enqueue_reminder_due(uuid[], uuid[], uuid[], uuid[], timestamptz);");
         migrationBuilder.Sql("""
             SET LOCAL lock_timeout = '5s';
 
