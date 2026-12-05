@@ -218,7 +218,8 @@ function renderWorkspace(live?: RealtimeClient) {
   return queryClient;
 }
 
-const row = (name: string) => screen.findByRole('button', { name: new RegExp(`^${name}`) });
+const row = (name: string) =>
+  screen.findByRole('button', { name: (accessibleName) => accessibleName.startsWith(name) });
 
 describe('Personal sidebar', () => {
   it('Sidebar_WithTheFlagOff_IsThePlainListAndMakesNoSidebarCall', async () => {
