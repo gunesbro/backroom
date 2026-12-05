@@ -1,0 +1,150 @@
+import { describe, expect, it } from 'vitest';
+import type { Channel } from '../api';
+import { buildSections } from './sidebar-model';
+import { defaultSections, DEFAULT_PREFS, type SidebarPrefs, type SidebarSection } from './types';
+
+const channel = (id: string, extra: Partial<Channel> = {}, prefs: Partial<SidebarPrefs> = {}): Channel => ({
+  id,
+  name: id,
+  createdAt: '2026-11-20T09:00:00Z',
+  kind: 'public_channel',
+  prefs: { ...DEFAULT_PREFS, ...prefs },
+  ...extra,
+});
+const dm = (id: string, prefs: Partial<SidebarPrefs> = {}) => channel(id, { kind: 'dm' }, prefs);
+
+const custom = (id: string, extra: Partial<SidebarSection> = {}): SidebarSection => ({
+  id,
+  kind: 'custom',
+  name: id,
+  position: 2,
+  collapsed: false,
+  show: 'all',
+  sort: 'recent',
+  maxItems: null,
+  ...extra,
+});
+
+function build(
+  conversations: Channel[],
+  sections: SidebarSection[] = defaultSections(),
+  options: { unread?: string[]; selectedId?: string; locale?: string } = {},
+) {
+  const views = buildSections({
+    sections,
+    conversations,
+    selectedId: options.selectedId,
+    isUnread: ({ id }) => options.unread?.includes(id) ?? false,
+    titleOf: ({ name }) => name,
+    collator: new Intl.Collator(options.locale ?? 'en'),
+  });
+  return Object.fromEntries(views.map((view) => [view.section.id, view.rows.map((row) => row.channel.id)]));
+}
+
+describe('buildSections', () => {
+  it('BuildSections_WithoutPersonalSections_SplitsChannelsAndDirectMessages', () => {
+    const rows = build([channel('general'), dm('veli'), channel('random')]);
+
+    expect(rows).toEqual({ channels: ['general', 'random'], dms: ['veli'] });
+  });
+
+  it('BuildSections_WithALimit_CutsTheRestButKeepsUnreadAndStarred', () => {
+    const sections = defaultSections().map((section) =>
+      section.id === 'dms' ? { ...section, maxItems: 5 as const } : section,
+    );
+    const conversations = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => dm(id));
+    conversations.push(dm('g', { starred: true }), dm('h'));
+
+    const rows = build(conversations, sections, { unread: ['h'] });
+
+    expect(rows.dms).toEqual(['a', 'b', 'c', 'd', 'e', 'g', 'h']);
+  });
+
+  it('BuildSections_WithACollapsedSection_ShowsOnlyUnreadStarredAndTheOpenOne', () => {
+    const sections = defaultSections().map((section) =>
+      section.id === 'channels' ? { ...section, collapsed: true } : section,
+    );
+    const conversations = [
+      channel('a'),
+      channel('b'),
+      channel('c', {}, { starred: true }),
+      channel('d'),
+      channel('e'),
+    ];
+
+    const rows = build(conversations, sections, { unread: ['b'], selectedId: 'e' });
+
+    expect(rows.channels).toEqual(['b', 'c', 'e']);
+  });
+
+  it('BuildSections_WithMutedConversations_SortsThemLastInTheirSection', () => {
+    const rows = build([
+      channel('a', {}, { muted: true }),
+      channel('b'),
+      channel('c', {}, { muted: true }),
+      channel('d'),
+    ]);
+
+    expect(rows.channels).toEqual(['b', 'd', 'a', 'c']);
+  });
+
+  it('BuildSections_WithAMutedUnreadConversationOverTheLimit_StillShowsIt', () => {
+    const sections = [
+      { ...(defaultSections()[0] as SidebarSection), maxItems: 5 as const },
+      ...defaultSections().slice(1),
+    ];
+    const conversations = ['a', 'b', 'c', 'd', 'e'].map((id) => channel(id));
+    conversations.push(channel('z', {}, { muted: true }));
+
+    const rows = build(conversations, sections, { unread: ['z'] });
+
+    expect(rows.channels).toEqual(['a', 'b', 'c', 'd', 'e', 'z']);
+  });
+
+  it('BuildSections_WithAHiddenConversation_LeavesItOut', () => {
+    const rows = build([channel('a'), channel('b', {}, { hidden: true })]);
+
+    expect(rows.channels).toEqual(['a']);
+  });
+
+  it('BuildSections_WithUnreadOnly_ShowsUnreadAndTheOpenConversation', () => {
+    const sections = defaultSections().map((section) =>
+      section.id === 'dms' ? { ...section, show: 'unread' as const, maxItems: null } : section,
+    );
+
+    const rows = build([dm('a'), dm('b'), dm('c')], sections, { unread: ['b'], selectedId: 'c' });
+
+    expect(rows.dms).toEqual(['b', 'c']);
+  });
+
+  it('BuildSections_WithNameOrder_ComparesWithTheLocale', () => {
+    const sections = defaultSections().map((section) =>
+      section.id === 'channels' ? { ...section, sort: 'name' as const } : section,
+    );
+    const conversations = ['ırmak', 'izmir', 'iğne', 'ılık'].map((id) => channel(id));
+
+    expect(build(conversations, sections, { locale: 'tr' }).channels).toEqual([
+      'ılık',
+      'ırmak',
+      'iğne',
+      'izmir',
+    ]);
+  });
+
+  it('BuildSections_WithAPersonalSection_MovesItsConversationsOutOfTheBuiltInOnes', () => {
+    const sections = [...defaultSections(), custom('atlas')];
+
+    const rows = build(
+      [channel('a', {}, { sectionId: 'atlas' }), dm('b', { sectionId: 'atlas' }), channel('c'), dm('d')],
+      sections,
+    );
+
+    expect(rows).toEqual({ channels: ['c'], dms: ['d'], atlas: ['a', 'b'] });
+  });
+
+  it('BuildSections_WithAnUnknownSectionId_FallsBackToTheBuiltInSection', () => {
+    const rows = build([channel('a', {}, { sectionId: 'gone' })]);
+
+    expect(rows.channels).toEqual(['a']);
+  });
+});

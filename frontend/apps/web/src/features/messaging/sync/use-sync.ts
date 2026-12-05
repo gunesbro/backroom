@@ -128,6 +128,7 @@ export function useMessageSync({
 
       // The sidebar first (no network), then the sync; the open conversation is drawn by the effect below.
       await view.seedList(context);
+      if (config.sidebarPrefsEnabled) await view.seedSections(context);
       if (isDisposed()) return;
       teardown = () => {
         persist.stop();

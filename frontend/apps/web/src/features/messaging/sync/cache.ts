@@ -5,6 +5,8 @@ import {
   type LocalStoreOptions,
 } from '@backroom/local-store';
 import type { Channel, Message } from '../api';
+import { parseSections } from '../sidebar/parse-sections';
+import type { SidebarSection } from '../sidebar/types';
 
 // The device cache of one account (docs/contracts/phase-2.md, "Client details (step 15)"): one database per account,
 // one scope per organization of a cell. It holds the epoch and the sync cursor, the conversation list, a little
@@ -35,6 +37,7 @@ export type MetaMap = Record<string, ConversationMeta>;
 
 const LIST_KEY = 'list';
 const META_KEY = 'meta';
+const SECTIONS_KEY = 'sections';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -54,6 +57,19 @@ export async function readList(store: SyncStore, scope: string): Promise<CachedL
 
 export function writeList(store: SyncStore, scope: string, list: CachedList): Promise<boolean> {
   return store.setKv(scope, LIST_KEY, list);
+}
+
+/** The person's sidebar sections (Phase 2 step 17), as last written; nothing when there are none or they do not parse. */
+export async function readSectionsKv(store: SyncStore, scope: string): Promise<SidebarSection[] | undefined> {
+  return parseSections(await store.getKv(scope, SECTIONS_KEY));
+}
+
+export function writeSectionsKv(
+  store: SyncStore,
+  scope: string,
+  sections: readonly SidebarSection[],
+): Promise<boolean> {
+  return store.setKv(scope, SECTIONS_KEY, sections);
 }
 
 export async function readMeta(store: SyncStore, scope: string): Promise<MetaMap> {

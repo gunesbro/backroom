@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react';
 import { requestJson, type AccessTokenSource } from '@/shared/http';
 import type { Block } from './rich-text/blocks';
+import { createSidebarApi } from './sidebar/sidebar-api';
+import type { SidebarApi, SidebarPrefs } from './sidebar/types';
 import type { DeltaPage, SnapshotPage } from './sync/types';
 
 /** The kinds of conversation (docs/contracts/phase-2.md, flow 1); the sidebar lists channels only so far. */
@@ -24,6 +26,13 @@ export type Channel = {
   /** Sync (step 15): the conversation's change and newest message numbers, as of the last sync. */
   changeSeq?: number | undefined;
   lastMessageSeq?: number | undefined;
+  /** Sidebar prefs (step 17): the person's own, as the list or sync carried them; missing with the feature off. */
+  prefs?: SidebarPrefs | undefined;
+  /**
+   * The newest message number this client knew when the conversation was hidden (until a message with a higher number
+   * arrives, it stays out). Set by the client only, never sent by the server.
+   */
+  hiddenAtSeq?: number | undefined;
 };
 /** One conversation as its reader sees it. `role` is the reader's own (null without a membership). */
 export type ConversationDetail = {
@@ -282,6 +291,8 @@ export const SYNC_PAGE_SIZE = 500;
 
 /** A cell's conversation, channel and message endpoints (docs/contracts/phase-2.md, "HTTP APIs", Messaging). */
 export interface MessagingApi {
+  /** Sidebar sections and prefs (Phase 2 step 17); present on the real client, used only with the feature on. */
+  sidebar?: SidebarApi;
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
   listConversations: (
     orgId: string,
@@ -503,6 +514,7 @@ export function createMessagingApi(
   const message = (orgId: string, messageId: string) =>
     `${org(orgId)}/messages/${encodeURIComponent(messageId)}`;
   return {
+    sidebar: createSidebarApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');

@@ -1,6 +1,8 @@
 // The wire shapes of the sync endpoints (docs/contracts/phase-2.md, "Server details (step 14)"). Types only, so the
 // API module can use them without loading the sync code.
 
+import type { SidebarPrefs, SidebarSection } from '../sidebar/types';
+
 export type SyncReadState = { lastReadSeq: number; version: number; seenSeq: number; unreadCount: number };
 
 /** The compact state of one conversation the person is an open member of. */
@@ -11,6 +13,8 @@ export type SyncConversation = {
   lastMessageSeq: number;
   archived: boolean;
   readState?: SyncReadState | undefined;
+  /** With `Features:SidebarPrefs`: the person's prefs (defaults without a row). */
+  prefs?: SidebarPrefs | undefined;
 };
 
 /** One row of the person's activity feed; `kind` is an open set (an unknown kind is ignored). */
@@ -33,6 +37,8 @@ export type DeltaPage = {
   cursor: string | null;
   pending: boolean;
   degraded: boolean;
+  /** Last page only, with `Features:SidebarPrefs`: all the person's sections. */
+  sections?: SidebarSection[] | undefined;
 };
 
 export type SnapshotConversation = {
@@ -45,6 +51,7 @@ export type SnapshotConversation = {
   archived: boolean;
   readState?: SyncReadState | undefined;
   participantAccountIds?: string[] | undefined;
+  prefs?: SidebarPrefs | undefined;
 };
 
 export type SnapshotThread = {
@@ -66,5 +73,7 @@ export type SnapshotPage = {
   followedThreads?: SnapshotThread[] | undefined;
   /** First page only, with `Features:ReadState`. */
   openMentions?: OpenMention[] | undefined;
+  /** First page only, with `Features:SidebarPrefs`. */
+  sections?: SidebarSection[] | undefined;
   next: string | null;
 };

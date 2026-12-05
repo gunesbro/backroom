@@ -32,6 +32,7 @@ import {
   refreshPins,
 } from './live-cache';
 import { config } from '@/config';
+import { noteMessageForHidden, sectionsKey, setPrefs } from './sidebar/sidebar-cache';
 import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } from './queries';
 import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
 import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './threads-list';
@@ -258,6 +259,8 @@ export function useLiveUpdates({
       }
       // Every cached channel is kept current (nothing happens for one that is not cached).
       const cached = applyLiveMessage(queryClient, eventOrg, channelId, message);
+      // A hidden conversation shows again when a newer message arrives (Phase 2 step 17).
+      if (config.sidebarPrefsEnabled) noteMessageForHidden(queryClient, eventOrg, channelId, message.seq);
       // A copy of a message from a private channel or a DM comes without its link (an event cannot be per reader): the
       // message is read once over HTTP, which gives a reader of the original the link.
       if (cached && config.forwardingEnabled) {
@@ -333,6 +336,19 @@ export function useLiveUpdates({
         if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
         // The person's own "mark all read" also schedules this read: both are one.
         scheduleListRefresh(queryClient, event.orgId);
+      }),
+      gated('ConversationPrefsChanged', (event) => {
+        if (!config.sidebarPrefsEnabled || event.orgId !== latest.current.orgId) return;
+        // The person's other device changed a conversation's prefs: this one follows. One this client does not list (it
+        // was hidden here) is read again, which the server's list answers with the prefs of now.
+        if (!setPrefs(queryClient, event.orgId, event.conversationId, event.prefs)) {
+          void queryClient.invalidateQueries({ queryKey: conversationsKey(event.orgId) });
+        }
+      }),
+      gated('SidebarSectionsChanged', (event) => {
+        if (!config.sidebarPrefsEnabled || event.orgId !== latest.current.orgId) return;
+        // The sections are read again; the conversations of a deleted one lose their `sectionId` by the sidebar's own rule.
+        void queryClient.invalidateQueries({ queryKey: sectionsKey(event.orgId) });
       }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);
