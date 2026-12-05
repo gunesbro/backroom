@@ -225,6 +225,8 @@ export function MenuButton({
   header,
   entries,
   placement = 'below',
+  open: openProp,
+  onOpenChange,
 }: {
   /** The button's accessible name, e.g. "Switch organization". */
   label: string;
@@ -238,10 +240,24 @@ export function MenuButton({
   entries: readonly MenuEntry[];
   /** 'auto' opens below and flips above when it does not fit below in the nearest scrolling ancestor but does above. */
   placement?: 'below' | 'above' | 'auto';
+  /** Controlled open state (a context menu opens it from outside); without it the button alone opens and closes the menu. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const menuId = useId();
   const descriptionId = useId();
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = openProp ?? innerOpen;
+  const latest = useRef({ open, controlled: openProp !== undefined, onOpenChange });
+  useEffect(() => {
+    latest.current = { open, controlled: openProp !== undefined, onOpenChange };
+  });
+  const setOpen = useCallback((next: boolean | ((value: boolean) => boolean)) => {
+    const { open: current, controlled, onOpenChange: notify } = latest.current;
+    const value = typeof next === 'function' ? next(current) : next;
+    if (!controlled) setInnerOpen(value);
+    notify?.(value);
+  }, []);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -250,10 +266,13 @@ export function MenuButton({
 
   const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
 
-  const close = useCallback((returnFocus: boolean) => {
-    setOpen(false);
-    if (returnFocus) buttonRef.current?.focus();
-  }, []);
+  const close = useCallback(
+    (returnFocus: boolean) => {
+      setOpen(false);
+      if (returnFocus) buttonRef.current?.focus();
+    },
+    [setOpen],
+  );
 
   useEffect(() => {
     if (!open) return;

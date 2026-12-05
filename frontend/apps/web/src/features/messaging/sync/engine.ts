@@ -5,6 +5,8 @@ import type { Channel, ConversationKind, MessagingApi } from '../api';
 import { forgetConversation } from '../live-cache';
 import { conversationsKey, type ConversationPages } from '../queries';
 import { forgetSeqs } from '../seq-memory';
+import { applySyncedSections, withSyncedPrefs } from '../sidebar/sidebar-cache';
+import type { SidebarSection } from '../sidebar/types';
 import { threadsScopeKey } from '../threads-list';
 import { purgeConversationFrom, readList, readMeta, updateMeta, type MetaMap, type SyncStore } from './cache';
 import type { DeltaPage, SnapshotConversation, SyncConversation, SyncReadState } from './types';
@@ -93,6 +95,7 @@ type DeltaWalk = {
   removedIds: Set<string>;
   kinds: Set<string>;
   pending: boolean;
+  sections: SidebarSection[] | undefined;
 };
 
 type SnapshotWalk = {
@@ -100,6 +103,7 @@ type SnapshotWalk = {
   cursor: string;
   conversations: SnapshotConversation[];
   hasThreads: boolean;
+  sections: SidebarSection[] | undefined;
 };
 
 const toReadState = (state: SyncReadState) => ({
@@ -158,6 +162,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       removedIds: new Set(),
       kinds: new Set(),
       pending: false,
+      sections: undefined,
     };
     let token: string | undefined = since;
     for (let page = 0; page < MAX_WALK_PAGES; page += 1) {
@@ -173,6 +178,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       // `degraded` needs nothing here: the compact state comes from the source tables, correct without the feed.
       if (answer.next === null) {
         if (answer.cursor === null) throw new WalkTooLong();
+        result.sections = answer.sections;
         result.cursor = answer.cursor;
         return result;
       }
@@ -184,7 +190,13 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
   }
 
   async function walkSnapshot(signal: AbortSignal): Promise<SnapshotWalk> {
-    const result: SnapshotWalk = { epoch: '', cursor: '', conversations: [], hasThreads: false };
+    const result: SnapshotWalk = {
+      epoch: '',
+      cursor: '',
+      conversations: [],
+      hasThreads: false,
+      sections: undefined,
+    };
     let token: string | undefined;
     for (let page = 0; page < MAX_WALK_PAGES; page += 1) {
       const answer = await api.syncSnapshot(orgId, token, signal);
@@ -192,6 +204,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         result.epoch = answer.epoch;
         result.cursor = answer.cursor;
         result.hasThreads = answer.followedThreads !== undefined;
+        result.sections = answer.sections;
       } else if (answer.epoch !== result.epoch) {
         // A restore in the middle of the walk: the pages do not belong together.
         throw new ApiError(409, 'messaging.resync_required');
@@ -217,6 +230,9 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
     if (listed) {
       const inList = new Set(listed.items.map(({ id }) => id));
       for (const item of compact.values()) {
+        // A hidden conversation is not in the default list, and stays out of it until its prefs change.
+        if (config.sidebarPrefsEnabled && item.prefs?.hidden === true && !inList.has(item.conversationId))
+          continue;
         if (!inList.has(item.conversationId) ? listed.complete && shownInList(item) : !shownInList(item))
           refreshList = true;
       }
@@ -242,10 +258,14 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
             item.readState?.lastReadSeq === readState?.lastReadSeq &&
             item.readState?.version === readState?.version &&
             item.readState?.unreadCount === readState?.unreadCount;
-          if (same) return item;
+          const merged =
+            config.sidebarPrefsEnabled && state.prefs
+              ? withSyncedPrefs(item, state.prefs, state.lastMessageSeq)
+              : item;
+          if (same && merged === item) return item;
           pageChanged = true;
           return {
-            ...item,
+            ...merged,
             changeSeq: state.changeSeq,
             lastMessageSeq: state.lastMessageSeq,
             ...(readState ? { readState } : {}),
@@ -257,6 +277,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       });
       return changed ? { ...data, pages } : data;
     });
+
+    if (config.sidebarPrefsEnabled && walk.sections) applySyncedSections(queryClient, orgId, walk.sections);
 
     // The bookkeeping: what each conversation's numbers are now, and which cached ones fell behind.
     const next: MetaMap = {};
@@ -314,6 +336,12 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       lastMessageSeq: item.lastMessageSeq,
       ...(config.readStateEnabled && item.readState ? { readState: toReadState(item.readState) } : {}),
       ...(item.participantAccountIds ? { participantAccountIds: item.participantAccountIds } : {}),
+      ...(config.sidebarPrefsEnabled && item.prefs
+        ? {
+            prefs: item.prefs,
+            ...(item.prefs.hidden ? { hiddenAtSeq: item.lastMessageSeq } : {}),
+          }
+        : {}),
     }));
     const joined = (listedConversations(queryClient, orgId)?.items ?? []).filter(
       ({ id }) => !ids.has(id) && !known.has(id),
@@ -322,6 +350,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       pages: [{ conversations: [...items, ...joined], next: null, epoch: walk.epoch }],
       pageParams: [undefined],
     });
+
+    if (config.sidebarPrefsEnabled && walk.sections) applySyncedSections(queryClient, orgId, walk.sections);
 
     const next: MetaMap = {};
     const moved: string[] = [];

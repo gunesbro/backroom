@@ -10,7 +10,17 @@ import {
   type MessagePages,
 } from '../queries';
 import { rememberSeq } from '../seq-memory';
-import { purgeConversationFrom, updateMeta, writeList, readList, type SyncStore } from './cache';
+import { sectionsKey } from '../sidebar/sidebar-cache';
+import type { SidebarSection } from '../sidebar/types';
+import {
+  purgeConversationFrom,
+  readList,
+  readSectionsKv,
+  updateMeta,
+  writeList,
+  writeSectionsKv,
+  type SyncStore,
+} from './cache';
 
 // The two-way glue between the query cache (what is on screen) and the device cache: what a start or a switch
 // draws first, what is written back, and the catch-up of what was drawn from disk.
@@ -28,6 +38,16 @@ export async function seedList({ queryClient, store, scope, orgId }: Scope): Pro
     pages: [{ conversations: list.conversations, next: null, epoch: list.epoch }],
     pageParams: [undefined],
   });
+  return true;
+}
+
+/** The sidebar's sections from the device cache, unless the query cache has them already; marked stale, so they are read again. */
+export async function seedSections({ queryClient, store, scope, orgId }: Scope): Promise<boolean> {
+  const key = sectionsKey(orgId);
+  if (queryClient.getQueryData(key)) return false;
+  const sections = await readSectionsKv(store, scope);
+  if (!sections || queryClient.getQueryData(key)) return false;
+  queryClient.setQueryData<SidebarSection[]>(key, sections, { updatedAt: 0 });
   return true;
 }
 
@@ -230,9 +250,21 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
     });
   };
 
+  const persistSections = () => {
+    const sections = queryClient.getQueryData<SidebarSection[]>(sectionsKey(orgId));
+    if (!sections) return;
+    single('sections', async () => {
+      await writeSectionsKv(store, scope, sections);
+    });
+  };
+
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== 'updated' || event.action.type !== 'success') return;
     const key = event.query.queryKey as readonly unknown[];
+    if (key[0] === 'orgs' && key[1] === orgId && key[2] === 'sidebar' && key[3] === 'sections') {
+      persistSections();
+      return;
+    }
     if (key[0] !== 'orgs' || key[1] !== orgId || key[2] !== 'conversations') return;
     if (key.length === 4 && key[3] === 'list') persistList();
     else if (key.length === 5 && key[4] === 'messages' && typeof key[3] === 'string') persistMessages(key[3]);

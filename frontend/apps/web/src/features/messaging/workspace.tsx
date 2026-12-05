@@ -29,7 +29,14 @@ import {
   type ReadState,
 } from './api';
 import { ChannelMark } from './channel-mark';
-import { ChannelSidebar, type ChannelsState, type DirectMessagesSection } from './channel-sidebar';
+import {
+  ChannelSidebar,
+  type ChannelsState,
+  type DirectMessagesSection,
+  type PersonalSidebar,
+} from './channel-sidebar';
+import { useSidebarActions } from './sidebar/sidebar-actions';
+import { useSidebarSections } from './sidebar/use-sidebar-sections';
 import { Composer, type ComposerHandle } from './composer';
 import { isConversationGone } from './conversation-errors';
 import { CreateChannelDialog } from './create-channel-dialog';
@@ -409,6 +416,39 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
         : undefined,
     [directList, nameOfMember, t],
   );
+  // The personal sidebar (Phase 2 step 17): sections and prefs; off (or refused by the cell) it is the plain lists.
+  const sidebarSections = useSidebarSections(api, orgId, config.sidebarPrefsEnabled);
+  const sidebarActions = useSidebarActions(api, orgId);
+  const { clearError: dismissSidebarError } = sidebarActions;
+  const describeConversation = useCallback(
+    (conversation: Channel) =>
+      directMessages && isDirectKind(conversation.kind)
+        ? directMessages.describe(conversation)
+        : { title: conversation.name, people: undefined },
+    [directMessages],
+  );
+  const personal = useMemo<PersonalSidebar | undefined>(
+    () =>
+      config.sidebarPrefsEnabled && !sidebarSections.unavailable
+        ? {
+            sections: sidebarSections.sections,
+            conversations: channels.channels,
+            describe: describeConversation,
+            actions: sidebarActions.actions,
+            error: sidebarActions.error,
+            onDismissError: dismissSidebarError,
+          }
+        : undefined,
+    [
+      sidebarSections.sections,
+      sidebarSections.unavailable,
+      channels.channels,
+      describeConversation,
+      sidebarActions.actions,
+      sidebarActions.error,
+      dismissSidebarError,
+    ],
+  );
   // Names of the people in the listed DMs that are not known yet: the next page of members, a few pages at most.
   const {
     hasNextPage: moreMembers,
@@ -556,6 +596,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
             selectedId={view === 'threads' ? undefined : selectedId}
             threads={threadsEntry}
             directMessages={directMessages}
+            personal={personal}
             onSelect={select}
             onAdd={() => {
               setCreating(true);
