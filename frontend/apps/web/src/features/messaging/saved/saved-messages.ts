@@ -15,7 +15,6 @@ type Key =
   | 'remindCustom'
   | 'remindNote'
   | 'clearReminder'
-  | 'changeReminder'
   | 'setReminder'
   | 'reminderDate'
   | 'reminderTime'
@@ -38,8 +37,7 @@ type Key =
   | 'savedInvalid'
   | 'savedRateLimited'
   | 'savedGone'
-  | 'savedFailed'
-  | 'savedIn';
+  | 'savedFailed';
 
 export const savedMessages: Messages<Key> = {
   en: {
@@ -55,7 +53,6 @@ export const savedMessages: Messages<Key> = {
     remindNote:
       'You get a notification when the reminder is due, and the message stays in the Reminders tab of "Saved".',
     clearReminder: 'Clear reminder',
-    changeReminder: 'Change reminder',
     setReminder: 'Set reminder',
     reminderDate: 'Date',
     reminderTime: 'Time',
@@ -79,7 +76,6 @@ export const savedMessages: Messages<Key> = {
     savedRateLimited: 'Too many changes. Try again in a minute.',
     savedGone: 'This message is no longer available.',
     savedFailed: 'This change could not be saved.',
-    savedIn: 'in {conversation}',
   },
   tr: {
     saveMessage: 'Mesajı kaydet',
@@ -94,7 +90,6 @@ export const savedMessages: Messages<Key> = {
     remindNote:
       'Hatırlatma zamanı gelince bildirim gelir ve mesaj "Kaydedilenler"in Hatırlatıcılar sekmesinde durur.',
     clearReminder: 'Hatırlatıcıyı kaldır',
-    changeReminder: 'Hatırlatıcıyı değiştir',
     setReminder: 'Hatırlatıcıyı kur',
     reminderDate: 'Tarih',
     reminderTime: 'Saat',
@@ -118,7 +113,6 @@ export const savedMessages: Messages<Key> = {
     savedRateLimited: 'Çok fazla değişiklik yapıldı. Bir dakika sonra tekrar dene.',
     savedGone: 'Bu mesaj artık kullanılamıyor.',
     savedFailed: 'Bu değişiklik kaydedilemedi.',
-    savedIn: '{conversation} içinde',
   },
 };
 
