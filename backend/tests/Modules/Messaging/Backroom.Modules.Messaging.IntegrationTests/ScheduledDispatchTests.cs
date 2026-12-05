@@ -209,7 +209,7 @@ public sealed class ScheduledDispatchTests(PostgresDatabase database, KeycloakRe
     [Fact]
     public async Task Dispatch_WhenARowRunsOutOfAttempts_FailsItAsDeliveryFailedAsync()
     {
-        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var (organizationId, channelId, alice, _) = await ChannelWithBobAsync();
         var id = (await ScheduledAsync(organizationId, Alice, channelId, "poison", TimeSpan.FromMinutes(2)))["id"]!.GetValue<Guid>();
         Time.Advance(TimeSpan.FromMinutes(3));
 
@@ -221,6 +221,12 @@ public sealed class ScheduledDispatchTests(PostgresDatabase database, KeycloakRe
 
         (await StoredStateAsync(id)).Should().Be(("failed", "delivery_failed"));
         (await DispatchAsync()).Should().Be(0);
+
+        // Like any failure: the author gets the feed row and the live event, and the draft stays for the retention period.
+        var before = Publisher.ScheduledChanges.Count;
+        await DeliverDueAsync(organizationId);
+        (await FeedAsync(organizationId, alice)).Should().ContainSingle(row => row.Kind == "scheduled_failed" && row.ConversationId == channelId && row.MessageId == id);
+        Publisher.ScheduledChanges.Skip(before).Should().ContainSingle(change => change.ScheduledId == id && change.AccountId == alice);
     }
 
     [Fact]
@@ -277,7 +283,7 @@ public sealed class ScheduledDispatchTests(PostgresDatabase database, KeycloakRe
 
         var json = System.Text.Encoding.UTF8.GetString(payloads.Single());
         json.Should().NotContain("Secret-Draft-Marker");
-        JsonNode.Parse(json)!.AsObject().Select(pair => pair.Key).Should().BeEquivalentTo("event_id", "org_id", "occurred_at", "scheduled_id");
+        JsonNode.Parse(json)!.AsObject().Select(pair => pair.Key).Should().BeEquivalentTo("event_id", "org_id", "occurred_at", "scheduled_id", "gave_up");
     }
 
     [Fact]

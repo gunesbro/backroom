@@ -15,7 +15,7 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 /// giving each a lease of <see cref="Lease"/> and counting an attempt, and (2) writes one <c>messaging.scheduled-message-due.v1</c> (ids only) per claimed row
 /// into the outbox in the same transaction. The send itself runs in the consumer, in the organization's context, as the author, through the regular send
 /// path. A row whose event never leads to a send (a lost event, a consumer that keeps failing) becomes due again when the lease ends, and fails as
-/// <c>delivery_failed</c> after <see cref="MaxAttempts"/> attempts, so a poison row cannot loop for ever. Logs carry the job name and counts only.
+/// <c>delivery_failed</c> after <see cref="MaxAttempts"/> attempts, so a poison row cannot loop for ever; that failure is announced by a due event too, which the consumer turns into the feed row and the live event. Logs carry the job name and counts only.
 /// </summary>
 internal sealed partial class ScheduledDispatchJob(TimeProvider timeProvider, ILogger<ScheduledDispatchJob> logger, int batchSize = ScheduledDispatchJob.DefaultBatchSize)
     : IMaintenanceJob, IMaintenanceBacklog
@@ -74,7 +74,7 @@ internal sealed partial class ScheduledDispatchJob(TimeProvider timeProvider, IL
     {
         ArgumentNullException.ThrowIfNull(connection);
         var now = timeProvider.GetUtcNow();
-        var claimed = new List<(Guid OrgId, Guid Id)>();
+        var claimed = new List<(Guid OrgId, Guid Id, bool GaveUp)>();
         var failed = 0;
         await using (var command = new NpgsqlCommand(ClaimSql, connection, transaction))
         {
@@ -85,11 +85,9 @@ internal sealed partial class ScheduledDispatchJob(TimeProvider timeProvider, IL
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                if (string.Equals(reader.GetString(2), ScheduledStatus.Pending, StringComparison.Ordinal))
-                {
-                    claimed.Add((reader.GetGuid(0), reader.GetGuid(1)));
-                }
-                else
+                var gaveUp = !string.Equals(reader.GetString(2), ScheduledStatus.Pending, StringComparison.Ordinal);
+                claimed.Add((reader.GetGuid(0), reader.GetGuid(1), gaveUp));
+                if (gaveUp)
                 {
                     failed++;
                 }
@@ -103,7 +101,7 @@ internal sealed partial class ScheduledDispatchJob(TimeProvider timeProvider, IL
             for (var index = 0; index < claimed.Count; index++)
             {
                 eventIds[index] = Guid.CreateVersion7(now);
-                payloads[index] = IntegrationEventSerializer.Serialize(new ScheduledMessageDue(eventIds[index], claimed[index].OrgId, now, claimed[index].Id));
+                payloads[index] = IntegrationEventSerializer.Serialize(new ScheduledMessageDue(eventIds[index], claimed[index].OrgId, now, claimed[index].Id, claimed[index].GaveUp));
             }
 
             await using var outbox = new NpgsqlCommand(OutboxSql, connection, transaction);
@@ -115,12 +113,12 @@ internal sealed partial class ScheduledDispatchJob(TimeProvider timeProvider, IL
             await outbox.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        if (claimed.Count + failed > 0)
+        if (claimed.Count > 0)
         {
             LogDispatched(logger, JobName, claimed.Count, failed);
         }
 
-        return claimed.Count + failed;
+        return claimed.Count;
     }
 
     public async Task<MaintenanceBacklog> MeasureBacklogAsync(NpgsqlConnection connection, CancellationToken cancellationToken)

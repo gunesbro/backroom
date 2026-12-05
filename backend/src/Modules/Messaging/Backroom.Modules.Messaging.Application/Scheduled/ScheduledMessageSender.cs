@@ -33,6 +33,9 @@ internal sealed class ScheduledMessageSender(MessageService messages)
     }
 
     /// <summary>The code a failed draft shows its author: the refusal's code without the module prefix, with its reason when it has one.</summary>
+    /// <summary>The code of a draft the dispatch job gave up on (attempts ran out).</summary>
+    public const string DeliveryFailed = "delivery_failed";
+
     public static string FailureCode(Error error)
     {
         ArgumentNullException.ThrowIfNull(error);

@@ -35,7 +35,15 @@ internal sealed partial class ScheduledMessageDueHandler(
     {
         ArgumentNullException.ThrowIfNull(integrationEvent);
         var organizationId = integrationEvent.OrgId;
-        if (await store.LockForDispatchAsync(organizationId, integrationEvent.ScheduledId, cancellationToken) is not { Status: ScheduledStatus.Pending } row)
+        var locked = await store.LockForDispatchAsync(organizationId, integrationEvent.ScheduledId, cancellationToken);
+        if (integrationEvent.GaveUp && locked is { Status: ScheduledStatus.Failed, FailureCode: ScheduledMessageSender.DeliveryFailed } gaveUp)
+        {
+            // The dispatch job gave up on the row (attempts ran out) and marked it; the author is told like for any failure.
+            await AnnounceFailureAsync(organizationId, integrationEvent.EventId, gaveUp, ScheduledMessageSender.DeliveryFailed, cancellationToken);
+            return;
+        }
+
+        if (locked is not { Status: ScheduledStatus.Pending } row)
         {
             // Sent, deleted or failed meanwhile (a repeated event, or the author acted first): nothing to do.
             return;
@@ -78,10 +86,15 @@ internal sealed partial class ScheduledMessageDueHandler(
         }
 
         await store.MarkFailedAsync(organizationId, row.Id, failure, now, cancellationToken);
+        await AnnounceFailureAsync(organizationId, integrationEvent.EventId, row, failure, cancellationToken);
+    }
+
+    private async Task AnnounceFailureAsync(Guid organizationId, Guid eventId, ScheduledEntry row, string failure, CancellationToken cancellationToken)
+    {
         if (activityFeed.Enabled)
         {
             await feedWriter.WriteAsync(
-                organizationId, integrationEvent.EventId, [new FeedEntry(row.AccountId, ActivityKinds.ScheduledFailed)], row.ConversationId, row.Id,
+                organizationId, eventId, [new FeedEntry(row.AccountId, ActivityKinds.ScheduledFailed)], row.ConversationId, row.Id,
                 row.AccountId, cancellationToken, requiresPending: false);
         }
 
