@@ -2,6 +2,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Messaging.Application.Conversations;
+using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
 using Backroom.Modules.Messaging.Application.Sidebar;
 using Backroom.Modules.Messaging.Contracts;
@@ -397,12 +398,18 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
             }
 
             ConversationPrefs? prefs = null;
+            DateTimeOffset? lastMessageAt = null;
+            ConversationPreview? preview = null;
             if (query.WithPrefs)
             {
                 var forever = reader.GetBoolean(ordinal + 4);
                 prefs = new ConversationPrefs(
                     reader.IsDBNull(ordinal) ? null : reader.GetGuid(ordinal), reader.GetBoolean(ordinal + 1), reader.GetBoolean(ordinal + 2),
                     reader.IsDBNull(ordinal + 3) ? null : reader.GetFieldValue<DateTimeOffset>(ordinal + 3), forever, reader.GetBoolean(ordinal + 5));
+                lastMessageAt = reader.IsDBNull(ordinal + 6) ? null : reader.GetFieldValue<DateTimeOffset>(ordinal + 6);
+                preview = reader.IsDBNull(ordinal + 7)
+                    ? null
+                    : new ConversationPreview(reader.GetGuid(ordinal + 7), reader.GetGuid(ordinal + 8), MessageQuote.Truncate(reader.GetString(ordinal + 9), ConversationPreview.MaxLength));
             }
 
             found.Add(new ConversationEntry(
@@ -410,7 +417,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                 reader.GetFieldValue<DateTimeOffset>(3), reader.GetFieldValue<DateTimeOffset>(4),
                 unread,
                 query.WithParticipants ? ReadParticipants(reader, reader.FieldCount - 1, kind) : null,
-                prefs));
+                prefs, lastMessageAt, preview));
         }
 
         return found;

@@ -81,7 +81,7 @@ internal sealed class ConversationService(
                 return FilterInvalid.WithReason("unread_unavailable");
             }
 
-            if (kind is not null && kind is not (ConversationKinds.PublicChannel or ConversationKinds.PrivateChannel or ConversationKinds.Dm or ConversationKinds.GroupDm))
+            if (kind is not null && kind is not (ConversationFilters.DirectKind or ConversationKinds.PublicChannel or ConversationKinds.PrivateChannel or ConversationKinds.Dm or ConversationKinds.GroupDm))
             {
                 return FilterInvalid.WithReason("kind");
             }

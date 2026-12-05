@@ -41,17 +41,18 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
 
         Scenario[] scenarios =
         [
-            new("before (no prefs join)", new ListShape(false, true, false, false, null, false, false)),
-            new("default with prefs", new ListShape(false, true, false, true, null, false, false)),
-            new("filter starred", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false)),
-            new("filter muted", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false)),
-            new("filter groups", new ListShape(false, true, false, true, ConversationFilters.Groups, false, false)),
-            new("filter unread", new ListShape(false, true, false, true, ConversationFilters.Unread, false, false)),
-            new("q (200 account ids)", new ListShape(false, true, false, true, null, false, true)),
-            new("q + groups + participants", new ListShape(false, true, true, true, ConversationFilters.Groups, false, true)),
-            new("no match: q (200 other ids)", new ListShape(false, true, false, true, null, false, true), NoMatch: true),
-            new("no match: starred (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false), NoMatch: true, AsWriter: true),
-            new("no match: muted (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false), NoMatch: true, AsWriter: true),
+            new("before (no prefs join)", new ListShape(false, true, false, false, null, false, false, false)),
+            new("default with prefs", new ListShape(false, true, false, true, null, false, false, false)),
+            new("kind direct", new ListShape(false, true, true, true, null, false, true, false)),
+            new("filter starred", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false, false)),
+            new("filter muted", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false, false)),
+            new("filter groups", new ListShape(false, true, false, true, ConversationFilters.Groups, false, false, false)),
+            new("filter unread", new ListShape(false, true, false, true, ConversationFilters.Unread, false, false, false)),
+            new("q (200 account ids)", new ListShape(false, true, false, true, null, false, false, true)),
+            new("q + groups + participants", new ListShape(false, true, true, true, ConversationFilters.Groups, false, false, true)),
+            new("no match: q (200 other ids)", new ListShape(false, true, false, true, null, false, false, true), NoMatch: true),
+            new("no match: starred (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false, false), NoMatch: true, AsWriter: true),
+            new("no match: muted (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false, false), NoMatch: true, AsWriter: true),
         ];
 
         var report = new StringBuilder();
@@ -84,6 +85,62 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
         }
 
         TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
+    }
+
+    [Fact]
+    public async Task List_PreviewProbe_OverManyDeletedAndTextlessRows_ReadsOnlyTheWindowOnThePartialIndexAsync()
+    {
+        const int Deleted = 20_000;
+        const int TextLess = 20_000;
+        var organizationId = await ProvisionForAsync(Alice);
+        var writer = await AccountAsync(Alice);
+        var reader = Guid.CreateVersion7();
+        var conversation = Guid.CreateVersion7();
+        var original = Guid.CreateVersion7();
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.conversations (id, org_id, kind, name, name_key, created_by, created_at, member_count, change_seq, last_message_seq, last_message_at)
+            VALUES ($2, $1, 'public_channel', 'many', 'many', $3, now() - interval '1 day', 2, $4, $4, now())
+            """,
+            organizationId, conversation, writer, (long)(Deleted + TextLess + 2));
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.conversation_members (org_id, conversation_id, account_id, role, joined_at, joined_seq, added_by)
+            SELECT $1, $2, a.id, 'member', now() - interval '1 day', 0, $3 FROM (VALUES ($3::uuid), ($4::uuid)) AS a(id)
+            """,
+            organizationId, conversation, writer, reader);
+        // seq 1: the original text message; then deleted rows; then live rows without text (forwards without a note) on top.
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
+            VALUES ($3, $1, $2, 1, 1, $4, gen_random_uuid(), 'old text', '[{"type":"paragraph","children":[{"type":"text","text":"old text"}]}]'::jsonb, now())
+            """,
+            organizationId, conversation, original, writer);
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, deleted_at)
+            SELECT gen_random_uuid(), $1, $2, 1 + n, 1 + n, $3, gen_random_uuid(), now(), now() FROM generate_series(1, $4) AS n
+            """,
+            organizationId, conversation, writer, Deleted);
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, forward_of_message_id)
+            SELECT gen_random_uuid(), $1, $2, 1 + $5 + n, 1 + $5 + n, $3, gen_random_uuid(), now(), $4 FROM generate_series(1, $6) AS n
+            """,
+            organizationId, conversation, writer, original, Deleted, TextLess);
+        await ExecuteAsync("VACUUM ANALYZE messaging.messages");
+        await ExecuteAsync("ANALYZE messaging.conversations");
+        await ExecuteAsync("ANALYZE messaging.conversation_members");
+
+        var (plan, _) = await RunAsync(organizationId, reader, new ListShape(false, true, false, true, null, false, false, false), [], explain: true);
+
+        TestContext.Current.TestOutputHelper?.WriteLine(plan);
+        plan.Should().Contain("Backward using messages_unread_idx", "the look-back reads the partial index of live rows, newest first");
+        plan.Should().NotContain("Seq Scan on messages");
+        var total = System.Text.RegularExpressions.Regex.Match(plan, @"Buffers: shared (?:hit=(?<hit>\d+))?(?: ?read=(?<read>\d+))?");
+        var buffers = (total.Groups["hit"].Success ? int.Parse(total.Groups["hit"].Value, CultureInfo.InvariantCulture) : 0)
+            + (total.Groups["read"].Success ? int.Parse(total.Groups["read"].Value, CultureInfo.InvariantCulture) : 0);
+        buffers.Should().BeLessThan(1_000, "the whole page statement stays within a few hundred buffers however many deleted or text-less rows the conversation has");
     }
 
     [SuppressMessage("Security", "CA2100", Justification = "The statement is the store's constant.")]

@@ -34,8 +34,8 @@ public sealed class DirectMessageQueryTests(PostgresDatabase database, KeycloakR
 
         foreach (var (name, sql, readState) in new[]
         {
-            ("list", ConversationListSql.For(new ListShape(false, false, true, false, null, false, false)).Sql, false),
-            ("list with read state", ConversationListSql.For(new ListShape(false, true, true, false, null, false, false)).Sql, true),
+            ("list", ConversationListSql.For(new ListShape(false, false, true, false, null, false, false, false)).Sql, false),
+            ("list with read state", ConversationListSql.For(new ListShape(false, true, true, false, null, false, false, false)).Sql, true),
         })
         {
             var plan = await RunAsync(organizationId, reader, sql, readState, explain: true);
