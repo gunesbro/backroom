@@ -33,6 +33,8 @@ export type DirectMessagesSection = {
   /** What a row is called, and how many people a group has (undefined for a DM). */
   describe: (conversation: Channel) => { title: string; people: number | undefined };
   onNew: () => void;
+  /** The "Tüm DM'ler" entry (Phase 2 step 17); absent while sidebar prefs are off. */
+  allDms?: { current: boolean; onOpen: () => void } | undefined;
 };
 
 /** The personal sidebar (Phase 2 step 17): sections and prefs on the conversations; absent with the feature off. */
@@ -155,6 +157,7 @@ export function ChannelSidebar({
     [t, onAdd, onBrowse, noChannels, hasMore, loadingMore, loadMore],
   );
   const onNewDm = directMessages?.onNew;
+  const allDms = directMessages?.allDms;
   const dmExtras = useMemo<BuiltinExtras | undefined>(
     () =>
       onNewDm && {
@@ -170,15 +173,30 @@ export function ChannelSidebar({
           </button>
         ),
         footer: (
-          <button type="button" className="bm-item bm-item--muted" onClick={onNewDm}>
-            <span className="bm-item__icon">
-              <Icon name="plus" size={16} />
-            </span>
-            <span className="bm-item__text">{t('newMessage')}</span>
-          </button>
+          <>
+            {allDms && (
+              <button
+                type="button"
+                className="bm-item bm-item--muted"
+                aria-current={allDms.current ? 'true' : undefined}
+                onClick={allDms.onOpen}
+              >
+                <span className="bm-item__icon">
+                  <Icon name="more" size={16} />
+                </span>
+                <span className="bm-item__text">{t('allDms')}</span>
+              </button>
+            )}
+            <button type="button" className="bm-item bm-item--muted" onClick={onNewDm}>
+              <span className="bm-item__icon">
+                <Icon name="plus" size={16} />
+              </span>
+              <span className="bm-item__text">{t('newMessage')}</span>
+            </button>
+          </>
         ),
       },
-    [t, onNewDm],
+    [t, onNewDm, allDms],
   );
 
   return (
@@ -366,6 +384,19 @@ export function ChannelSidebar({
                     );
                   })}
                 </ul>
+                {directMessages.allDms && (
+                  <button
+                    type="button"
+                    className="bm-item bm-item--muted"
+                    aria-current={directMessages.allDms.current ? 'true' : undefined}
+                    onClick={directMessages.allDms.onOpen}
+                  >
+                    <span className="bm-item__icon">
+                      <Icon name="more" size={16} />
+                    </span>
+                    <span className="bm-item__text">{t('allDms')}</span>
+                  </button>
+                )}
                 <button type="button" className="bm-item bm-item--muted" onClick={directMessages.onNew}>
                   <span className="bm-item__icon">
                     <Icon name="plus" size={16} />

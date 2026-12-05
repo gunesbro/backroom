@@ -13,6 +13,10 @@ export type ConversationKind = 'public_channel' | 'private_channel' | 'dm' | 'gr
  * read state off: nothing about unread is then shown.
  */
 export type ReadState = { lastReadSeq: number; version: number; unreadCount: number };
+/** The list's `filter` values (step 17); `unread` needs the cell's read state. */
+export type ConversationFilter = 'unread' | 'starred' | 'muted' | 'groups' | 'people';
+/** The newest live message of a conversation as the list shows it: at most 120 characters of plain text. */
+export type ConversationPreview = { messageId: string; authorAccountId: string; text: string };
 /** `kind` is missing only in data made before private channels: such a channel is public. */
 export type Channel = {
   id: string;
@@ -23,6 +27,9 @@ export type Channel = {
   readState?: ReadState | undefined;
   /** DMs and group DMs: the other open members (at most 8), by account id; missing on channels. */
   participantAccountIds?: string[] | undefined;
+  /** The newest send's time (ISO) and the newest live message's preview (list, with sidebar prefs on); missing when none. */
+  lastMessageAt?: string | undefined;
+  preview?: ConversationPreview | undefined;
   /** Sync (step 15): the conversation's change and newest message numbers, as of the last sync. */
   changeSeq?: number | undefined;
   lastMessageSeq?: number | undefined;
@@ -300,8 +307,16 @@ export interface MessagingApi {
     orgId: string,
     after: string | undefined,
     signal?: AbortSignal,
-    /** `archived`: only the person's archived conversations instead, which the plain list leaves out. */
-    options?: { archived?: boolean },
+    /**
+     * `archived`: only the person's archived conversations instead, which the plain list leaves out. `filter`, `kind`
+     * and `q` (a participant's name, 1 to 100 characters) are step 17's: the cell ignores them with sidebar prefs off.
+     */
+    options?: {
+      archived?: boolean;
+      filter?: ConversationFilter;
+      kind?: ConversationKind | 'direct';
+      q?: string;
+    },
   ) => Promise<ConversationPage>;
   /**
    * Sets the person's read position (`PUT .../conversations/{id}/read-state`). `auto` only moves forward and only with
@@ -520,6 +535,9 @@ export function createMessagingApi(
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');
+      if (options?.filter) query.set('filter', options.filter);
+      if (options?.kind) query.set('kind', options.kind);
+      if (options?.q) query.set('q', options.q);
       if (after) query.set('after', after);
       const page = await requestJson<{ items: WireChannel[]; next: string | null; epoch?: string }>(
         `${org(orgId)}/conversations?${query.toString()}`,

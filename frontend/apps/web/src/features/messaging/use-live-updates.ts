@@ -36,6 +36,7 @@ import { noteActivity, noteMessageForHidden, sectionsKey, setPrefs } from './sid
 import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } from './queries';
 import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
 import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './threads-list';
+import { scheduleAllDmsRefresh } from './all-dms/list';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 import type { MessageSync } from './sync/use-sync';
@@ -259,6 +260,8 @@ export function useLiveUpdates({
       }
       // Every cached channel is kept current (nothing happens for one that is not cached).
       const cached = applyLiveMessage(queryClient, eventOrg, channelId, message);
+      // The open "Tüm DM'ler" lists show the newest message and the unread count of a DM.
+      if (config.sidebarPrefsEnabled) scheduleAllDmsRefresh(queryClient, eventOrg, channelId);
       // A hidden conversation shows again when a newer message arrives (Phase 2 step 17).
       if (config.sidebarPrefsEnabled) {
         noteMessageForHidden(queryClient, eventOrg, channelId, message.seq);
@@ -313,6 +316,7 @@ export function useLiveUpdates({
       gated('MessageDeleted', (event) => {
         if (event.orgId !== latest.current.orgId) return;
         applyMessageDeleted(queryClient, event);
+        if (config.sidebarPrefsEnabled) scheduleAllDmsRefresh(queryClient, event.orgId, event.conversationId);
         latest.current.onMessageDeleted?.(event.messageId);
       }),
       gated('ReactionsChanged', (event) => {
@@ -326,6 +330,7 @@ export function useLiveUpdates({
         const current = latest.current;
         if (!config.readStateEnabled || event.orgId !== current.orgId) return;
         applyPosition(queryClient, event.orgId, event.conversationId, event, current.ownAccountId);
+        if (config.sidebarPrefsEnabled) scheduleAllDmsRefresh(queryClient, event.orgId, event.conversationId);
         // The position of a thread the client knows: the followed threads and the marker follow it.
         if (config.threadsEnabled && isKnownThread(queryClient, event.orgId, event.conversationId)) {
           scheduleThreadsRefresh(queryClient, event.orgId);
@@ -340,6 +345,8 @@ export function useLiveUpdates({
         if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
         // The person's own "mark all read" also schedules this read: both are one.
         scheduleListRefresh(queryClient, event.orgId);
+        // Every unread count of the "Tüm DM'ler" lists changed.
+        if (config.sidebarPrefsEnabled) scheduleAllDmsRefresh(queryClient, event.orgId);
       }),
       gated('ConversationPrefsChanged', (event) => {
         if (!config.sidebarPrefsEnabled || event.orgId !== latest.current.orgId) return;
@@ -348,6 +355,7 @@ export function useLiveUpdates({
         if (!setPrefs(queryClient, event.orgId, event.conversationId, event.prefs)) {
           void queryClient.invalidateQueries({ queryKey: conversationsKey(event.orgId) });
         }
+        scheduleAllDmsRefresh(queryClient, event.orgId, event.conversationId);
       }),
       gated('SidebarSectionsChanged', (event) => {
         if (!config.sidebarPrefsEnabled || event.orgId !== latest.current.orgId) return;
@@ -360,6 +368,7 @@ export function useLiveUpdates({
       client.on('MembershipChanged', ({ orgId: eventOrg, conversationId, change }) => {
         const current = latest.current;
         if (eventOrg !== current.orgId) return;
+        if (config.sidebarPrefsEnabled) scheduleAllDmsRefresh(queryClient, eventOrg, conversationId);
         if (change === 'added') {
           void queryClient.invalidateQueries({ queryKey: conversationsKey(eventOrg) });
           // A channel read without joining it has a cached detail without a role: read it again.

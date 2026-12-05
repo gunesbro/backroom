@@ -1,0 +1,173 @@
+/* "Tüm DM'ler" (docs/design: AllDM). */
+.bm-alldms {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bm-alldms__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-12);
+  padding: var(--ph-space-12) var(--ph-space-20);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-alldms__title {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.bm-alldms__tools {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-8);
+  padding: var(--ph-space-12) var(--ph-space-20);
+}
+
+.bm-alldms__search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--ph-space-8) var(--ph-space-12);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-md);
+  background: var(--ph-page);
+  color: var(--ph-ink);
+  font: inherit;
+}
+
+.bm-alldms__search:focus-visible,
+.bm-alldms__filters button:focus-visible,
+.bm-alldms__open:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}
+
+.bm-alldms__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ph-space-4);
+}
+
+.bm-alldms__filters button {
+  padding: var(--ph-space-2) var(--ph-space-10);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.bm-alldms__filters button[aria-pressed='true'] {
+  background: var(--ph-accent-fill);
+  border-color: var(--ph-accent-fill);
+  color: var(--ph-on-accent);
+}
+
+.bm-alldms__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bm-alldms__list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-alldms__item {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  padding: 0 var(--ph-space-12);
+}
+
+.bm-alldms__open {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-10);
+  width: 100%;
+  padding: var(--ph-space-8);
+  border: 0;
+  border-radius: var(--ph-radius-md);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bm-alldms__open:hover {
+  background: var(--ph-hover);
+}
+
+.bm-alldms__open--unread .bm-alldms__name {
+  font-weight: 700;
+}
+
+.bm-alldms__open--muted {
+  opacity: 0.7;
+}
+
+.bm-alldms__mark {
+  flex: none;
+  display: flex;
+}
+
+.bm-alldms__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-2);
+}
+
+.bm-alldms__name,
+.bm-alldms__preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-alldms__preview {
+  font-size: 13px;
+}
+
+.bm-alldms__flag {
+  flex: none;
+  margin-inline-start: var(--ph-space-4);
+  vertical-align: -2px;
+  color: var(--ph-muted);
+}
+
+.bm-alldms__end {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--ph-space-2);
+}
+
+.bm-alldms__time {
+  font-size: 12px;
+}
+
+.bm-alldms__marks {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  min-height: 18px;
+}
+
+.bm-alldms__marks .bm-badge {
+  margin-inline-start: 0;
+}

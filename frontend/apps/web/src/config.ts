@@ -98,8 +98,8 @@ export const config = {
   syncEnabled: import.meta.env.VITE_SYNC_ENABLED === 'true',
   /**
    * Feature flag: sidebar sections and per-conversation prefs (Phase 2 step 17), with the cells' `Features:SidebarPrefs`.
-   * Off: the sidebar is the plain channels and direct messages lists, and no prefs or sections call is made. On in
-   * development.
+   * Off: the sidebar is the plain channels and direct messages lists, no prefs or sections call is made, and there is no
+   * "Tüm DM'ler" screen or entry to it. On in development.
    */
   sidebarPrefsEnabled: import.meta.env.VITE_SIDEBAR_PREFS_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
