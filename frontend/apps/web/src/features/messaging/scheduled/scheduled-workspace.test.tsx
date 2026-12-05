@@ -313,6 +313,39 @@ describe('Scheduling from the composer', () => {
     expect(field).toHaveValue('Too many');
   });
 
+  it('Schedule_CustomTimeRefused_KeepsTheDialogItsValueAndFocusAndShowsTheErrorInside', async () => {
+    const scheduled = fakeScheduled();
+    const { ApiError } = await import('@/shared/http');
+    scheduled.create.mockRejectedValueOnce(
+      new ApiError(400, 'messaging.scheduled_invalid', undefined, 'send_at.range'),
+    );
+    renderWorkspace(fakeApi(scheduled));
+    const field = await composerOf('Message #general');
+    type(field, 'Later');
+    openSchedule();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Custom time…' }));
+    const input = await screen.findByLabelText('Send at');
+    fireEvent.change(input, { target: { value: '2027-03-30T15:45' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+    const dialog = screen.getByRole('dialog', { hidden: true });
+    expect(await within(dialog).findByText(/This time cannot be scheduled/)).toBeInTheDocument();
+    // The same dialog is still there: nothing was remounted, the value and the focus stayed.
+    expect(screen.getByLabelText('Send at')).toBe(input);
+    expect(input).toHaveValue('2027-03-30T15:45');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(field).toHaveValue('Later');
+
+    // Confirming again, now accepted, closes it and clears the field.
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Send at')).toBeNull();
+    });
+    expect(scheduled.create).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(field).toHaveValue('');
+    });
+  });
+
   it('Schedule_WithoutText_IsNotOffered', async () => {
     renderWorkspace(fakeApi(fakeScheduled()));
     await composerOf('Message #general');
@@ -511,6 +544,27 @@ describe('Off-hours warning', () => {
     type(field, 'Hi all');
     openSchedule();
     expect(screen.queryByRole('menuitem', { name: /working day/ })).toBeNull();
+  });
+
+  it('Hours_OnEachFocus_AreReadAgainOnlyOnceTheLastAnswerIsOlderThanAMinute', async () => {
+    const scheduled = fakeScheduled([OUTSIDE(VELI_ID, '00:36', '2026-12-06T06:00:00Z')]);
+    renderWorkspace(fakeApi(scheduled));
+    const field = await openDm('Veli Yilmaz');
+    fireEvent.focus(field);
+    await waitFor(() => {
+      expect(scheduled.recipientHours).toHaveBeenCalledOnce();
+    });
+    vi.setSystemTime(new Date('2026-12-05T09:00:50Z'));
+    fireEvent.focus(field);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(scheduled.recipientHours).toHaveBeenCalledOnce();
+    vi.setSystemTime(new Date('2026-12-05T09:01:10Z'));
+    fireEvent.focus(field);
+    await waitFor(() => {
+      expect(scheduled.recipientHours).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('Banner_WhenNobodyIsOutsideHours_ShowsNothingAndNoPreset', async () => {

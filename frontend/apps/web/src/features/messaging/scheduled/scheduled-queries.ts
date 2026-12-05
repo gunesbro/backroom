@@ -5,7 +5,7 @@ import {
   type InfiniteData,
   type QueryClient,
 } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { ApiError } from '@/shared/http';
 import type { MessagingApi } from '../api';
 import type { RecipientHours, ScheduledMessage, ScheduledPage, ScheduledPatch } from './types';
@@ -134,12 +134,23 @@ export function useScheduledActions(api: MessagingApi, orgId: string) {
     [queryClient, orgId],
   );
 
+  // A counter per draft: a change that is not the newest one of its draft when its answer comes must not put its own
+  // old copy back or write its answer over a newer optimistic one; the list is read again instead.
+  const versions = useRef(new Map<string, number>());
+  const begin = (id: string): number => {
+    const next = (versions.current.get(id) ?? 0) + 1;
+    versions.current.set(id, next);
+    return next;
+  };
+  const newest = (id: string, mine: number) => versions.current.get(id) === mine;
+
   const remove = useCallback(
     async (id: string): Promise<unknown> => {
       const scheduled = api.scheduled;
       if (!scheduled) return noApi();
       const data = queryClient.getQueryData<ScheduledPages>(scheduledKey(orgId));
       const before = find(data, id);
+      const mine = begin(id);
       queryClient.setQueryData<ScheduledPages>(scheduledKey(orgId), (current) =>
         mapItems(current, (item) => (item.id === id ? undefined : item)),
       );
@@ -149,11 +160,12 @@ export function useScheduledActions(api: MessagingApi, orgId: string) {
       } catch (error) {
         // Already gone on the server: nothing to bring back.
         if (error instanceof ApiError && error.code === 'messaging.scheduled_not_found') return undefined;
-        restore(queryClient, orgId, before, id);
+        if (newest(id, mine)) restore(queryClient, orgId, before, id);
+        else void refresh();
         return error;
       }
     },
-    [api, queryClient, orgId],
+    [api, queryClient, orgId, refresh],
   );
 
   const sendNow = useCallback(
@@ -162,6 +174,7 @@ export function useScheduledActions(api: MessagingApi, orgId: string) {
       if (!scheduled) return noApi();
       const data = queryClient.getQueryData<ScheduledPages>(scheduledKey(orgId));
       const before = find(data, id);
+      const mine = begin(id);
       queryClient.setQueryData<ScheduledPages>(scheduledKey(orgId), (current) =>
         mapItems(current, (item) => (item.id === id ? undefined : item)),
       );
@@ -169,7 +182,7 @@ export function useScheduledActions(api: MessagingApi, orgId: string) {
         await scheduled.sendNow(orgId, id);
         return undefined;
       } catch (error) {
-        restore(queryClient, orgId, before, id);
+        if (newest(id, mine)) restore(queryClient, orgId, before, id);
         // A refused send may have marked the draft; read the list again to show what the server holds.
         void refresh();
         return error;
@@ -184,19 +197,24 @@ export function useScheduledActions(api: MessagingApi, orgId: string) {
       if (!scheduled) return noApi();
       const data = queryClient.getQueryData<ScheduledPages>(scheduledKey(orgId));
       const before = find(data, id);
+      const mine = begin(id);
       queryClient.setQueryData<ScheduledPages>(scheduledKey(orgId), (current) =>
         mapItems(current, (item) => (item.id === id ? { ...item, ...preview } : item)),
       );
       try {
         const saved = await scheduled.update(orgId, id, patch);
-        queryClient.setQueryData<ScheduledPages>(scheduledKey(orgId), (current) =>
-          mapItems(current, (item) => (item.id === id ? saved : item)),
-        );
-        // A new time moves the draft in the order: the server's list is the order.
-        if (patch.sendAt !== undefined) void refresh();
+        if (newest(id, mine)) {
+          queryClient.setQueryData<ScheduledPages>(scheduledKey(orgId), (current) =>
+            mapItems(current, (item) => (item.id === id ? saved : item)),
+          );
+        }
+        // A new time moves the draft in the order, and an answer that is not the newest says nothing about the end
+        // state: the server's list is the truth.
+        if (patch.sendAt !== undefined || !newest(id, mine)) void refresh();
         return undefined;
       } catch (error) {
-        restore(queryClient, orgId, before, id);
+        if (newest(id, mine)) restore(queryClient, orgId, before, id);
+        else void refresh();
         return error;
       }
     },

@@ -89,36 +89,39 @@ export function ScheduleMenu({
     return [{ kind: 'group', id: 'schedule', label: t('schedule'), entries: choices }];
   }, [offHours, now, t, locale, schedule]);
 
-  if (disabled || busy) {
-    return (
-      <button type="button" className="bm-schedule" disabled aria-label={t('schedule')} title={t('schedule')}>
-        <Icon name="chevronDown" size={14} />
-      </button>
-    );
-  }
-
+  // The dialog stays mounted whatever the composer is doing: only the button that opens the menu is disabled while
+  // a schedule is on its way, so a refusal shows inside the dialog with its value and focus kept.
   return (
     <>
-      <MenuButton
-        label={t('schedule')}
-        button={<Icon name="chevronDown" size={14} />}
-        buttonClassName="bm-schedule"
-        placement="above"
-        entries={entries}
-        onOpenChange={(open) => {
-          if (open) setNow(new Date());
-          onOpenChange(open);
-        }}
-      />
+      {disabled || busy ? (
+        <button
+          type="button"
+          className="bm-schedule"
+          disabled
+          aria-label={t('schedule')}
+          title={t('schedule')}
+        >
+          <Icon name="chevronDown" size={14} />
+        </button>
+      ) : (
+        <MenuButton
+          label={t('schedule')}
+          button={<Icon name="chevronDown" size={14} />}
+          buttonClassName="bm-schedule"
+          placement="above"
+          entries={entries}
+          onOpenChange={(open) => {
+            if (open) setNow(new Date());
+            onOpenChange(open);
+          }}
+        />
+      )}
       {custom && (
         <Suspense fallback={null}>
           <CustomTimeDialog
             title={t('customTitle')}
             submitLabel={t('submitSchedule')}
-            onSubmit={async (time) => {
-              const failure = await schedule(time);
-              return failure;
-            }}
+            onSubmit={schedule}
             onClose={() => {
               setCustom(false);
             }}

@@ -204,8 +204,16 @@ export function Composer({
     inputRef.current?.focus();
   };
 
+  // The content as it is now, for a schedule that finishes later: it clears the field only if nothing was typed meanwhile.
+  const latestText = useRef(text);
+  useEffect(() => {
+    latestText.current = text;
+  });
+  // Set at once (not by a render): a second Enter or click right after the first must not send or schedule again.
+  const scheduleRunning = useRef(false);
+
   const submit = () => {
-    if (!canSend) return;
+    if (!canSend || scheduleRunning.current) return;
     setScheduleNote(undefined);
     if (rich) onSend(text, blocks);
     else onSend(text);
@@ -216,9 +224,11 @@ export function Composer({
   const [scheduleNote, setScheduleNote] = useState<{ text: string; failed: boolean } | undefined>();
   const [scheduling, setScheduling] = useState(false);
   const scheduleAt = async (time: Date): Promise<string | undefined> => {
-    if (!schedule || !canSend) return undefined;
+    if (!schedule || !canSend || scheduleRunning.current) return undefined;
+    scheduleRunning.current = true;
     setScheduling(true);
     const failure = await schedule.onSchedule(text, rich ? blocks : undefined, toSendAt(time));
+    scheduleRunning.current = false;
     setScheduling(false);
     if (failure) {
       setScheduleNote({ text: failure, failed: true });
@@ -229,7 +239,8 @@ export function Composer({
       text: ts('scheduledAt', { when: whenText(time, locale, new Date(), ts) }),
       failed: false,
     });
-    clear();
+    // What was typed while the schedule was on its way stays: only the text that was scheduled goes away.
+    if (latestText.current === text) clear();
     return undefined;
   };
 
@@ -429,7 +440,7 @@ export function Composer({
           className="bm-send"
           aria-label={t('send')}
           title={t('send')}
-          disabled={!canSend}
+          disabled={!canSend || scheduling}
         >
           <Icon name="send" size={17} />
         </button>
