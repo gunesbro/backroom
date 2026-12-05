@@ -472,7 +472,7 @@ describe('Off-hours warning', () => {
       {
         accountId: '00000000-0000-4000-8000-000000000009',
         outsideHours: false,
-        localTime: '10:00',
+        localTime: null,
         nextStart: null,
       },
     ]);
@@ -493,6 +493,24 @@ describe('Off-hours warning', () => {
       expect(scheduled.create).toHaveBeenCalled();
     });
     expect(scheduled.create.mock.calls[0]?.[1].sendAt).toBe('2026-12-06T08:30:00Z');
+  });
+
+  it('Banner_InAGroupDmWhenOneKnownPersonIsInside_ShowsNothingAndNoPreset', async () => {
+    const scheduled = fakeScheduled([
+      OUTSIDE(VELI_ID, '00:36', '2026-12-06T06:00:00Z'),
+      { accountId: ZEYNEP_ID, outsideHours: false, localTime: '10:05', nextStart: null },
+    ]);
+    renderWorkspace(fakeApi(scheduled));
+    fireEvent.click(await screen.findByRole('button', { name: (label) => label.includes('Zeynep') }));
+    const field = await screen.findByRole('textbox', { name: (label) => label.includes('Zeynep') });
+    fireEvent.focus(field);
+    await waitFor(() => {
+      expect(scheduled.recipientHours).toHaveBeenCalled();
+    });
+    expect(screen.queryByText(/outside working hours/)).toBeNull();
+    type(field, 'Hi all');
+    openSchedule();
+    expect(screen.queryByRole('menuitem', { name: /working day/ })).toBeNull();
   });
 
   it('Banner_WhenNobodyIsOutsideHours_ShowsNothingAndNoPreset', async () => {

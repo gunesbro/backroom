@@ -80,14 +80,24 @@ describe('offHoursOf', () => {
     nextStart,
   });
 
-  it('OffHours_WithSeveralPeopleOutside_TakesTheLatestStartAndIgnoresThoseInside', () => {
+  it('OffHours_WithEveryKnownPersonOutside_TakesTheLatestStartAndIgnoresUnknownZones', () => {
     const result = offHoursOf([
       hours('a', true, '2026-12-06T06:00:00Z'),
       hours('b', true, '2026-12-06T08:30:00Z'),
-      hours('c', false, null),
+      { accountId: 'c', outsideHours: false, localTime: null, nextStart: null },
     ]);
     expect(result.outside.map((entry) => entry.accountId)).toEqual(['a', 'b']);
     expect(result.nextStart?.toISOString()).toBe('2026-12-06T08:30:00.000Z');
+  });
+
+  it('OffHours_WhenOneKnownPersonIsInside_IsEmpty', () => {
+    const inside = { accountId: 'c', outsideHours: false, localTime: '12:00', nextStart: null };
+    expect(offHoursOf([hours('a', true, '2026-12-06T06:00:00Z'), inside]).outside).toEqual([]);
+  });
+
+  it('OffHours_WhenNoZoneIsKnown_IsEmpty', () => {
+    const unknown = { accountId: 'c', outsideHours: false, localTime: null, nextStart: null };
+    expect(offHoursOf([unknown])).toEqual({ outside: [], nextStart: undefined });
   });
 
   it('OffHours_WithoutAnswerOrOutsidePeople_IsEmpty', () => {

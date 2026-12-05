@@ -64,20 +64,28 @@ export function useRecipientHours(
   });
 }
 
-/** The people outside working hours, and when the latest of them starts (the time that suits all of them). */
+/**
+ * Whether the warning applies, and when the latest start is. It applies when every other person whose zone is known
+ * (`localTime` set) is outside working hours; people without a known zone do not count, and with none known there is
+ * no warning. `outside` is then those people; `nextStart` the latest of their starts (the time that suits all).
+ */
 export function offHoursOf(hours: readonly RecipientHours[] | undefined): {
   outside: RecipientHours[];
   nextStart: Date | undefined;
 } {
-  const outside = (hours ?? []).filter((entry) => entry.outsideHours);
+  const known = (hours ?? []).filter((entry) => entry.localTime !== null);
+  if (known.length === 0 || !known.every((entry) => entry.outsideHours)) {
+    return { outside: [], nextStart: undefined };
+  }
+
   let latest: Date | undefined;
-  for (const entry of outside) {
+  for (const entry of known) {
     if (entry.nextStart === null) continue;
     const start = new Date(entry.nextStart);
     if (!Number.isNaN(start.getTime()) && (latest === undefined || start > latest)) latest = start;
   }
 
-  return { outside, nextStart: latest };
+  return { outside: known, nextStart: latest };
 }
 
 // Changes are applied to the cached list at once and undone if the server refuses them (a newer change wins: the undo

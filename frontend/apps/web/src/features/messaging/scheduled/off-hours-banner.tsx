@@ -25,11 +25,9 @@ export function OffHoursBanner({
   const lead =
     single && only.localTime
       ? t('bannerOne', { name: names[0] ?? '', time: only.localTime })
-      : single
-        ? t('bannerOneNoTime', { name: names[0] ?? '' })
-        : t('bannerMany', {
-            names: new Intl.ListFormat(TAGS[locale], { style: 'long', type: 'conjunction' }).format(names),
-          });
+      : t('bannerMany', {
+          names: new Intl.ListFormat(TAGS[locale], { style: 'long', type: 'conjunction' }).format(names),
+        });
   return (
     <p className="bm-offhours">
       <Icon name="warning" size={16} />

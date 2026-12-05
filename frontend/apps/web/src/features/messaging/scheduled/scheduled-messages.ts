@@ -22,7 +22,6 @@ type Key =
   | 'presetOffHoursOne'
   | 'presetOffHoursMany'
   | 'bannerMany'
-  | 'bannerOneNoTime'
   | 'bannerTailMany'
   | 'customTitle'
   | 'customLabel'
@@ -78,7 +77,6 @@ export const scheduledMessages: Messages<Key> = {
     presetOffHoursOne: 'Start of {name}’s working day',
     presetOffHoursMany: 'Start of everyone’s working day',
     bannerMany: '{names} are outside working hours.',
-    bannerOneNoTime: '{name} is outside working hours.',
     bannerTailMany: 'You can send now or schedule it to go out when their day starts.',
     customTitle: 'Custom time',
     customLabel: 'Send at',
@@ -131,7 +129,6 @@ export const scheduledMessages: Messages<Key> = {
     presetOffHoursOne: '{name} için mesai başlangıcı',
     presetOffHoursMany: 'Herkesin mesai başlangıcı',
     bannerMany: '{names} mesai dışında.',
-    bannerOneNoTime: '{name} mesai dışında.',
     bannerTailMany: 'Şimdi gönderebilir ya da mesaileri başlayınca gidecek şekilde zamanlayabilirsin.',
     customTitle: 'Özel zaman',
     customLabel: 'Gönderim zamanı',
