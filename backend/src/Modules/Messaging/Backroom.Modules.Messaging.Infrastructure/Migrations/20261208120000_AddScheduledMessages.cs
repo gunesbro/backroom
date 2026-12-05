@@ -45,14 +45,15 @@ internal sealed class AddScheduledMessages : Migration
             n integer := coalesce(cardinality(p_event_ids), 0);
             written integer := 0;
             claimed boolean;
-            previous text := current_setting('app.org_id', true);
+            -- The definer sets the organization per row, transaction-locally, and restores it (ADR 0010); hence nosemgrep below.
+            previous text := current_setting('app.org_id', true); -- nosemgrep
         BEGIN
             IF n > 1000 OR n <> coalesce(cardinality(p_org_ids), 0) OR n <> coalesce(cardinality(p_scheduled_ids), 0) OR n <> coalesce(cardinality(p_gave_up), 0)
                 OR p_at IS NULL THEN
                 RAISE EXCEPTION 'invalid arguments';
             END IF;
             FOR i IN 1..n LOOP
-                PERFORM pg_catalog.set_config('app.org_id', p_org_ids[i]::text, true);
+                PERFORM pg_catalog.set_config('app.org_id', p_org_ids[i]::text, true); -- nosemgrep
                 -- Only for a draft that exists in that organization (the owner sees it under the forced policy) and is in the state the job has just put it in: pending with a
                 -- claim that outlasts this call, or, for a gave-up event, failed as delivery_failed at this very time. Anything else is skipped.
                 IF coalesce(p_gave_up[i], false) THEN
@@ -71,7 +72,7 @@ internal sealed class AddScheduledMessages : Migration
                     p_at);
                 written := written + 1;
             END LOOP;
-            PERFORM pg_catalog.set_config('app.org_id', coalesce(previous, ''), true);
+            PERFORM pg_catalog.set_config('app.org_id', coalesce(previous, ''), true); -- nosemgrep
             RETURN written;
         END
         $fn$;
