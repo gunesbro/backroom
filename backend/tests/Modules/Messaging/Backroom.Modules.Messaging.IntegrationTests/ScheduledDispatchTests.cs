@@ -117,9 +117,7 @@ public sealed class ScheduledDispatchTests(PostgresDatabase database, KeycloakRe
     {
         var (organizationId, channelId, _, bob) = await ChannelWithBobAsync();
         var id = (await ScheduledAsync(organizationId, Bob, channelId, "Never-Sent-Marker", TimeSpan.FromMinutes(2)))["id"]!.GetValue<Guid>();
-        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/leave", Bob, new { }))
-        {
-        }
+        await LoseAccessAsync(id);
 
         Time.Advance(TimeSpan.FromMinutes(3));
         var before = Publisher.ScheduledChanges.Count;
@@ -313,9 +311,7 @@ public sealed class ScheduledDispatchTests(PostgresDatabase database, KeycloakRe
     {
         var (organizationId, channelId, _, bob) = await ChannelWithBobAsync();
         var id = (await ScheduledAsync(organizationId, Bob, channelId, "retry", TimeSpan.FromMinutes(2)))["id"]!.GetValue<Guid>();
-        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/leave", Bob, new { }))
-        {
-        }
+        await LoseAccessAsync(id);
 
         Time.Advance(TimeSpan.FromMinutes(3));
         await RunDueAsync(organizationId);
@@ -336,9 +332,7 @@ public sealed class ScheduledDispatchTests(PostgresDatabase database, KeycloakRe
     {
         var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
         var id = (await ScheduledAsync(organizationId, Bob, channelId, "again", TimeSpan.FromMinutes(2)))["id"]!.GetValue<Guid>();
-        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/leave", Bob, new { }))
-        {
-        }
+        await LoseAccessAsync(id);
 
         Time.Advance(TimeSpan.FromMinutes(3));
         await RunDueAsync(organizationId);

@@ -13,6 +13,9 @@ internal sealed record ScheduledMessagesFeature(bool Enabled)
     /// <summary>Pending drafts a person may have.</summary>
     public const int MaxPending = 100;
 
+    /// <summary>All drafts a person may have, pending and failed together (failed ones stay 7 days), so a person cannot pile up content.</summary>
+    public const int MaxDrafts = 200;
+
     /// <summary>The earliest time a message may be scheduled for, after now.</summary>
     public static readonly TimeSpan MinLead = TimeSpan.FromMinutes(1);
 

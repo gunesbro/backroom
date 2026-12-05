@@ -1,6 +1,7 @@
 using System.Net;
 using AwesomeAssertions;
 using Backroom.Testing.Keycloak;
+using Npgsql;
 using Backroom.Testing.Postgres;
 
 namespace Backroom.Modules.Messaging.IntegrationTests;
@@ -91,9 +92,7 @@ public sealed class ScheduledPrivacyTests(PostgresDatabase database, KeycloakRea
         var (organizationId, channelId, alice, bob) = await ChannelWithBobAsync();
         var failing = (await ScheduledAsync(organizationId, Bob, channelId, Marker, TimeSpan.FromMinutes(2)))["id"]!.GetValue<Guid>();
         await ScheduledAsync(organizationId, Alice, channelId, Marker + "-sent", TimeSpan.FromMinutes(2));
-        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/leave", Bob, new { }))
-        {
-        }
+        await LoseAccessAsync(failing);
 
         Time.Advance(TimeSpan.FromMinutes(3));
         await RunDueAsync(organizationId);
@@ -163,5 +162,85 @@ public sealed class ScheduledPrivacyTests(PostgresDatabase database, KeycloakRea
         text.Should().NotContain("Istanbul").And.NotContainEquivalentOf("zone").And.NotContain("+03").And.NotContain(alice.ToString());
         var item = System.Text.Json.Nodes.JsonNode.Parse(text)!["items"]![0]!.AsObject();
         item.Select(pair => pair.Key).Should().BeEquivalentTo("accountId", "outsideHours", "localTime", "nextStart");
+    }
+
+    [Fact]
+    public async Task MaintenanceRole_CanReadNoContentOrPersonColumnOfScheduledMessagesAndTouchesTheOutboxOnlyThroughTheFunctionAsync()
+    {
+        await using var connection = await OpenMaintenanceAsync();
+        string[] forbidden =
+        [
+            "SELECT text FROM messaging.scheduled_messages LIMIT 1",
+            "SELECT blocks FROM messaging.scheduled_messages LIMIT 1",
+            "SELECT account_id FROM messaging.scheduled_messages LIMIT 1",
+            "SELECT conversation_id FROM messaging.scheduled_messages LIMIT 1",
+            "SELECT thread_root_message_id FROM messaging.scheduled_messages LIMIT 1",
+            "SELECT reply_to_message_id FROM messaging.scheduled_messages LIMIT 1",
+            "SELECT * FROM messaging.scheduled_messages LIMIT 1",
+            "SELECT 1 FROM messaging.outbox LIMIT 1",
+            "UPDATE messaging.outbox SET published_at = now()",
+            "DELETE FROM messaging.outbox",
+            "INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at) VALUES (gen_random_uuid(), gen_random_uuid(), 'x', decode('00', 'hex'), now())",
+            "UPDATE messaging.scheduled_messages SET text = 'x'",
+        ];
+        foreach (var sql in forbidden)
+        {
+            var run = async () =>
+            {
+#pragma warning disable CA2100 // Constant statements of this test.
+                await using var command = new NpgsqlCommand(sql, connection);
+#pragma warning restore CA2100
+                await command.ExecuteScalarAsync(CancellationToken);
+            };
+            (await run.Should().ThrowAsync<PostgresException>(sql)).Which.SqlState.Should().Be(PostgresErrorCodes.InsufficientPrivilege, sql);
+        }
+
+        // The only function of the module the role may run, and nobody else (PUBLIC included) may.
+        (await QuerySingleAsync(
+            """
+            SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'messaging' AND has_function_privilege('backroom_maintenance', p.oid, 'EXECUTE')
+            """))[0].Should().Be("enqueue_scheduled_due");
+        (await QuerySingleAsync(
+            """
+            SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'messaging' AND p.proname = 'enqueue_scheduled_due'
+                AND (has_function_privilege('backroom_app', p.oid, 'EXECUTE') OR has_function_privilege('backroom_relay', p.oid, 'EXECUTE')
+                    OR NOT p.prosecdef OR NOT (p.proconfig::text ILIKE '%search_path=pg_catalog, pg_temp%'))
+            """))[0].Should().Be(0L);
+    }
+
+    [Fact]
+    public async Task EnqueueFunction_WritesOnlyTheFixedEventTypeWithAnIdsOnlyPayloadAsync()
+    {
+        var organizationId = Guid.CreateVersion7();
+        var eventId = Guid.CreateVersion7();
+        var scheduledId = Guid.CreateVersion7();
+        await using var connection = await OpenMaintenanceAsync();
+        await using (var command = new NpgsqlCommand("SELECT messaging.enqueue_scheduled_due($1, $2, $3, $4, now())", connection))
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [eventId] });
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [organizationId] });
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [scheduledId] });
+            command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [false] });
+            (await command.ExecuteScalarAsync(CancellationToken)).Should().Be(1);
+        }
+
+        var row = await QuerySingleAsync("SELECT event_type, convert_from(payload, 'UTF8') FROM messaging.outbox WHERE id = $1", eventId);
+        row[0].Should().Be("messaging.scheduled-message-due.v1");
+        System.Text.Json.Nodes.JsonNode.Parse((string)row[1]!)!.AsObject().Select(pair => pair.Key)
+            .Should().BeEquivalentTo("event_id", "org_id", "occurred_at", "scheduled_id", "gave_up");
+
+        // Mismatched arrays are refused, so nothing half-written stays.
+        var mismatched = async () =>
+        {
+            await using var bad = new NpgsqlCommand("SELECT messaging.enqueue_scheduled_due($1, $2, $3, $4, now())", connection);
+            bad.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [Guid.CreateVersion7(), Guid.CreateVersion7()] });
+            bad.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [organizationId] });
+            bad.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [scheduledId] });
+            bad.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [false] });
+            await bad.ExecuteScalarAsync(CancellationToken);
+        };
+        await mismatched.Should().ThrowAsync<PostgresException>();
     }
 }

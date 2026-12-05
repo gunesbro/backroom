@@ -14,10 +14,12 @@ namespace Backroom.Modules.Messaging.Infrastructure.Migrations;
 /// and is deleted 7 days later. <c>claimed_until</c> and <c>attempts</c> belong to the dispatch job's lease: a due row is claimed for five minutes, and an event that
 /// never leads to a send makes it due again, until the attempts run out (then it fails as <c>delivery_failed</c>).</item>
 /// <item>Indexes: <c>scheduled_messages_due_idx</c> (partial, pending rows by <c>send_at</c>) for the dispatch job; <c>scheduled_messages_account_idx</c>
-/// <c>(org_id, account_id, send_at, id)</c> for the author's list and the pending count; <c>scheduled_messages_failed_idx</c> (partial) for the retention job.</item>
+/// <c>(org_id, account_id, send_at, id)</c> for the author's list and the count of all drafts (at most 200 per person, so the count reads few rows);
+/// <c>scheduled_messages_pending_idx</c> (partial, <c>(org_id, account_id)</c> of pending rows) for the pending count, which never walks failed rows; <c>scheduled_messages_failed_idx</c> (partial) for the retention job.</item>
 /// <item>The maintenance role (ADR 0010) reads and updates only state and time columns (never <c>text</c>, <c>blocks</c>, a conversation or an author), deletes rows,
-/// and may insert into <c>messaging.outbox</c>: the dispatch job claims due rows and writes <c>messaging.scheduled-message-due.v1</c> (ids only) in the same
-/// transaction; the send itself runs in the consumer, in the organization's context, as the author.</item>
+/// and has no privilege on <c>messaging.outbox</c>: the dispatch job claims due rows and calls <c>messaging.enqueue_scheduled_due</c> (<c>SECURITY DEFINER</c>,
+/// search path pinned, <c>EXECUTE</c> for the maintenance role only), which writes <c>messaging.scheduled-message-due.v1</c> with an ids-only payload it builds itself, in the
+/// same transaction; the send itself runs in the consumer, in the organization's context, as the author.</item>
 /// </list>
 /// </summary>
 [DbContext(typeof(MessagingDbContext))]
@@ -26,6 +28,42 @@ internal sealed class AddScheduledMessages : Migration
 {
     private static readonly string[] s_select = ["org_id", "id", "status", "send_at", "claimed_until", "attempts", "failure_code", "failed_at"];
     private static readonly string[] s_update = ["status", "failure_code", "failed_at", "claimed_until", "attempts"];
+
+    // The only way the maintenance role writes the outbox (ADR 0010, "Later addition (Phase 2 step 18)"). The event type is fixed and the payload is built here from
+    // ids, so the role cannot write any other event or any content. The function runs as its owner, which is subject to the forced row-level security of the outbox:
+    // it sets the organization of each row transaction-locally and restores the previous value. At most 1,000 rows per call.
+    private const string EnqueueFunctionSql = """
+        CREATE FUNCTION messaging.enqueue_scheduled_due(p_event_ids uuid[], p_org_ids uuid[], p_scheduled_ids uuid[], p_gave_up boolean[], p_at timestamptz)
+        RETURNS integer
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path = pg_catalog, pg_temp
+        AS $$
+        DECLARE
+            n integer := coalesce(cardinality(p_event_ids), 0);
+            previous text := current_setting('app.org_id', true);
+        BEGIN
+            IF n > 1000 OR n <> coalesce(cardinality(p_org_ids), 0) OR n <> coalesce(cardinality(p_scheduled_ids), 0) OR n <> coalesce(cardinality(p_gave_up), 0)
+                OR p_at IS NULL THEN
+                RAISE EXCEPTION 'invalid arguments';
+            END IF;
+            FOR i IN 1..n LOOP
+                PERFORM pg_catalog.set_config('app.org_id', p_org_ids[i]::text, true);
+                INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at)
+                VALUES (
+                    p_event_ids[i], p_org_ids[i], 'messaging.scheduled-message-due.v1',
+                    pg_catalog.convert_to(pg_catalog.jsonb_build_object(
+                        'event_id', p_event_ids[i], 'org_id', p_org_ids[i], 'occurred_at', p_at, 'scheduled_id', p_scheduled_ids[i], 'gave_up', coalesce(p_gave_up[i], false))::text, 'UTF8'),
+                    p_at);
+            END LOOP;
+            PERFORM pg_catalog.set_config('app.org_id', coalesce(previous, ''), true);
+            RETURN n;
+        END
+        $$;
+
+        REVOKE ALL ON FUNCTION messaging.enqueue_scheduled_due(uuid[], uuid[], uuid[], boolean[], timestamptz) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION messaging.enqueue_scheduled_due(uuid[], uuid[], uuid[], boolean[], timestamptz) TO backroom_maintenance;
+        """;
 
     protected override void Up(MigrationBuilder migrationBuilder)
     {
@@ -61,6 +99,7 @@ internal sealed class AddScheduledMessages : Migration
 
             CREATE INDEX scheduled_messages_due_idx ON messaging.scheduled_messages (send_at) WHERE status = 'pending';
             CREATE INDEX scheduled_messages_account_idx ON messaging.scheduled_messages (org_id, account_id, send_at, id);
+            CREATE INDEX scheduled_messages_pending_idx ON messaging.scheduled_messages (org_id, account_id) WHERE status = 'pending';
             CREATE INDEX scheduled_messages_failed_idx ON messaging.scheduled_messages (failed_at) WHERE status = 'failed';
             """);
         migrationBuilder.EnableOrganizationRowLevelSecurity(MessagingDbContext.Schema, "scheduled_messages");
@@ -68,15 +107,14 @@ internal sealed class AddScheduledMessages : Migration
         // The dispatch job and the retention job (ADR 0010): state and time columns only, whole-row deletes for failed drafts (no cascades: nothing references the table).
         migrationBuilder.GrantMaintenanceColumns(MessagingDbContext.Schema, "scheduled_messages", s_select, s_update);
         migrationBuilder.GrantMaintenanceDelete(MessagingDbContext.Schema, "scheduled_messages");
-        migrationBuilder.Sql(
-            $"GRANT INSERT (id, org_id, event_type, payload, trace_parent, trace_state, occurred_at) ON messaging.outbox TO {DatabaseRoles.Maintenance};");
+        migrationBuilder.Sql(EnqueueFunctionSql);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
 
-        migrationBuilder.Sql($"REVOKE INSERT (id, org_id, event_type, payload, trace_parent, trace_state, occurred_at) ON messaging.outbox FROM {DatabaseRoles.Maintenance};");
+        migrationBuilder.Sql("DROP FUNCTION messaging.enqueue_scheduled_due(uuid[], uuid[], uuid[], boolean[], timestamptz);");
         migrationBuilder.Sql("""
             SET LOCAL lock_timeout = '5s';
 

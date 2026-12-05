@@ -13,17 +13,20 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
 {
     private const string Columns =
-        "id, account_id, conversation_id, thread_root_message_id, reply_to_message_id, also_send_to_channel, text, blocks::text, send_at, status, failure_code, created_at, updated_at";
+        "id, account_id, conversation_id, thread_root_message_id, reply_to_message_id, also_send_to_channel, text, blocks::text, send_at, status, failure_code, failed_at, created_at, updated_at";
 
     private const string LockPersonSql = "SELECT pg_advisory_xact_lock(hashtextextended('scheduled:' || $1::text || ':' || $2::text, 18))";
 
-    // $12 is the limit; the count is bounded by it too.
+    // $12 is the pending limit, $13 the limit of all drafts (pending and failed); both counts are bounded by their limits, the first through the partial index of
+    // pending rows, the second through the account index (at most $13 rows are read), under the caller's person lock.
     private const string AddSql = """
         INSERT INTO messaging.scheduled_messages
             (org_id, id, account_id, conversation_id, thread_root_message_id, reply_to_message_id, also_send_to_channel, text, blocks, send_at, status, created_at, updated_at)
         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $11
         WHERE (SELECT count(*) FROM (
                 SELECT 1 FROM messaging.scheduled_messages s WHERE s.org_id = $1 AND s.account_id = $3 AND s.status = 'pending' LIMIT $12) pending) < $12
+          AND (SELECT count(*) FROM (
+                SELECT 1 FROM messaging.scheduled_messages s WHERE s.org_id = $1 AND s.account_id = $3 LIMIT $13) total) < $13
         """;
 
     private const string ListSql = $"""
@@ -64,6 +67,8 @@ internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
 
     private const string DeleteOwnSql = "DELETE FROM messaging.scheduled_messages WHERE org_id = $1 AND account_id = $2 AND id = $3";
 
+    private const string DeleteAllOfAccountSql = "DELETE FROM messaging.scheduled_messages WHERE org_id = $1 AND account_id = $2";
+
     private const string MarkFailedSql = """
         UPDATE messaging.scheduled_messages
         SET status = 'failed', failure_code = $3, failed_at = $4, claimed_until = NULL, updated_at = $4
@@ -80,7 +85,7 @@ internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<bool> AddAsync(NewScheduledMessage row, int pendingLimit, CancellationToken cancellationToken)
+    public async Task<bool> AddAsync(NewScheduledMessage row, int pendingLimit, int totalLimit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(row);
         await using var command = new NpgsqlCommand(AddSql, session.Connection, session.Transaction);
@@ -96,6 +101,7 @@ internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = row.SendAt });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = row.CreatedAt });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = pendingLimit });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = totalLimit });
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
@@ -173,6 +179,14 @@ internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
+    public async Task DeleteAllOfAccountAsync(Guid organizationId, Guid accountId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(DeleteAllOfAccountSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task MarkFailedAsync(Guid organizationId, Guid id, string failureCode, DateTimeOffset now, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(MarkFailedSql, session.Connection, session.Transaction);
@@ -219,8 +233,9 @@ internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
                 reader.GetFieldValue<DateTimeOffset>(8),
                 reader.GetString(9),
                 await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
-                reader.GetFieldValue<DateTimeOffset>(11),
-                reader.GetFieldValue<DateTimeOffset>(12)));
+                await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetFieldValue<DateTimeOffset>(11),
+                reader.GetFieldValue<DateTimeOffset>(12),
+                reader.GetFieldValue<DateTimeOffset>(13)));
         }
 
         return found;

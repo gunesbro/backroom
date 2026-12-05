@@ -85,5 +85,5 @@ internal static class ScheduledEndpoints
 
     private static ScheduledMessageResponse ToResponse(ScheduledEntry entry) => new(
         entry.Id, entry.ConversationId, entry.ThreadRootMessageId, entry.ReplyToMessageId, entry.AlsoSendToChannel, entry.Text, entry.BlocksJson, entry.SendAt, entry.Status,
-        entry.FailureCode, entry.CreatedAt, entry.UpdatedAt);
+        entry.FailureCode, entry.FailedAt, entry.CreatedAt, entry.UpdatedAt);
 }

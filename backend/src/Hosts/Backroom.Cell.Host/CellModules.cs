@@ -114,6 +114,7 @@ internal static class CellModules
                 builder.Services.AddMessagingScheduledConsumers();
             }
 
+            builder.Services.AddMessagingErasure();
             builder.Services.AddMessagingJobs();
 
             // The modules registered their event handlers and outbox schemas above. Consumers before the relay,

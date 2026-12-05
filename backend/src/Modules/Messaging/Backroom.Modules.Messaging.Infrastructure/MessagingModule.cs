@@ -156,6 +156,16 @@ public static class MessagingModule
         }
     }
 
+    /// <summary>
+    /// Worker role, whatever the feature flags say (erasing is never behind a flag): <c>organization.member-removed</c> → the removed person's scheduled drafts are deleted.
+    /// Needs <see cref="AddMessaging"/>.
+    /// </summary>
+    public static IServiceCollection AddMessagingErasure(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return services.AddIntegrationEventHandler<MemberRemoved, ScheduledMemberRemovedHandler>(MessagingDbContext.Schema);
+    }
+
     /// <summary>Worker role: the maintenance job that deletes feed rows after 30 days (docs/adr/0010). Needs <c>AddMaintenanceJobRunner</c>.</summary>
     public static IServiceCollection AddMessagingJobs(this IServiceCollection services)
     {

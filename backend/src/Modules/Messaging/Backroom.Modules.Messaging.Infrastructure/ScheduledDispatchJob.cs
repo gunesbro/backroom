@@ -1,19 +1,17 @@
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
-using Backroom.BuildingBlocks.Infrastructure.Messaging;
 using Backroom.Modules.Messaging.Application.Scheduled;
-using Backroom.Modules.Messaging.Contracts;
 
 namespace Backroom.Modules.Messaging.Infrastructure;
 
 /// <summary>
 /// Finds the scheduled messages that are due and hands them to the consumer (docs/contracts/phase-2.md, "Server details (step 18)"; docs/adr/0006: jobs store their
 /// schedule in PostgreSQL; docs/adr/0010). Runs every 10 seconds as the maintenance role, which reads only state and time columns of
-/// <c>messaging.scheduled_messages</c> (never the content, the author or the conversation) and may insert into the outbox. One short transaction per batch:
+/// <c>messaging.scheduled_messages</c> (never the content, the author or the conversation) and may call <c>messaging.enqueue_scheduled_due</c>, which writes the due event (it is the role's only access to the outbox). One short transaction per batch:
 /// (1) it claims up to <see cref="DefaultBatchSize"/> due rows, oldest first, through the partial index on pending rows with <c>FOR UPDATE SKIP LOCKED</c>, by
 /// giving each a lease of <see cref="Lease"/> and counting an attempt, and (2) writes one <c>messaging.scheduled-message-due.v1</c> (ids only) per claimed row
-/// into the outbox in the same transaction. The send itself runs in the consumer, in the organization's context, as the author, through the regular send
+/// through that function into the outbox in the same transaction. The send itself runs in the consumer, in the organization's context, as the author, through the regular send
 /// path. A row whose event never leads to a send (a lost event, a consumer that keeps failing) becomes due again when the lease ends, and fails as
 /// <c>delivery_failed</c> after <see cref="MaxAttempts"/> attempts, so a poison row cannot loop for ever; that failure is announced by a due event too, which the consumer turns into the feed row and the live event. Logs carry the job name and counts only.
 /// </summary>
@@ -49,11 +47,8 @@ internal sealed partial class ScheduledDispatchJob(TimeProvider timeProvider, IL
         RETURNING s.org_id, s.id, s.status
         """;
 
-    // $1 ids, $2 organization ids, $3 payloads, $4 event type, $5 time.
-    private const string OutboxSql = """
-        INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at)
-        SELECT e.id, e.org_id, $4, e.payload, $5 FROM unnest($1::uuid[], $2::uuid[], $3::bytea[]) AS e(id, org_id, payload)
-        """;
+    // $1 event ids, $2 organization ids, $3 scheduled ids, $4 gave-up flags, $5 time. The function (ADR 0010) is the role's only way to the outbox: it fixes the event type and builds the ids-only payload.
+    private const string EnqueueSql = "SELECT messaging.enqueue_scheduled_due($1, $2, $3, $4, $5)";
 
     // $1: now, $2: the bound.
     private const string BacklogSql = """
@@ -97,20 +92,18 @@ internal sealed partial class ScheduledDispatchJob(TimeProvider timeProvider, IL
         if (claimed.Count > 0)
         {
             var eventIds = new Guid[claimed.Count];
-            var payloads = new byte[claimed.Count][];
             for (var index = 0; index < claimed.Count; index++)
             {
                 eventIds[index] = Guid.CreateVersion7(now);
-                payloads[index] = IntegrationEventSerializer.Serialize(new ScheduledMessageDue(eventIds[index], claimed[index].OrgId, now, claimed[index].Id, claimed[index].GaveUp));
             }
 
-            await using var outbox = new NpgsqlCommand(OutboxSql, connection, transaction);
+            await using var outbox = new NpgsqlCommand(EnqueueSql, connection, transaction);
             outbox.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = eventIds });
             outbox.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. claimed.Select(row => row.OrgId)] });
-            outbox.Parameters.Add(new NpgsqlParameter<byte[][]> { TypedValue = payloads });
-            outbox.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ScheduledMessageDue.EventType });
+            outbox.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. claimed.Select(row => row.Id)] });
+            outbox.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [.. claimed.Select(row => row.GaveUp)] });
             outbox.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
-            await outbox.ExecuteNonQueryAsync(cancellationToken);
+            await outbox.ExecuteScalarAsync(cancellationToken);
         }
 
         if (claimed.Count > 0)

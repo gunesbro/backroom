@@ -140,7 +140,7 @@ internal sealed partial class ScheduledMessageService(
             ids.NewId(), organizationId, accountId, conversationId, request.ThreadRootMessageId, request.ReplyToMessageId,
             request.AlsoSendToChannel == true, content.Text, content.BlocksJson, sendAt, now);
         await store.LockPersonAsync(organizationId, accountId, cancellationToken);
-        if (!await store.AddAsync(row, ScheduledMessagesFeature.MaxPending, cancellationToken))
+        if (!await store.AddAsync(row, ScheduledMessagesFeature.MaxPending, ScheduledMessagesFeature.MaxDrafts, cancellationToken))
         {
             return Limit;
         }
@@ -149,7 +149,7 @@ internal sealed partial class ScheduledMessageService(
         LogChanged(logger, organizationId, accountId, row.Id, "created");
         return new ScheduledEntry(
             row.Id, accountId, conversationId, row.ThreadRootMessageId, row.ReplyToMessageId, row.AlsoSendToChannel, row.Text, row.BlocksJson, sendAt,
-            ScheduledStatus.Pending, null, now, now);
+            ScheduledStatus.Pending, null, null, now, now);
     }
 
     public async Task<Result<ScheduledPage>> ListAsync(Guid accountId, string? after, int? limit, CancellationToken cancellationToken)

@@ -154,6 +154,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Services.AddMessagingFeedConsumers();
         builder.Services.AddMessagingForwardConsumers();
         builder.Services.AddMessagingScheduledConsumers();
+        builder.Services.AddMessagingErasure();
         builder.Services.AddMessagingEndpoints();
         ConfigureCellServices(builder.Services);
         // Development would throw on a bad query string before the filters; production answers through them.

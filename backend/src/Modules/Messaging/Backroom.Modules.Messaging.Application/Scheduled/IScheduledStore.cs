@@ -11,10 +11,10 @@ internal interface IScheduledStore
     Task LockPersonAsync(Guid organizationId, Guid accountId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Inserts the row if the person has fewer than <paramref name="pendingLimit"/> pending ones (counted in the statement; the caller holds the person's lock);
+    /// Inserts the row if the person has fewer than <paramref name="pendingLimit"/> pending drafts and fewer than <paramref name="totalLimit"/> drafts in all (counted in the statement; the caller holds the person's lock);
     /// <see langword="false"/> when the limit is reached.
     /// </summary>
-    Task<bool> AddAsync(NewScheduledMessage row, int pendingLimit, CancellationToken cancellationToken);
+    Task<bool> AddAsync(NewScheduledMessage row, int pendingLimit, int totalLimit, CancellationToken cancellationToken);
 
     /// <summary>The author's drafts by <c>(send_at, id)</c> ascending strictly after the position, at most <paramref name="count"/>: one statement on the author's index.</summary>
     Task<IReadOnlyList<ScheduledEntry>> ListAsync(Guid organizationId, Guid accountId, DateTimeOffset afterSendAt, Guid afterId, int count, CancellationToken cancellationToken);
@@ -39,6 +39,9 @@ internal interface IScheduledStore
 
     /// <summary>Deletes the author's draft; <see langword="false"/> if there was none (unknown or someone else's).</summary>
     Task<bool> DeleteOwnAsync(Guid organizationId, Guid accountId, Guid id, CancellationToken cancellationToken);
+
+    /// <summary>Deletes every draft of the person in the organization (they are no longer a member); at most <c>MaxDrafts</c> rows.</summary>
+    Task DeleteAllOfAccountAsync(Guid organizationId, Guid accountId, CancellationToken cancellationToken);
 
     /// <summary>Marks the draft <c>failed</c> with the reason code and the time (the retention clock), and clears the claim.</summary>
     Task MarkFailedAsync(Guid organizationId, Guid id, string failureCode, DateTimeOffset now, CancellationToken cancellationToken);

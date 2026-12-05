@@ -130,6 +130,11 @@ public abstract class ScheduledTestBase(PostgresDatabase database, KeycloakRealm
         return ((string)row[0]!, row[1] as string);
     }
 
+    /// <summary>Closes the author's membership without the leave route, which now erases their drafts: the draft stays and the send is refused when it is due.</summary>
+    protected Task LoseAccessAsync(Guid draftId) => ExecuteAsync(
+        "UPDATE messaging.conversation_members m SET left_at = now() FROM messaging.scheduled_messages s WHERE s.id = $1 AND m.conversation_id = s.conversation_id AND m.account_id = s.account_id",
+        draftId);
+
     protected async Task<long> CountRowsAsync(Guid id) =>
         (long)(await QuerySingleAsync("SELECT count(*) FROM messaging.scheduled_messages WHERE id = $1", id))[0]!;
 

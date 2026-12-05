@@ -119,6 +119,8 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
 
     // The person's prefs of the conversation go with the membership (personal data minimization; a rejoin starts with defaults, docs/contracts/phase-2.md,
     // "Server details (step 17)"): the data-modifying CTE runs whether or not the main statement reads it.
+    // The person's scheduled drafts for the conversation go too: they can no longer send there (step 18).
+    // Scheduled drafts for the conversation go too: the person can no longer send there (step 18; the index is the account index, at most 200 rows of the person).
     private const string CloseSql = """
         WITH closed AS (
             UPDATE messaging.conversation_members SET left_at = $4
@@ -126,6 +128,9 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
             RETURNING conversation_id),
         dropped AS (
             DELETE FROM messaging.conversation_prefs
+            WHERE org_id = $1 AND account_id = $3 AND conversation_id = $2 AND EXISTS (SELECT 1 FROM closed)),
+        dropped_drafts AS (
+            DELETE FROM messaging.scheduled_messages
             WHERE org_id = $1 AND account_id = $3 AND conversation_id = $2 AND EXISTS (SELECT 1 FROM closed))
         UPDATE messaging.conversations c SET member_count = c.member_count - 1
         FROM closed

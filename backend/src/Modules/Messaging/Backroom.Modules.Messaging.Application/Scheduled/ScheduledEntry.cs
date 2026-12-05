@@ -16,6 +16,7 @@ internal sealed record ScheduledEntry(
     DateTimeOffset SendAt,
     string Status,
     string? FailureCode,
+    DateTimeOffset? FailedAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 

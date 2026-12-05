@@ -4,7 +4,7 @@ namespace Backroom.Modules.Messaging.Presentation;
 
 /// <summary>
 /// A scheduled message as only its author reads it. <c>Text</c> (a plain send) or <c>Blocks</c> (a rich text send, the canonical block array) holds the body, the
-/// other is <c>null</c>. <c>Status</c> is <c>pending</c> or <c>failed</c>; a failed one carries <c>FailureCode</c> (for example <c>conversation_archived</c> or
+/// other is <c>null</c>. <c>Status</c> is <c>pending</c> or <c>failed</c>; a failed one carries <c>FailureCode</c> and <c>FailedAt</c> (for example <c>conversation_archived</c> or
 /// <c>not_a_member</c>) and is deleted 7 days after it failed.
 /// </summary>
 public sealed record ScheduledMessageResponse(
@@ -18,6 +18,7 @@ public sealed record ScheduledMessageResponse(
     DateTimeOffset SendAt,
     string Status,
     string? FailureCode,
+    DateTimeOffset? FailedAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 
