@@ -76,7 +76,8 @@ public sealed class SavedReminderTests(PostgresDatabase database, KeycloakRealm 
             "tooSoon" => In(TimeSpan.FromSeconds(20)),
             "past" => In(TimeSpan.FromHours(-1)),
             "tooFar" => In(TimeSpan.FromDays(367)),
-            "noZone" => DateTime.UtcNow.AddHours(2).ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+            // Two days ahead in every zone of the world, so the refusal cannot depend on the machine's zone.
+            "noZone" => DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
             "notText" => 12345,
             _ => "tomorrow at nine",
         };

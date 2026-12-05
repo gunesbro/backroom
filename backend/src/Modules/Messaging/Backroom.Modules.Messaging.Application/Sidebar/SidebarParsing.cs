@@ -17,11 +17,15 @@ internal static class SidebarParsing
     private const int MaxTimeTextLength = 64;
 
     // ISO 8601 with a zone (Z or an offset), whole minutes, seconds or fractions of a second; nothing that depends on a culture or on the server's zone.
+    // The zone is spelled out (`'Z'` or `zzz`): `K` also matches no zone at all and would read the time in the server's zone.
     private static readonly string[] s_isoFormats =
     [
-        "yyyy-MM-dd'T'HH:mmK",
-        "yyyy-MM-dd'T'HH:mm:ssK",
-        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+        "yyyy-MM-dd'T'HH:mm'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'",
+        "yyyy-MM-dd'T'HH:mmzzz",
+        "yyyy-MM-dd'T'HH:mm:sszzz",
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz",
     ];
 
     public static readonly Error PrefsInvalid =
@@ -237,6 +241,6 @@ internal static class SidebarParsing
     {
         time = default;
         return text is { Length: > 0 and <= MaxTimeTextLength }
-            && DateTimeOffset.TryParseExact(text, s_isoFormats, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out time);
+            && DateTimeOffset.TryParseExact(text, s_isoFormats, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time);
     }
 }
