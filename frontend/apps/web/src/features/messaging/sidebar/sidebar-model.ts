@@ -30,11 +30,44 @@ export function sectionIdOf(channel: Channel, customIds: ReadonlySet<string>): s
   return isDirectKind(channel.kind) ? 'dms' : 'channels';
 }
 
+/** What a section was built from and what came out, so a section whose inputs did not change is not built again. */
+export type SectionCache = Map<
+  string,
+  {
+    section: SidebarSection;
+    inputs: readonly SectionRow[];
+    selectedId: string | undefined;
+    collator: Intl.Collator;
+    titleOf: (channel: Channel) => string;
+    view: SectionView;
+  }
+>;
+
+const sameRows = (a: readonly SectionRow[], b: readonly SectionRow[]) =>
+  a.length === b.length &&
+  a.every(
+    (row, index) =>
+      row.channel === b[index]?.channel &&
+      row.unread === b[index].unread &&
+      row.starred === b[index].starred &&
+      row.muted === b[index].muted,
+  );
+
+/** Newer live activity first (by the message's time), then the list's own order (the server sorts it by the newest message). */
+const byActivity = (a: SectionRow, b: SectionRow) => {
+  const x = a.channel.lastActivityAt;
+  const y = b.channel.lastActivityAt;
+  if (x === undefined) return y === undefined ? 0 : 1;
+  return y === undefined ? -1 : y - x;
+};
+
 /**
  * The sidebar's sections (docs/contracts/phase-2.md, "Sidebar (personal)"): conversations are split by their section,
- * filtered by "Göster", ordered by "Sırala" (recent activity is the order of the list, which the server sorts by the
- * newest message; names are compared with the person's locale), muted ones last, then cut to "Kenar çubuğunda en
- * fazla". Unread, starred and the open conversation always show, past the limit and in a collapsed section.
+ * filtered by "Göster", ordered by "Sırala" (recent activity: conversations with a live message of this session first,
+ * newest first, then the order of the list; names are compared with the person's locale), muted ones last, then cut to
+ * "Kenar çubuğunda en fazla". Unread, starred and the open conversation always show, past the limit, in a collapsed
+ * section and under "unread only". With a `cache`, a section whose rows did not change is returned as it was: one
+ * message draws and sorts its own section only.
  */
 export function buildSections({
   sections,
@@ -43,6 +76,7 @@ export function buildSections({
   isUnread,
   titleOf,
   collator,
+  cache,
 }: {
   sections: readonly SidebarSection[];
   conversations: readonly Channel[];
@@ -50,6 +84,7 @@ export function buildSections({
   isUnread: (channel: Channel) => boolean;
   titleOf: (channel: Channel) => string;
   collator: Intl.Collator;
+  cache?: SectionCache | undefined;
 }): SectionView[] {
   const customIds = new Set(sections.filter(({ kind }) => kind === 'custom').map(({ id }) => id));
   const bySection = new Map<string, SectionRow[]>();
@@ -69,15 +104,26 @@ export function buildSections({
 
   return sections.map((section) => {
     const all = bySection.get(section.id) ?? [];
-    const filtered =
-      section.show === 'unread' ? all.filter((row) => row.unread || isOpen(row, selectedId)) : all;
+    const before = cache?.get(section.id);
+    if (
+      before &&
+      before.section === section &&
+      before.selectedId === selectedId &&
+      before.collator === collator &&
+      (section.sort !== 'name' || before.titleOf === titleOf) &&
+      sameRows(before.inputs, all)
+    ) {
+      return before.view;
+    }
+
+    const always = (row: SectionRow) => row.unread || row.starred || isOpen(row, selectedId);
+    const filtered = section.show === 'unread' ? all.filter(always) : all;
     const sorted =
       section.sort === 'name'
         ? filtered.toSorted((a, b) => collator.compare(titleOf(a.channel), titleOf(b.channel)))
-        : filtered;
+        : filtered.toSorted(byActivity);
     // Muted last, each group keeping its order (toSorted is stable).
     const ordered = sorted.toSorted((a, b) => Number(a.muted) - Number(b.muted));
-    const always = (row: SectionRow) => row.unread || row.starred || isOpen(row, selectedId);
     let rows: readonly SectionRow[];
     if (section.collapsed) rows = ordered.filter(always);
     else if (section.maxItems === null) rows = ordered;
@@ -94,7 +140,9 @@ export function buildSections({
       });
     }
 
-    return { section, rows, total: all.length };
+    const view: SectionView = { section, rows, total: all.length };
+    cache?.set(section.id, { section, inputs: all, selectedId, collator, titleOf, view });
+    return view;
   });
 }
 

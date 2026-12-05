@@ -371,6 +371,38 @@ describe('Live events', () => {
     expect(await row('random')).toBeInTheDocument();
   });
 
+  it('MessagePosted_InAnotherChannel_MovesItToTheTopOfRecentActivity', async () => {
+    serveCell();
+    const live = fakeRealtime();
+    renderWorkspace(live.client);
+    await row('general');
+    const names = () =>
+      within(screen.getByRole('region', { name: 'Channels' }))
+        .getAllByRole('button')
+        .map((button) => /^#?(general|random)/.exec(button.textContent)?.[1])
+        .filter(Boolean);
+    expect(names()).toEqual(['general', 'random']);
+
+    live.emit('MessagePosted.v2', {
+      orgId: ORG,
+      conversationId: RANDOM.id,
+      changeSeq: 0,
+      epoch: 'e1',
+      message: {
+        id: 'm-9',
+        seq: 9,
+        clientMessageId: 'c-9',
+        authorAccountId: OTHER,
+        text: 'hi',
+        createdAt: '2026-12-05T10:00:00Z',
+      },
+    });
+
+    await waitFor(() => {
+      expect(names()).toEqual(['random', 'general']);
+    });
+  });
+
   it('SectionDeletedElsewhere_ClearsTheSectionOfItsConversations', async () => {
     let sections: unknown[] = [...BUILT_IN, section('s-atlas', 'Proje Atlas', 2)];
     serveCell({

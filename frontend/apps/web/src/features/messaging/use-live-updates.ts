@@ -32,7 +32,7 @@ import {
   refreshPins,
 } from './live-cache';
 import { config } from '@/config';
-import { noteMessageForHidden, sectionsKey, setPrefs } from './sidebar/sidebar-cache';
+import { noteActivity, noteMessageForHidden, sectionsKey, setPrefs } from './sidebar/sidebar-cache';
 import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } from './queries';
 import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
 import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './threads-list';
@@ -260,7 +260,11 @@ export function useLiveUpdates({
       // Every cached channel is kept current (nothing happens for one that is not cached).
       const cached = applyLiveMessage(queryClient, eventOrg, channelId, message);
       // A hidden conversation shows again when a newer message arrives (Phase 2 step 17).
-      if (config.sidebarPrefsEnabled) noteMessageForHidden(queryClient, eventOrg, channelId, message.seq);
+      if (config.sidebarPrefsEnabled) {
+        noteMessageForHidden(queryClient, eventOrg, channelId, message.seq);
+        const at = Date.parse(message.createdAt);
+        if (!Number.isNaN(at)) noteActivity(queryClient, eventOrg, channelId, at);
+      }
       // A copy of a message from a private channel or a DM comes without its link (an event cannot be per reader): the
       // message is read once over HTTP, which gives a reader of the original the link.
       if (cached && config.forwardingEnabled) {

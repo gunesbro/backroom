@@ -8,7 +8,7 @@ import { SectionNameDialog } from './section-name-dialog';
 import type { SidebarActions } from './sidebar-actions';
 import { sidebarErrorText } from './sidebar-errors';
 import { sidebarMessages } from './sidebar-messages';
-import { buildSections, type SectionView } from './sidebar-model';
+import { buildSections, type SectionCache, type SectionView } from './sidebar-model';
 import { MAX_ITEM_CHOICES, type SectionMax, type SidebarSection } from './types';
 import { readStateOf } from './read-state-of';
 import { UnreadMarks } from './unread-marks';
@@ -65,6 +65,7 @@ export function PersonalSections({
   const locale = useLocale();
   const collator = useMemo(() => new Intl.Collator(locale), [locale]);
   const [dialog, setDialog] = useState<Dialog | undefined>();
+  const [cache] = useState<SectionCache>(() => new Map());
   const unread = useCallback(
     (channel: Channel) => {
       if (channel.id === selectedId) return false;
@@ -82,8 +83,9 @@ export function PersonalSections({
         isUnread: unread,
         titleOf: (channel) => describe(channel).title,
         collator,
+        cache,
       }),
-    [sections, conversations, selectedId, unread, describe, collator],
+    [sections, conversations, selectedId, unread, describe, collator, cache],
   );
   /** The personal sections a conversation can be moved to (not one that is still being created). */
   const targets = useMemo(
@@ -157,7 +159,7 @@ export function PersonalSections({
 
 const MAX_LABELS: readonly SectionMax[] = [...MAX_ITEM_CHOICES, null];
 
-function SectionBlock({
+const SectionBlock = memo(function SectionBlock({
   view,
   first,
   last,
@@ -383,7 +385,7 @@ function SectionBlock({
       {!section.collapsed && extras?.footer}
     </section>
   );
-}
+});
 
 /**
  * One conversation of a section. Memoized: a change of one row's unread count, star or mute draws this row only. Its
@@ -423,6 +425,7 @@ const PersonalRow = memo(function PersonalRow({
   const t = useTranslate(sidebarMessages);
   const tMain = useTranslate(messages);
   const [armed, setArmed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const readState = readStateOf(channel);
   const count = readState && !current ? readState.unreadCount : 0;
   const marked = readState ? count > 0 : newActivity && !current;
@@ -546,6 +549,12 @@ const PersonalRow = memo(function PersonalRow({
       onFocus={() => {
         setArmed(true);
       }}
+      onContextMenu={(event) => {
+        // The same menu as the options button, where the pointer is a right click (the browser's own menu is for the rest of the page).
+        event.preventDefault();
+        setArmed(true);
+        setMenuOpen(true);
+      }}
     >
       <button
         type="button"
@@ -602,6 +611,8 @@ const PersonalRow = memo(function PersonalRow({
           buttonClassName="bm-row__more"
           menuClassName="bm-menu"
           placement="auto"
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
           entries={entries()}
         />
       )}

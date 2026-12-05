@@ -2,7 +2,7 @@ import { useId, useRef, useState, type SubmitEvent } from 'react';
 import { Button, Dialog } from '@backroom/ui';
 import { useTranslate } from '@/shared/locale';
 import { messages } from '../messages';
-import { sectionNameProblem } from './section-name';
+import { normalizeSectionName, sectionNameProblem } from './section-name';
 import { sidebarMessages } from './sidebar-messages';
 
 /** Asks for the name of a new section, or of an existing one (rename). The change is applied at once and undone if it fails. */
@@ -32,7 +32,7 @@ export function SectionNameDialog({
       return;
     }
 
-    onSubmit(name.trim());
+    onSubmit(normalizeSectionName(name));
     onClose();
   };
 

@@ -282,6 +282,34 @@ describe('Conversation menu', () => {
   });
 });
 
+describe('Context menu', () => {
+  it('ContextMenu_RightClickOnARow_OpensTheRowMenuInsteadOfTheBrowsersAndEscapeClosesIt', () => {
+    const { actions } = setup();
+    const li = screen.getByRole('button', { name: 'general' }).closest('li') as HTMLElement;
+    const event = createEvent.contextMenu(li);
+
+    fireEvent(li, event);
+
+    expect(event.defaultPrevented).toBe(true);
+    const menu = within(screen.getByRole('menu'));
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    fireEvent.contextMenu(li);
+    choose(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Star' }));
+    expect(actions.star).toHaveBeenCalledWith('general', true);
+    expect(menu).toBeDefined();
+  });
+
+  it('ContextMenu_RightClickOutsideARow_IsLeftToTheBrowser', () => {
+    setup();
+    const event = createEvent.contextMenu(screen.getByRole('heading', { name: 'Channels' }));
+
+    fireEvent(screen.getByRole('heading', { name: 'Channels' }), event);
+
+    expect(event.defaultPrevented).toBe(false);
+  });
+});
+
 describe('Drag and drop', () => {
   const dataTransfer = () => {
     const data = new Map<string, string>();

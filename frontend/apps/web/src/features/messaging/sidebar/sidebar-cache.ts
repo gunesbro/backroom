@@ -187,3 +187,15 @@ export const sameSection = (a: SidebarSection | undefined, b: SidebarSection): b
   a.show === b.show &&
   a.sort === b.sort &&
   a.maxItems === b.maxItems;
+
+/** A live message was posted in a listed conversation: it moves up in "recent activity" order (by the message's time). */
+export function noteActivity(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  at: number,
+): void {
+  updateConversation(queryClient, orgId, conversationId, (item) =>
+    item.lastActivityAt !== undefined && item.lastActivityAt >= at ? item : { ...item, lastActivityAt: at },
+  );
+}

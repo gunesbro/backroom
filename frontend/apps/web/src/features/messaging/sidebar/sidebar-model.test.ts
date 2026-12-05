@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Channel } from '../api';
-import { buildSections } from './sidebar-model';
+import { buildSections, type SectionCache } from './sidebar-model';
 import { defaultSections, DEFAULT_PREFS, type SidebarPrefs, type SidebarSection } from './types';
 
 const channel = (id: string, extra: Partial<Channel> = {}, prefs: Partial<SidebarPrefs> = {}): Channel => ({
@@ -115,6 +115,48 @@ describe('buildSections', () => {
     const rows = build([dm('a'), dm('b'), dm('c')], sections, { unread: ['b'], selectedId: 'c' });
 
     expect(rows.dms).toEqual(['b', 'c']);
+  });
+
+  it('BuildSections_WithUnreadOnly_KeepsStarredConversationsToo', () => {
+    const sections = defaultSections().map((section) =>
+      section.id === 'dms' ? { ...section, show: 'unread' as const, maxItems: null } : section,
+    );
+
+    const rows = build([dm('a'), dm('b', { starred: true }), dm('c')], sections, { unread: ['c'] });
+
+    expect(rows.dms).toEqual(['b', 'c']);
+  });
+
+  it('BuildSections_WithLiveActivity_PutsTheNewestActiveConversationFirstThenTheListOrder', () => {
+    const conversations = [
+      channel('a'),
+      channel('b', { lastActivityAt: 100 }),
+      channel('c', { lastActivityAt: 200 }),
+      channel('d'),
+    ];
+
+    expect(build(conversations).channels).toEqual(['c', 'b', 'a', 'd']);
+  });
+
+  it('BuildSections_WithACache_BuildsOnlyTheSectionWhoseRowsChanged', () => {
+    const cache: SectionCache = new Map();
+    const sections = defaultSections();
+    const a = channel('a');
+    const veli = dm('veli');
+    const options = {
+      sections,
+      selectedId: undefined,
+      isUnread: () => false,
+      titleOf: ({ name }: Channel) => name,
+      collator: new Intl.Collator('en'),
+      cache,
+    };
+    const first = buildSections({ ...options, conversations: [a, veli] });
+
+    const second = buildSections({ ...options, conversations: [{ ...a, lastActivityAt: 5 }, veli] });
+
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[1]).toBe(first[1]);
   });
 
   it('BuildSections_WithNameOrder_ComparesWithTheLocale', () => {

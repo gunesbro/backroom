@@ -33,6 +33,8 @@ export type Channel = {
    * arrives, it stays out). Set by the client only, never sent by the server.
    */
   hiddenAtSeq?: number | undefined;
+  /** When (ms) the newest live message of this session was posted; orders "recent activity" until the list is read again. Client only. */
+  lastActivityAt?: number | undefined;
 };
 /** One conversation as its reader sees it. `role` is the reader's own (null without a membership). */
 export type ConversationDetail = {
