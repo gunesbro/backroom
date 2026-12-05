@@ -329,7 +329,9 @@ public static class MessagingEndpoints
                     item.Id, item.Kind, item.Name, item.CreatedAt,
                     item.ReadState is { } state ? new ConversationReadStateResponse(state.LastReadSeq, state.Version, state.UnreadCount) : null,
                     item.ParticipantAccountIds,
-                    ToResponse(item.Prefs)))],
+                    ToResponse(item.Prefs),
+                    item.LastMessageAt,
+                    item.Preview is { } preview ? new ConversationPreviewResponse(preview.MessageId, preview.Text) : null))],
                 page.Next,
                 page.Epoch)));
     }

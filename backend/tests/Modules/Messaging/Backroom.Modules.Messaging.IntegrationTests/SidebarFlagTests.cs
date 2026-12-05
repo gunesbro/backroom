@@ -45,6 +45,22 @@ public sealed class SidebarFlagTests(PostgresDatabase database, KeycloakRealm ke
     }
 
     [Fact]
+    public async Task List_WithTheFlagOff_CarriesNeitherLastMessageAtNorPreviewAndIgnoresKindDirectAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        await SendMessageAsync(organizationId, channelId, Alice, "visible only to members");
+
+        foreach (var query in new[] { string.Empty, "?kind=direct", "?archived=false" })
+        {
+            using var response = await ListAsync(organizationId, Alice, query);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            var item = (await ReadJsonAsync(response))["items"]!.AsArray().Single()!;
+            item.AsObject().ContainsKey("preview").Should().BeFalse();
+            item.AsObject().ContainsKey("lastMessageAt").Should().BeFalse();
+        }
+    }
+
+    [Fact]
     public async Task Sync_WithTheFlagOff_CarriesNoPrefsAndNoSectionsAsync()
     {
         var (organizationId, _, _, _) = await ChannelWithBobAsync();

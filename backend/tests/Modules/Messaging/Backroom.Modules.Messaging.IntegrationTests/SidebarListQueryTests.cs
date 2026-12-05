@@ -41,17 +41,18 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
 
         Scenario[] scenarios =
         [
-            new("before (no prefs join)", new ListShape(false, true, false, false, null, false, false)),
-            new("default with prefs", new ListShape(false, true, false, true, null, false, false)),
-            new("filter starred", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false)),
-            new("filter muted", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false)),
-            new("filter groups", new ListShape(false, true, false, true, ConversationFilters.Groups, false, false)),
-            new("filter unread", new ListShape(false, true, false, true, ConversationFilters.Unread, false, false)),
-            new("q (200 account ids)", new ListShape(false, true, false, true, null, false, true)),
-            new("q + groups + participants", new ListShape(false, true, true, true, ConversationFilters.Groups, false, true)),
-            new("no match: q (200 other ids)", new ListShape(false, true, false, true, null, false, true), NoMatch: true),
-            new("no match: starred (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false), NoMatch: true, AsWriter: true),
-            new("no match: muted (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false), NoMatch: true, AsWriter: true),
+            new("before (no prefs join)", new ListShape(false, true, false, false, null, false, false, false)),
+            new("default with prefs", new ListShape(false, true, false, true, null, false, false, false)),
+            new("kind direct", new ListShape(false, true, true, true, null, false, true, false)),
+            new("filter starred", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false, false)),
+            new("filter muted", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false, false)),
+            new("filter groups", new ListShape(false, true, false, true, ConversationFilters.Groups, false, false, false)),
+            new("filter unread", new ListShape(false, true, false, true, ConversationFilters.Unread, false, false, false)),
+            new("q (200 account ids)", new ListShape(false, true, false, true, null, false, false, true)),
+            new("q + groups + participants", new ListShape(false, true, true, true, ConversationFilters.Groups, false, false, true)),
+            new("no match: q (200 other ids)", new ListShape(false, true, false, true, null, false, false, true), NoMatch: true),
+            new("no match: starred (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false, false), NoMatch: true, AsWriter: true),
+            new("no match: muted (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false, false), NoMatch: true, AsWriter: true),
         ];
 
         var report = new StringBuilder();
