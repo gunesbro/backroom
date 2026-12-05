@@ -82,6 +82,8 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" -w /repo bufbuild/buf:1.75.0@sha256:adf82c7170be6629ec81dc907921ac1699407cd11c4f7fd7521b13c74152f849 \
             breaking backend/proto --against '.git#ref=origin/main,subdir=backend/proto'
 
+  # The two culture runs are parallel jobs: one after the other they no longer fit the job's time limit. Only the
+  # default-culture job runs the end-to-end tests and saves the caches.
   build-and-test:
     needs: changes
     if: ${{ needs.changes.outputs.relevant == 'true' }}
@@ -89,6 +91,11 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        culture: [default, tr-TR]
+    name: build-and-test (${{ matrix.culture }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,11 +130,13 @@ jobs:
 
       # Architecture tests are part of the solution's test run.
       - name: Test (default culture)
+        if: ${{ matrix.culture == 'default' }}
         run: dotnet test --solution backend/Backroom.slnx --no-build --configuration Release
 
       # Turkish İ/ı casing bugs only show up under tr-TR. BACKROOM_EXPECTED_CULTURE makes a guard test
       # fail if the runner does not actually apply the culture.
       - name: Test (tr-TR)
+        if: ${{ matrix.culture == 'tr-TR' }}
         env:
           LANG: tr_TR.UTF-8
           LC_ALL: tr_TR.UTF-8
@@ -138,6 +147,7 @@ jobs:
       # through OpenSSL's SSL_CERT_DIR, which dotnet dev-certs reads while it runs (so it is set on this step) and the
       # later steps need too (so it is exported).
       - name: Trust the development certificate
+        if: ${{ matrix.culture == 'default' }}
         env:
           SSL_CERT_DIR: /home/runner/.aspnet/dev-certs/trust:/usr/lib/ssl/certs
         run: |
@@ -158,20 +168,21 @@ jobs:
       # The short end-to-end set (control plane and two cells in an isolated AppHost run, about a minute and a half
       # once the images are pulled); the whole set runs nightly (end-to-end-nightly.yml).
       - name: End-to-end tests (short set)
+        if: ${{ matrix.culture == 'default' }}
         env:
           BACKROOM_E2E: "true"
         timeout-minutes: 15
         run: dotnet test --project backend/tests/Backroom.EndToEndTests --no-build --configuration Release --filter-trait "Category=Short"
 
       - name: Save NuGet packages
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nuget-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.culture == 'default' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nuget-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
           key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
 
       - name: Save Aspire bundle
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aspire-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.culture == 'default' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aspire-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.aspire
