@@ -73,7 +73,8 @@ export interface SidebarActions {
   renameSection: (sectionId: string, name: string) => Promise<boolean>;
   deleteSection: (sectionId: string) => void;
   changeSection: (sectionId: string, patch: Omit<SectionPatch, 'name' | 'position'>) => void;
-  moveSection: (sectionId: string, direction: -1 | 1) => void;
+  /** `hidden`: sections that are not drawn (direct messages while they are off); they do not count as neighbors. */
+  moveSection: (sectionId: string, direction: -1 | 1, hidden?: readonly string[]) => void;
   collapseAll: () => void;
 }
 
@@ -116,22 +117,33 @@ export function useSidebarActions(api: MessagingApi, orgId: string): SidebarActi
       return client;
     };
 
+    // The newest request per conversation and per section: an older answer (it may arrive late) never overwrites a newer change.
+    const latestPrefs = new Map<string, number>();
+    const latestSection = new Map<string, number>();
+    let requests = 0;
+
     function changePrefs(conversationId: string, patch: PrefsPatch): void {
       const { orgId: org } = now();
+      const key = `${org}/${conversationId}`;
       const before = prefsOf(queryClient, org, conversationId) ?? DEFAULT_PREFS;
       const optimistic = optimisticPrefs(before, patch);
+      const mine = ++requests;
+      latestPrefs.set(key, mine);
       setPrefs(queryClient, org, conversationId, optimistic);
       sidebar()
         .putPrefs(org, conversationId, patch)
         .then((stored) => {
-          setPrefs(queryClient, org, conversationId, stored);
+          if (latestPrefs.get(key) === mine) setPrefs(queryClient, org, conversationId, stored);
         })
         .catch((cause: unknown) => {
-          // A newer change (a live event from another device) wins over the rollback.
-          if (samePrefs(prefsOf(queryClient, org, conversationId), optimistic)) {
+          // Only the newest request undoes its change, and a newer change (a live event from another device) wins over the undo.
+          if (
+            latestPrefs.get(key) === mine &&
+            samePrefs(prefsOf(queryClient, org, conversationId), optimistic)
+          ) {
             setPrefs(queryClient, org, conversationId, before);
           }
-          setError(cause);
+          fail(cause);
         });
     }
 
@@ -140,20 +152,25 @@ export function useSidebarActions(api: MessagingApi, orgId: string): SidebarActi
       const before = readSections(queryClient, org).find(({ id }) => id === sectionId);
       if (!before) return Promise.resolve(false);
       const optimistic: SidebarSection = { ...before, ...patch };
+      const key = `${org}/${sectionId}`;
+      const mine = ++requests;
+      latestSection.set(key, mine);
       writeSections(queryClient, org, (list) =>
         list.map((item) => (item.id === sectionId ? optimistic : item)),
       );
       return sidebar()
         .updateSection(org, sectionId, patch)
         .then((stored) => {
-          writeSections(queryClient, org, (list) =>
-            list.map((item) => (item.id === sectionId ? stored : item)),
-          );
+          if (latestSection.get(key) === mine) {
+            writeSections(queryClient, org, (list) =>
+              list.map((item) => (item.id === sectionId ? stored : item)),
+            );
+          }
           return true;
         })
         .catch((cause: unknown) => {
           const current = readSections(queryClient, org).find(({ id }) => id === sectionId);
-          if (sameSection(current, optimistic)) {
+          if (latestSection.get(key) === mine && sameSection(current, optimistic)) {
             writeSections(queryClient, org, (list) =>
               list.map((item) => (item.id === sectionId ? before : item)),
             );
@@ -195,8 +212,13 @@ export function useSidebarActions(api: MessagingApi, orgId: string): SidebarActi
         writeSections(queryClient, org, (current) => [...current, temporary]);
         try {
           const created = await sidebar().createSection(org, { name });
+          // The temporary one may be gone (a sync or a read replaced the list meanwhile): the created one is added anyway.
           writeSections(queryClient, org, (current) =>
-            current.map((item) => (item.id === temporary.id ? created : item)),
+            current.some(({ id }) => id === temporary.id)
+              ? current.map((item) => (item.id === temporary.id ? created : item))
+              : current.some(({ id }) => id === created.id)
+                ? current
+                : [...current, created],
           );
           if (thenMove) changePrefs(thenMove, { sectionId: created.id });
           return true;
@@ -231,9 +253,11 @@ export function useSidebarActions(api: MessagingApi, orgId: string): SidebarActi
       changeSection: (sectionId, patch) => {
         void patchSection(sectionId, patch);
       },
-      moveSection: (sectionId, direction) => {
+      moveSection: (sectionId, direction, hidden = []) => {
         const { orgId: org } = now();
-        const ordered = orderSections(readSections(queryClient, org));
+        const ordered = orderSections(readSections(queryClient, org)).filter(
+          ({ id }) => !hidden.includes(id),
+        );
         const from = ordered.findIndex(({ id }) => id === sectionId);
         const to = from + direction;
         const moved = ordered[from];

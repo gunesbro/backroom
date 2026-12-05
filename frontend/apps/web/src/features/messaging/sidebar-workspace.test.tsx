@@ -321,6 +321,27 @@ describe('Live events', () => {
     expect(await within(await row('random')).findByText('Muted')).toBeInTheDocument();
   });
 
+  it('ConversationPrefsChanged_ForAConversationNotInTheList_ReadsTheListAgain', async () => {
+    serveCell();
+    const live = fakeRealtime();
+    renderWorkspace(live.client);
+    await row('general');
+    const reads = () => requested.filter((url) => url.includes('/conversations?')).length;
+    const before = reads();
+
+    live.emit('ConversationPrefsChanged', {
+      orgId: ORG,
+      accountId: ownId,
+      conversationId: 'c-unknown',
+      prefs: noPrefs,
+      epoch: null,
+    });
+
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(before);
+    });
+  });
+
   it('SidebarSectionsChanged_FromAnotherDevice_ReadsTheSectionsAgain', async () => {
     let sections: unknown[] = BUILT_IN;
     serveCell({ sections: () => sections });

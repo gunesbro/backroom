@@ -1,4 +1,4 @@
-import { cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Locale } from '@backroom/i18n';
@@ -61,12 +61,14 @@ function setup({
   locale = 'en',
   error,
   activity = new Set<string>(),
+  withDms = true,
 }: {
   conversations?: Channel[];
   sections?: SidebarSection[];
   locale?: Locale;
   error?: unknown;
   activity?: ReadonlySet<string>;
+  withDms?: boolean;
 } = {}) {
   const actions = fakeActions();
   const onSelect = vi.fn();
@@ -83,7 +85,7 @@ function setup({
         error={error}
         onDismissError={vi.fn()}
         channels={extras}
-        directMessages={extras}
+        directMessages={withDms ? extras : undefined}
       />
     </LocaleProvider>,
   );
@@ -174,7 +176,7 @@ describe('Sections', () => {
     fireEvent.keyDown(screen.getByRole('button', { name: 'Proje Atlas options' }), { key: 'ArrowDown' });
     choose(screen.getByRole('menuitem', { name: 'Delete section' }));
 
-    expect(actions.moveSection).toHaveBeenCalledWith('s-atlas', -1);
+    expect(actions.moveSection).toHaveBeenCalledWith('s-atlas', -1, []);
     expect(actions.deleteSection).toHaveBeenCalledWith('s-atlas');
   });
 
@@ -310,6 +312,145 @@ describe('Context menu', () => {
   });
 });
 
+describe('Focus', () => {
+  const rowButton = (name: RegExp) => screen.getByRole('button', { name });
+
+  it('Hide_FromTheMenu_MovesFocusToTheNextRow', () => {
+    setup();
+
+    choose(openRowMenu('general').getByRole('menuitem', { name: 'Hide from sidebar' }));
+
+    expect(rowButton(/^duyurular/)).toHaveFocus();
+  });
+
+  it('Hide_OnTheLastRow_MovesFocusToThePreviousRow', () => {
+    setup();
+
+    choose(openRowMenu('rastgele').getByRole('menuitem', { name: 'Unmute' }));
+    choose(openRowMenu('rastgele').getByRole('menuitem', { name: 'Hide from sidebar' }));
+
+    expect(rowButton(/^duyurular/)).toHaveFocus();
+  });
+
+  it('Hide_OnTheOnlyRow_MovesFocusToTheSectionHeading', () => {
+    setup({ conversations: [channel('general')] });
+
+    choose(openRowMenu('general').getByRole('menuitem', { name: 'Hide from sidebar' }));
+
+    expect(screen.getByRole('button', { name: 'Channels' })).toHaveFocus();
+  });
+
+  it('Move_ToASection_FocusesTheRowInItsNewSection', () => {
+    const conversations = [channel('general')];
+    const actions = fakeActions();
+    const onSelect = vi.fn();
+    const view = (items: Channel[]) => (
+      <LocaleProvider locale="en">
+        <PersonalSections
+          sections={[...defaultSections(), atlas]}
+          conversations={items}
+          selectedId={undefined}
+          activity={new Set()}
+          describe={(item) => ({ title: item.name, people: undefined })}
+          onSelect={onSelect}
+          actions={actions as unknown as SidebarActions}
+          error={undefined}
+          onDismissError={vi.fn()}
+          channels={extras}
+          directMessages={extras}
+        />
+      </LocaleProvider>
+    );
+    const { rerender } = render(view(conversations));
+
+    choose(openRowMenu('general').getByRole('menuitemradio', { name: 'Proje Atlas' }));
+    rerender(view([channel('general', { sectionId: 's-atlas' })]));
+
+    const moved = within(screen.getByRole('region', { name: 'Proje Atlas' })).getByRole('button', {
+      name: /^general/,
+    });
+    expect(moved).toHaveFocus();
+  });
+});
+
+describe('Timed mutes', () => {
+  it('Mute_WhoseTimeRunsOutWhileOpen_StopsBeingShownAsMuted', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-05T10:00:00Z') });
+    try {
+      setup({
+        conversations: [
+          channel('general', { muted: true, mutedUntil: '2026-12-05T10:30:00Z' }),
+          channel('duyurular'),
+        ],
+      });
+      expect(screen.getByText('Muted')).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(31 * 60_000);
+      });
+
+      expect(screen.queryByText('Muted')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Mute_UntilIUnmute_NeverEnds', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-05T10:00:00Z') });
+    try {
+      setup({ conversations: [channel('general', { muted: true, mutedUntil: 'forever' })] });
+
+      act(() => {
+        vi.advanceTimersByTime(400 * 24 * 3_600_000);
+      });
+
+      expect(screen.getByText('Muted')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Mute_OnUnmount_ClearsItsTimer', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-05T10:00:00Z') });
+    try {
+      const { unmount } = setup({
+        conversations: [channel('general', { muted: true, mutedUntil: '2026-12-05T10:30:00Z' })],
+      });
+
+      unmount();
+
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('Pending and hidden sections', () => {
+  const pending = { ...atlas, id: 'pending-1', name: 'Neu' };
+
+  it('PendingSection_HasNoCollapseToggleOrOptions', () => {
+    setup({ sections: [...defaultSections(), pending] });
+
+    expect(screen.getByRole('button', { name: 'Neu' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Neu options' })).not.toBeInTheDocument();
+  });
+
+  it('SectionMenu_WithDirectMessagesOff_CountsOnlyDrawnSectionsForMoveUpAndDown', () => {
+    const { actions } = setup({ withDms: false });
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Channels options' }), { key: 'ArrowDown' });
+    expect(screen.queryByRole('menuitem', { name: 'Move up' })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Move down' })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Proje Atlas options' }), { key: 'ArrowDown' });
+    expect(screen.queryByRole('menuitem', { name: 'Move down' })).not.toBeInTheDocument();
+    choose(screen.getByRole('menuitem', { name: 'Move up' }));
+
+    expect(actions.moveSection).toHaveBeenCalledWith('s-atlas', -1, ['dms']);
+  });
+});
+
 describe('Drag and drop', () => {
   const dataTransfer = () => {
     const data = new Map<string, string>();
@@ -358,6 +499,36 @@ describe('Drag and drop', () => {
     fireEvent(target, event);
 
     expect(event.defaultPrevented).toBe(false);
+  });
+});
+
+describe('Drop rules', () => {
+  const transfer = (id: string) => {
+    const data = new Map<string, string>([['application/x-backroom-conversation', id]]);
+    return { getData: (type: string) => data.get(type) ?? '', types: [...data.keys()], dropEffect: 'none' };
+  };
+
+  it('Drop_OfAnIdThatIsNotInTheList_ChangesNothing', () => {
+    const { actions } = setup();
+
+    fireEvent.drop(screen.getByRole('region', { name: 'Proje Atlas' }), { dataTransfer: transfer('nobody') });
+
+    expect(actions.moveToSection).not.toHaveBeenCalled();
+  });
+
+  it('Drop_OnTheSectionItAlreadyBelongsTo_SendsNothing', () => {
+    const { actions } = setup({
+      conversations: [channel('general', { sectionId: 's-atlas' }), channel('veli', {}, 'dm')],
+    });
+
+    fireEvent.drop(screen.getByRole('region', { name: 'Proje Atlas' }), {
+      dataTransfer: transfer('general'),
+    });
+    fireEvent.drop(screen.getByRole('region', { name: 'Direct messages' }), {
+      dataTransfer: transfer('veli'),
+    });
+
+    expect(actions.moveToSection).not.toHaveBeenCalled();
   });
 });
 

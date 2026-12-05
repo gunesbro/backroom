@@ -1,4 +1,4 @@
-import { memo, useId, useState, type MouseEvent } from 'react';
+import { lazy, memo, Suspense, useId, useMemo, useState, type MouseEvent } from 'react';
 import type { ConnectionStatus } from '@backroom/realtime';
 import {
   Alert,
@@ -16,11 +16,16 @@ import type { Channel } from './api';
 import { ChannelMark } from './channel-mark';
 import { ConnectionNotice } from './connection-notice';
 import { messages } from './messages';
-import { PersonalSections, type BuiltinExtras } from './sidebar/personal-sidebar';
+import type { BuiltinExtras } from './sidebar/personal-sidebar';
 import type { SidebarActions } from './sidebar/sidebar-actions';
 import type { SidebarSection } from './sidebar/types';
 import { readStateOf } from './sidebar/read-state-of';
 import { UnreadMarks } from './sidebar/unread-marks';
+
+// The personal sidebar is its own chunk: it is loaded only with the feature on.
+const PersonalSections = lazy(() =>
+  import('./sidebar/personal-sidebar').then((module) => ({ default: module.PersonalSections })),
+);
 
 /** The direct messages section (Phase 2 step 8); absent while DMs are off: it stays a placeholder. */
 export type DirectMessagesSection = {
@@ -108,65 +113,73 @@ export function ChannelSidebar({
       )
     : state.channels;
 
-  const channelExtras: BuiltinExtras = {
-    actions: (
-      <button
-        type="button"
-        className="bm-section__action"
-        aria-label={t('sectionAdd', { name: t('channels') })}
-        title={t('sectionAdd', { name: t('channels') })}
-        onClick={onAdd}
-      >
-        <Icon name="plus" size={14} />
-      </button>
-    ),
-    empty:
-      !state.loading && !state.failed && state.channels.length === 0 ? (
-        <p className="ph-muted bm-section__empty">{t('noChannels')}</p>
-      ) : undefined,
-    footer: (
-      <>
-        {state.hasMore && (
-          <LinkButton disabled={state.loadingMore} onClick={state.loadMore}>
-            {t('showMoreChannels')}
-          </LinkButton>
-        )}
-        <button type="button" className="bm-item bm-item--muted" onClick={onBrowse}>
-          <span className="bm-item__icon">
-            <Icon name="more" size={16} />
-          </span>
-          <span className="bm-item__text">{t('browseChannels')}</span>
+  const noChannels = !state.loading && !state.failed && state.channels.length === 0;
+  const { hasMore, loadingMore, loadMore } = state;
+  // Stable while nothing they show changes, so the sections (memoized) are not drawn again by every event.
+  const channelExtras = useMemo<BuiltinExtras>(
+    () => ({
+      actions: (
+        <button
+          type="button"
+          className="bm-section__action"
+          aria-label={t('sectionAdd', { name: t('channels') })}
+          title={t('sectionAdd', { name: t('channels') })}
+          onClick={onAdd}
+        >
+          <Icon name="plus" size={14} />
         </button>
-        <button type="button" className="bm-item bm-item--muted" onClick={onAdd}>
-          <span className="bm-item__icon">
-            <Icon name="plus" size={16} />
-          </span>
-          <span className="bm-item__text">{t('addChannel')}</span>
-        </button>
-      </>
-    ),
-  };
-  const dmExtras: BuiltinExtras | undefined = directMessages && {
-    actions: (
-      <button
-        type="button"
-        className="bm-section__action"
-        aria-label={t('sectionAdd', { name: t('directMessages') })}
-        title={t('newMessage')}
-        onClick={directMessages.onNew}
-      >
-        <Icon name="plus" size={14} />
-      </button>
-    ),
-    footer: (
-      <button type="button" className="bm-item bm-item--muted" onClick={directMessages.onNew}>
-        <span className="bm-item__icon">
-          <Icon name="plus" size={16} />
-        </span>
-        <span className="bm-item__text">{t('newMessage')}</span>
-      </button>
-    ),
-  };
+      ),
+      empty: noChannels ? <p className="ph-muted bm-section__empty">{t('noChannels')}</p> : undefined,
+      footer: (
+        <>
+          {hasMore && (
+            <LinkButton disabled={loadingMore} onClick={loadMore}>
+              {t('showMoreChannels')}
+            </LinkButton>
+          )}
+          <button type="button" className="bm-item bm-item--muted" onClick={onBrowse}>
+            <span className="bm-item__icon">
+              <Icon name="more" size={16} />
+            </span>
+            <span className="bm-item__text">{t('browseChannels')}</span>
+          </button>
+          <button type="button" className="bm-item bm-item--muted" onClick={onAdd}>
+            <span className="bm-item__icon">
+              <Icon name="plus" size={16} />
+            </span>
+            <span className="bm-item__text">{t('addChannel')}</span>
+          </button>
+        </>
+      ),
+    }),
+    [t, onAdd, onBrowse, noChannels, hasMore, loadingMore, loadMore],
+  );
+  const onNewDm = directMessages?.onNew;
+  const dmExtras = useMemo<BuiltinExtras | undefined>(
+    () =>
+      onNewDm && {
+        actions: (
+          <button
+            type="button"
+            className="bm-section__action"
+            aria-label={t('sectionAdd', { name: t('directMessages') })}
+            title={t('newMessage')}
+            onClick={onNewDm}
+          >
+            <Icon name="plus" size={14} />
+          </button>
+        ),
+        footer: (
+          <button type="button" className="bm-item bm-item--muted" onClick={onNewDm}>
+            <span className="bm-item__icon">
+              <Icon name="plus" size={16} />
+            </span>
+            <span className="bm-item__text">{t('newMessage')}</span>
+          </button>
+        ),
+      },
+    [t, onNewDm],
+  );
 
   return (
     <nav className="bm-nav" aria-label={organizationName}>
@@ -211,19 +224,28 @@ export function ChannelSidebar({
                 <Button onClick={state.reload}>{t('tryAgain')}</Button>
               </div>
             )}
-            <PersonalSections
-              sections={personal.sections}
-              conversations={personal.conversations}
-              selectedId={selectedId}
-              activity={activity}
-              describe={personal.describe}
-              onSelect={onSelect}
-              actions={personal.actions}
-              error={personal.error}
-              onDismissError={personal.onDismissError}
-              channels={channelExtras}
-              directMessages={dmExtras}
-            />
+            <Suspense
+              fallback={
+                <Status>
+                  <Spinner />
+                  {t('loading')}
+                </Status>
+              }
+            >
+              <PersonalSections
+                sections={personal.sections}
+                conversations={personal.conversations}
+                selectedId={selectedId}
+                activity={activity}
+                describe={personal.describe}
+                onSelect={onSelect}
+                actions={personal.actions}
+                error={personal.error}
+                onDismissError={personal.onDismissError}
+                channels={channelExtras}
+                directMessages={dmExtras}
+              />
+            </Suspense>
             {!directMessages && <DmsPlaceholder />}
           </>
         ) : (

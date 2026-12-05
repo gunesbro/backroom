@@ -1,4 +1,14 @@
-import { memo, useCallback, useId, useMemo, useState, type DragEvent, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+} from 'react';
 import { Alert, Avatar, Icon, LinkButton, MenuButton, type MenuEntry } from '@backroom/ui';
 import { useLocale, useTranslate } from '@/shared/locale';
 import type { Channel } from '../api';
@@ -8,7 +18,7 @@ import { SectionNameDialog } from './section-name-dialog';
 import type { SidebarActions } from './sidebar-actions';
 import { sidebarErrorText } from './sidebar-errors';
 import { sidebarMessages } from './sidebar-messages';
-import { buildSections, type SectionCache, type SectionView } from './sidebar-model';
+import { buildSections, nextMuteEnd, type SectionCache, type SectionView } from './sidebar-model';
 import { MAX_ITEM_CHOICES, type SectionMax, type SidebarSection } from './types';
 import { readStateOf } from './read-state-of';
 import { UnreadMarks } from './unread-marks';
@@ -66,6 +76,22 @@ export function PersonalSections({
   const collator = useMemo(() => new Intl.Collator(locale), [locale]);
   const [dialog, setDialog] = useState<Dialog | undefined>();
   const [cache] = useState<SectionCache>(() => new Map());
+  // Timed mutes end while the page is open: one timer looks again at the next end (and again after that).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const end = nextMuteEnd(conversations, Date.now());
+    if (end === undefined) return;
+    const timer = setTimeout(
+      () => {
+        setNow(Date.now());
+      },
+      Math.min(end - Date.now() + 50, MAX_TIMER_MS),
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [conversations, now]);
+  const titleOf = useCallback((channel: Channel) => describe(channel).title, [describe]);
   const unread = useCallback(
     (channel: Channel) => {
       if (channel.id === selectedId) return false;
@@ -81,11 +107,81 @@ export function PersonalSections({
         conversations,
         selectedId,
         isUnread: unread,
-        titleOf: (channel) => describe(channel).title,
+        titleOf,
         collator,
         cache,
+        now,
       }),
-    [sections, conversations, selectedId, unread, describe, collator, cache],
+    [sections, conversations, selectedId, unread, titleOf, collator, cache, now],
+  );
+  // Sections that are not drawn (direct messages while they are off) do not count as neighbors.
+  const hiddenSections = useMemo(() => (directMessages ? NONE : ['dms']), [directMessages]);
+  const shown = useMemo(
+    () => views.filter(({ section }) => !hiddenSections.includes(section.id)),
+    [views, hiddenSections],
+  );
+  const customIds = useMemo(
+    () => new Set(sections.filter(({ kind }) => kind === 'custom').map(({ id }) => id)),
+    [sections],
+  );
+  // What the handlers below need to know about the conversations, without changing with every event.
+  const known = useRef<ReadonlyMap<string, Channel>>(new Map());
+  const customRef = useRef(customIds);
+  useEffect(() => {
+    known.current = new Map(conversations.map((item) => [item.id, item]));
+    customRef.current = customIds;
+  });
+  const personalSectionOf = useCallback((id: string): string | null | undefined => {
+    const item = known.current.get(id);
+    if (!item) return undefined;
+    const sectionId = item.prefs?.sectionId;
+    return sectionId && customRef.current.has(sectionId) ? sectionId : null;
+  }, []);
+  const root = useRef<HTMLDivElement>(null);
+  const rowOf = (id: string) =>
+    Array.from(root.current?.querySelectorAll<HTMLElement>('[data-conversation-id]') ?? []).find(
+      (element) => element.dataset.conversationId === id,
+    );
+  const sectionOf = (id: string) =>
+    Array.from(root.current?.querySelectorAll<HTMLElement>('[data-section-id]') ?? []).find(
+      (element) => element.dataset.sectionId === id,
+    );
+  const focusAfterMove = useRef<{ id: string; sectionId: string } | undefined>(undefined);
+  // After a move the row is drawn in its new section: focus follows it (or the section's heading when it is not drawn).
+  useEffect(() => {
+    const target = focusAfterMove.current;
+    if (!target) return;
+    focusAfterMove.current = undefined;
+    (
+      rowOf(target.id)?.querySelector<HTMLElement>('.bm-item') ??
+      sectionOf(target.sectionId)?.querySelector<HTMLElement>('.bm-section__toggle')
+    )?.focus();
+  }, [views]);
+  const moveConversation = useCallback(
+    (id: string, sectionId: string | null) => {
+      const current = personalSectionOf(id);
+      if (current === undefined || current === sectionId) return;
+      const item = known.current.get(id);
+      focusAfterMove.current = {
+        id,
+        sectionId: sectionId ?? (item?.kind === 'dm' || item?.kind === 'group_dm' ? 'dms' : 'channels'),
+      };
+      actions.moveToSection(id, sectionId);
+    },
+    [actions, personalSectionOf],
+  );
+  const hideConversation = useCallback(
+    (id: string) => {
+      // The row goes away: focus moves to the next row, else the previous one, else the section's heading.
+      const row = rowOf(id);
+      const neighbor = row?.nextElementSibling ?? row?.previousElementSibling;
+      (
+        neighbor?.querySelector<HTMLElement>('.bm-item') ??
+        row?.closest('section')?.querySelector<HTMLElement>('.bm-section__toggle')
+      )?.focus();
+      actions.hide(id);
+    },
+    [actions],
   );
   /** The personal sections a conversation can be moved to (not one that is still being created). */
   const targets = useMemo(
@@ -106,27 +202,30 @@ export function PersonalSections({
   }, []);
 
   return (
-    <>
+    <div ref={root} className="bm-psections">
       {error !== undefined && (
         <div className="bm-stack bm-sidebar-error">
           <Alert>{sidebarErrorText(error, t, tMain, locale)}</Alert>
           <LinkButton onClick={onDismissError}>{tMain('close')}</LinkButton>
         </div>
       )}
-      {views.map((view) => {
+      {shown.map((view) => {
         const extras =
           view.section.kind === 'channels'
             ? channels
             : view.section.kind === 'dms'
               ? directMessages
               : undefined;
-        if (view.section.kind === 'dms' && !directMessages) return null;
         return (
           <SectionBlock
             key={view.section.id}
             view={view}
-            first={views[0]?.section.id === view.section.id}
-            last={views.at(-1)?.section.id === view.section.id}
+            first={shown[0]?.section.id === view.section.id}
+            last={shown.at(-1)?.section.id === view.section.id}
+            hiddenSections={hiddenSections}
+            personalSectionOf={personalSectionOf}
+            onMove={moveConversation}
+            onHide={hideConversation}
             extras={extras}
             selectedId={selectedId}
             activity={activity}
@@ -153,16 +252,23 @@ export function PersonalSections({
           }}
         />
       )}
-    </>
+    </div>
   );
 }
 
+const NONE: readonly string[] = [];
+/** The longest delay a timer takes (a signed 32-bit number of milliseconds). */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const MAX_LABELS: readonly SectionMax[] = [...MAX_ITEM_CHOICES, null];
 
 const SectionBlock = memo(function SectionBlock({
   view,
   first,
   last,
+  hiddenSections,
+  personalSectionOf,
+  onMove,
+  onHide,
   extras,
   selectedId,
   activity,
@@ -177,6 +283,11 @@ const SectionBlock = memo(function SectionBlock({
   view: SectionView;
   first: boolean;
   last: boolean;
+  hiddenSections: readonly string[];
+  /** The personal section a known conversation is in (null: none); undefined for an id that is not in the list. */
+  personalSectionOf: (conversationId: string) => string | null | undefined;
+  onMove: (conversationId: string, sectionId: string | null) => void;
+  onHide: (conversationId: string) => void;
   extras: BuiltinExtras | undefined;
   selectedId: string | undefined;
   activity: ReadonlySet<string>;
@@ -263,7 +374,7 @@ const SectionBlock = memo(function SectionBlock({
         id: 'up',
         label: t('moveSectionUp'),
         onSelect: () => {
-          actions.moveSection(section.id, -1);
+          actions.moveSection(section.id, -1, hiddenSections);
         },
       });
     }
@@ -274,7 +385,7 @@ const SectionBlock = memo(function SectionBlock({
         id: 'down',
         label: t('moveSectionDown'),
         onSelect: () => {
-          actions.moveSection(section.id, 1);
+          actions.moveSection(section.id, 1, hiddenSections);
         },
       });
     }
@@ -303,7 +414,7 @@ const SectionBlock = memo(function SectionBlock({
     }
 
     return list;
-  }, [section, custom, first, last, actions, onCreate, onRename, t]);
+  }, [section, custom, first, last, hiddenSections, actions, onCreate, onRename, t]);
 
   // Dropping a conversation on a section: a personal one takes it, a built-in one gives it back to its own kind's place.
   const accepts = (event: DragEvent) => event.dataTransfer.types.includes(DRAG_TYPE);
@@ -318,12 +429,14 @@ const SectionBlock = memo(function SectionBlock({
     if (pending || !accepts(event)) return;
     event.preventDefault();
     const id = event.dataTransfer.getData(DRAG_TYPE);
-    if (id) actions.moveToSection(id, custom ? section.id : null);
+    // Something that is not one of the person's conversations, or one that is already there, changes nothing.
+    if (id && personalSectionOf(id) !== undefined) onMove(id, custom ? section.id : null);
   };
 
   return (
     <section
       aria-labelledby={headingId}
+      data-section-id={section.id}
       className={over ? 'bm-psection bm-psection--over' : 'bm-psection'}
       onDragOver={onDragOver}
       onDragLeave={(event) => {
@@ -336,6 +449,7 @@ const SectionBlock = memo(function SectionBlock({
           <button
             type="button"
             className="bm-section__toggle"
+            disabled={pending}
             aria-expanded={!section.collapsed}
             aria-controls={listId}
             onClick={() => {
@@ -376,6 +490,8 @@ const SectionBlock = memo(function SectionBlock({
               inPersonalSection={custom ? section.id : undefined}
               targets={targets}
               actions={actions}
+              onMove={onMove}
+              onHide={onHide}
               onSelect={onSelect}
               onNewSection={onNewSection}
             />
@@ -404,6 +520,8 @@ const PersonalRow = memo(function PersonalRow({
   inPersonalSection,
   targets,
   actions,
+  onMove,
+  onHide,
   onSelect,
   onNewSection,
 }: {
@@ -419,6 +537,8 @@ const PersonalRow = memo(function PersonalRow({
   inPersonalSection: string | undefined;
   targets: readonly { id: string; name: string }[];
   actions: SidebarActions;
+  onMove: (conversationId: string, sectionId: string | null) => void;
+  onHide: (conversationId: string) => void;
   onSelect: (channel: Channel) => void;
   onNewSection: (conversationId: string) => void;
 }) {
@@ -452,7 +572,7 @@ const PersonalRow = memo(function PersonalRow({
         label: target.name,
         checked: inPersonalSection === target.id,
         onSelect: () => {
-          actions.moveToSection(id, target.id);
+          onMove(id, target.id);
         },
       })),
     ];
@@ -462,7 +582,7 @@ const PersonalRow = memo(function PersonalRow({
         id: 'move-none',
         label: t('removeFromSection'),
         onSelect: () => {
-          actions.moveToSection(id, null);
+          onMove(id, null);
         },
       });
     }
@@ -526,7 +646,7 @@ const PersonalRow = memo(function PersonalRow({
         id: 'hide',
         label: t('hide'),
         onSelect: () => {
-          actions.hide(id);
+          onHide(id);
         },
       },
       { kind: 'separator', id: 'sep' },
@@ -538,6 +658,7 @@ const PersonalRow = memo(function PersonalRow({
   return (
     <li
       className="bm-row"
+      data-conversation-id={channel.id}
       draggable
       onDragStart={(event) => {
         event.dataTransfer.setData(DRAG_TYPE, channel.id);

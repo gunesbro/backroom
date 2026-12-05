@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Channel } from '../api';
-import { buildSections, type SectionCache } from './sidebar-model';
+import { buildSections, isMuted, nextMuteEnd, type SectionCache } from './sidebar-model';
 import { defaultSections, DEFAULT_PREFS, type SidebarPrefs, type SidebarSection } from './types';
 
 const channel = (id: string, extra: Partial<Channel> = {}, prefs: Partial<SidebarPrefs> = {}): Channel => ({
@@ -37,6 +37,7 @@ function build(
     isUnread: ({ id }) => options.unread?.includes(id) ?? false,
     titleOf: ({ name }) => name,
     collator: new Intl.Collator(options.locale ?? 'en'),
+    now: 0,
   });
   return Object.fromEntries(views.map((view) => [view.section.id, view.rows.map((row) => row.channel.id)]));
 }
@@ -150,6 +151,7 @@ describe('buildSections', () => {
       titleOf: ({ name }: Channel) => name,
       collator: new Intl.Collator('en'),
       cache,
+      now: 0,
     };
     const first = buildSections({ ...options, conversations: [a, veli] });
 
@@ -188,5 +190,60 @@ describe('buildSections', () => {
     const rows = build([channel('a', {}, { sectionId: 'gone' })]);
 
     expect(rows.channels).toEqual(['a']);
+  });
+});
+
+describe('timed mutes', () => {
+  const NOW = Date.parse('2026-12-05T10:00:00Z');
+
+  it('IsMuted_ATimedMuteInThePast_IsNotAMute', () => {
+    expect(isMuted({ ...DEFAULT_PREFS, muted: true, mutedUntil: '2026-12-05T09:59:00Z' }, NOW)).toBe(false);
+    expect(isMuted({ ...DEFAULT_PREFS, muted: true, mutedUntil: '2026-12-05T10:01:00Z' }, NOW)).toBe(true);
+    expect(isMuted({ ...DEFAULT_PREFS, muted: true, mutedUntil: 'forever' }, NOW)).toBe(true);
+    expect(isMuted(undefined, NOW)).toBe(false);
+  });
+
+  it('NextMuteEnd_WithSeveralMutes_IsTheEarliestFutureOne', () => {
+    const conversations = [
+      channel('a', {}, { muted: true, mutedUntil: '2026-12-05T12:00:00Z' }),
+      channel('b', {}, { muted: true, mutedUntil: '2026-12-05T11:00:00Z' }),
+      channel('c', {}, { muted: true, mutedUntil: '2026-12-05T09:00:00Z' }),
+      channel('d', {}, { muted: true, mutedUntil: 'forever' }),
+    ];
+
+    expect(nextMuteEnd(conversations, NOW)).toBe(Date.parse('2026-12-05T11:00:00Z'));
+    expect(nextMuteEnd([channel('x')], NOW)).toBeUndefined();
+  });
+
+  it('BuildSections_WithAnEndedMute_SortsItLikeAnyOtherConversation', () => {
+    const views = buildSections({
+      sections: defaultSections(),
+      conversations: [channel('a', {}, { muted: true, mutedUntil: '2026-12-05T09:00:00Z' }), channel('b')],
+      selectedId: undefined,
+      isUnread: () => false,
+      titleOf: ({ name }) => name,
+      collator: new Intl.Collator('en'),
+      now: NOW,
+    });
+
+    expect(views[0]?.rows.map((row) => row.channel.id)).toEqual(['a', 'b']);
+  });
+
+  it('BuildSections_WithACache_ForgetsSectionsThatAreGone', () => {
+    const cache: SectionCache = new Map();
+    const options = {
+      selectedId: undefined,
+      isUnread: () => false,
+      titleOf: ({ name }: Channel) => name,
+      collator: new Intl.Collator('en'),
+      cache,
+      now: 0,
+      conversations: [],
+    };
+    buildSections({ ...options, sections: [...defaultSections(), custom('pending-1')] });
+
+    buildSections({ ...options, sections: defaultSections() });
+
+    expect([...cache.keys()]).toEqual(['channels', 'dms']);
   });
 });

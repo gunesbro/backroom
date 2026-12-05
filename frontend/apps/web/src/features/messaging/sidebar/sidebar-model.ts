@@ -1,6 +1,6 @@
 import type { Channel } from '../api';
 import { isDirectKind } from '../direct-messages';
-import type { SidebarSection } from './types';
+import type { SidebarPrefs, SidebarSection } from './types';
 
 /** One row of a section as the sidebar draws it. */
 export type SectionRow = {
@@ -17,6 +17,29 @@ export type SectionView = {
   /** How many conversations the section holds before the "Göster" filter and the limit. */
   total: number;
 };
+
+/**
+ * A mute is in force until its time: "forever" never ends, a timed one only while it is in the future (the server's
+ * `muted` is as of the request, so a mute that runs out while the page is open is ended here).
+ */
+export function isMuted(prefs: SidebarPrefs | undefined, now: number): boolean {
+  if (prefs?.muted !== true) return false;
+  if (prefs.mutedUntil === null || prefs.mutedUntil === 'forever') return true;
+  const until = Date.parse(prefs.mutedUntil);
+  return Number.isNaN(until) || until > now;
+}
+
+/** The next time (ms) a timed mute among these ends, if any: when the sidebar has to look again. */
+export function nextMuteEnd(conversations: readonly Channel[], now: number): number | undefined {
+  let next: number | undefined;
+  for (const { prefs } of conversations) {
+    if (prefs?.muted !== true || prefs.mutedUntil === null || prefs.mutedUntil === 'forever') continue;
+    const until = Date.parse(prefs.mutedUntil);
+    if (!Number.isNaN(until) && until > now && (next === undefined || until < next)) next = until;
+  }
+
+  return next;
+}
 
 /** A hidden conversation stays out of the sidebar until a message newer than the one it was hidden at arrives. */
 export function isHidden(channel: Channel): boolean {
@@ -77,6 +100,7 @@ export function buildSections({
   titleOf,
   collator,
   cache,
+  now,
 }: {
   sections: readonly SidebarSection[];
   conversations: readonly Channel[];
@@ -85,6 +109,8 @@ export function buildSections({
   titleOf: (channel: Channel) => string;
   collator: Intl.Collator;
   cache?: SectionCache | undefined;
+  /** The time (ms) mutes are judged at. */
+  now: number;
 }): SectionView[] {
   const customIds = new Set(sections.filter(({ kind }) => kind === 'custom').map(({ id }) => id));
   const bySection = new Map<string, SectionRow[]>();
@@ -95,11 +121,17 @@ export function buildSections({
       channel,
       unread: isUnread(channel),
       starred: channel.prefs?.starred === true,
-      muted: channel.prefs?.muted === true,
+      muted: isMuted(channel.prefs, now),
     };
     const list = bySection.get(id);
     if (list) list.push(row);
     else bySection.set(id, [row]);
+  }
+
+  // A section that is gone (a deleted one, a temporary one replaced by its answer) is forgotten.
+  if (cache) {
+    const ids = new Set(sections.map(({ id }) => id));
+    for (const id of cache.keys()) if (!ids.has(id)) cache.delete(id);
   }
 
   return sections.map((section) => {

@@ -12,7 +12,7 @@ import {
   useSidebarActions,
   type SidebarActions,
 } from './sidebar-actions';
-import { prefsOf, readSections, sectionsKey, writeSections } from './sidebar-cache';
+import { prefsOf, readSections, sectionsKey, setPrefs, writeSections } from './sidebar-cache';
 import {
   DEFAULT_PREFS,
   defaultSections,
@@ -306,6 +306,155 @@ describe('Prefs changes', () => {
     }, hook);
 
     expect(putPrefs.mock.calls.map((call) => call[2])).toEqual([{ sectionId: 's-1' }, { sectionId: null }]);
+  });
+});
+
+describe('Out-of-order answers and undo', () => {
+  const stored = (extra: Partial<SidebarPrefs>): SidebarPrefs => ({ ...DEFAULT_PREFS, ...extra });
+  const deferred = <T,>() => {
+    let resolve: (value: T) => void = () => undefined;
+    let reject: (error: unknown) => void = () => undefined;
+    const promise = new Promise<T>((ok, no) => {
+      resolve = ok;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  };
+
+  it('Star_AnOlderAnswerArrivingLate_DoesNotOverwriteTheNewerChange', async () => {
+    const first = deferred<SidebarPrefs>();
+    const second = deferred<SidebarPrefs>();
+    const putPrefs = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { queryClient, hook } = setup(defaultSections(), [channel('a')], { putPrefs });
+
+    await act2((actions) => {
+      actions.star('a', true);
+      actions.star('a', false);
+    }, hook);
+    await act(async () => {
+      second.resolve(stored({ starred: false }));
+      first.resolve(stored({ starred: true }));
+      await Promise.resolve();
+    });
+
+    expect(prefsOf(queryClient, ORG, 'a')?.starred).toBe(false);
+  });
+
+  it('Star_AnOlderRefusalArrivingLate_DoesNotUndoTheNewerChange', async () => {
+    const first = deferred<SidebarPrefs>();
+    const second = deferred<SidebarPrefs>();
+    const putPrefs = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { queryClient, hook } = setup(defaultSections(), [channel('a')], { putPrefs });
+
+    await act2((actions) => {
+      actions.star('a', true);
+      actions.mute('a', 'forever');
+    }, hook);
+    await act(async () => {
+      first.reject(new ApiError(400, 'messaging.prefs_invalid'));
+      await Promise.resolve();
+    });
+
+    expect(prefsOf(queryClient, ORG, 'a')).toMatchObject({ starred: true, muted: true });
+    await act(async () => {
+      second.resolve(stored({ starred: true, muted: true, mutedUntil: 'forever' }));
+      await Promise.resolve();
+    });
+  });
+
+  it('RenameSection_AnOlderAnswerArrivingLate_DoesNotOverwriteTheNewerName', async () => {
+    const first = deferred<SidebarSection>();
+    const second = deferred<SidebarSection>();
+    const updateSection = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { queryClient, hook } = setup([...defaultSections(), section('s-1', 2)], [], { updateSection });
+
+    await act2((actions) => {
+      void actions.renameSection('s-1', 'One');
+      void actions.renameSection('s-1', 'Two');
+    }, hook);
+    await act(async () => {
+      second.resolve(section('s-1', 2, { name: 'Two' }));
+      first.resolve(section('s-1', 2, { name: 'One' }));
+      await Promise.resolve();
+    });
+
+    expect(readSections(queryClient, ORG).find(({ id }) => id === 's-1')?.name).toBe('Two');
+  });
+
+  it('Mute_WhenALiveChangeArrivedMeanwhile_KeepsTheLiveChangeAfterTheRefusal', async () => {
+    const pending = deferred<SidebarPrefs>();
+    const { queryClient, hook } = setup(defaultSections(), [channel('a')], {
+      putPrefs: () => pending.promise,
+    });
+
+    await act2((actions) => {
+      actions.mute('a', 'forever');
+    }, hook);
+    act(() => {
+      setPrefs(queryClient, ORG, 'a', stored({ starred: true }));
+    });
+    await act(async () => {
+      pending.reject(new ApiError(500, 'x'));
+      await Promise.resolve();
+    });
+
+    expect(prefsOf(queryClient, ORG, 'a')).toEqual(stored({ starred: true }));
+  });
+
+  it('Star_WhenTheServerRefuses_ShowsTheMessageAndReadsTheSectionsAgain', async () => {
+    const error = new ApiError(400, 'messaging.prefs_invalid');
+    const { queryClient, hook } = setup(defaultSections(), [channel('a')], {
+      putPrefs: () => Promise.reject(error),
+    });
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act2((actions) => {
+      actions.star('a', true);
+    }, hook);
+
+    await waitFor(() => {
+      expect(hook.result.current.error).toBe(error);
+    });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: sectionsKey(ORG) });
+  });
+
+  it('CreateSection_WhenTheTemporaryOneIsGoneBeforeTheAnswer_AddsTheCreatedOneAndMovesTheConversation', async () => {
+    const created = deferred<SidebarSection>();
+    const putPrefs = vi.fn(() => Promise.resolve(stored({ sectionId: 's-new' })));
+    const { queryClient, hook } = setup(defaultSections(), [channel('a')], {
+      createSection: () => created.promise,
+      putPrefs,
+    });
+
+    let done: Promise<boolean> | undefined;
+    act(() => {
+      done = hook.result.current.actions.createSection('New', 'a');
+    });
+    // A sync replaces the whole list meanwhile: the temporary section is gone.
+    act(() => {
+      writeSections(queryClient, ORG, () => defaultSections());
+    });
+    await act(async () => {
+      created.resolve(section('s-new', 2, { name: 'New' }));
+      await done;
+    });
+
+    expect(names(queryClient)).toEqual(['channels', 'dms', 's-new']);
+    expect(putPrefs).toHaveBeenCalledWith(ORG, 'a', { sectionId: 's-new' });
+  });
+
+  it('MoveSection_WithHiddenSections_IgnoresThemAsNeighbors', async () => {
+    const updateSection = vi.fn((_o: string, id: string, patch: { position?: number }) =>
+      Promise.resolve(section(id, patch.position ?? 0)),
+    );
+    const { hook } = setup([...defaultSections(), section('s-1', 5)], [], { updateSection });
+
+    await act2((actions) => {
+      actions.moveSection('s-1', -1, ['dms']);
+    }, hook);
+
+    // Visible neighbors are only "channels" (0): the section goes before it.
+    expect(updateSection).toHaveBeenCalledWith(ORG, 's-1', { position: -1 });
   });
 });
 
