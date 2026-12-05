@@ -210,21 +210,42 @@ public sealed class ScheduledPrivacyTests(PostgresDatabase database, KeycloakRea
             """))[0].Should().Be(0L);
     }
 
-    [Fact]
-    public async Task EnqueueFunction_WritesOnlyTheFixedEventTypeWithAnIdsOnlyPayloadAsync()
+
+    private async Task<int> EnqueueAsync(Guid organizationId, Guid scheduledId, bool gaveUp, DateTimeOffset at, Guid? eventId = null)
     {
-        var organizationId = Guid.CreateVersion7();
-        var eventId = Guid.CreateVersion7();
-        var scheduledId = Guid.CreateVersion7();
         await using var connection = await OpenMaintenanceAsync();
-        await using (var command = new NpgsqlCommand("SELECT messaging.enqueue_scheduled_due($1, $2, $3, $4, now())", connection))
-        {
-            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [eventId] });
-            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [organizationId] });
-            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [scheduledId] });
-            command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [false] });
-            (await command.ExecuteScalarAsync(CancellationToken)).Should().Be(1);
-        }
+        await using var command = new NpgsqlCommand("SELECT messaging.enqueue_scheduled_due($1, $2, $3, $4, $5)", connection);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [eventId ?? Guid.CreateVersion7()] });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [organizationId] });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [scheduledId] });
+        command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [gaveUp] });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = at });
+        return (int)(await command.ExecuteScalarAsync(CancellationToken))!;
+    }
+
+    private Task<Guid> InsertDraftAsync(Guid organizationId, Guid channelId, Guid account, string state)
+    {
+        var id = Guid.CreateVersion7();
+        return ExecuteAsync(
+            """
+            INSERT INTO messaging.scheduled_messages (org_id, id, account_id, conversation_id, text, send_at, status, failure_code, failed_at, claimed_until, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, 'draft', now() - interval '1 minute',
+                CASE WHEN $5 = 'failed' THEN 'failed' ELSE 'pending' END,
+                CASE WHEN $5 = 'failed' THEN 'delivery_failed' END,
+                CASE WHEN $5 = 'failed' THEN '2030-01-01T00:00:00Z'::timestamptz END,
+                CASE WHEN $5 = 'claimed' THEN now() + interval '5 minutes' END, now(), now())
+            """,
+            organizationId, id, account, channelId, state).ContinueWith(_ => id, TaskScheduler.Default);
+    }
+
+    [Fact]
+    public async Task EnqueueFunction_WritesOnlyTheFixedEventTypeWithAnIdsOnlyPayloadForAClaimedDraftAsync()
+    {
+        var (organizationId, channelId, alice, _) = await ChannelWithBobAsync();
+        var claimed = await InsertDraftAsync(organizationId, channelId, alice, "claimed");
+        var eventId = Guid.CreateVersion7();
+
+        (await EnqueueAsync(organizationId, claimed, false, DateTimeOffset.UtcNow, eventId)).Should().Be(1);
 
         var row = await QuerySingleAsync("SELECT event_type, convert_from(payload, 'UTF8') FROM messaging.outbox WHERE id = $1", eventId);
         row[0].Should().Be("messaging.scheduled-message-due.v1");
@@ -232,15 +253,57 @@ public sealed class ScheduledPrivacyTests(PostgresDatabase database, KeycloakRea
             .Should().BeEquivalentTo("event_id", "org_id", "occurred_at", "scheduled_id", "gave_up");
 
         // Mismatched arrays are refused, so nothing half-written stays.
+        await using var connection = await OpenMaintenanceAsync();
         var mismatched = async () =>
         {
             await using var bad = new NpgsqlCommand("SELECT messaging.enqueue_scheduled_due($1, $2, $3, $4, now())", connection);
             bad.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [Guid.CreateVersion7(), Guid.CreateVersion7()] });
             bad.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [organizationId] });
-            bad.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [scheduledId] });
+            bad.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [claimed] });
             bad.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = [false] });
             await bad.ExecuteScalarAsync(CancellationToken);
         };
         await mismatched.Should().ThrowAsync<PostgresException>();
+    }
+
+    [Fact]
+    public async Task EnqueueFunction_WithForgedIdsOrAStateTheJobDidNotCreate_WritesNothingAsync()
+    {
+        var (organizationId, channelId, alice, _) = await ChannelWithBobAsync();
+        var unclaimed = await InsertDraftAsync(organizationId, channelId, alice, "pending");
+        var failed = await InsertDraftAsync(organizationId, channelId, alice, "failed");
+        var claimed = await InsertDraftAsync(organizationId, channelId, alice, "claimed");
+        var now = DateTimeOffset.UtcNow;
+
+        (await EnqueueAsync(organizationId, Guid.CreateVersion7(), false, now)).Should().Be(0, "an unknown draft");
+        (await EnqueueAsync(Guid.CreateVersion7(), claimed, false, now)).Should().Be(0, "another organization");
+        (await EnqueueAsync(organizationId, unclaimed, false, now)).Should().Be(0, "a pending draft the job has not claimed");
+        (await EnqueueAsync(organizationId, claimed, true, now)).Should().Be(0, "a gave-up event for a draft that is not failed");
+        (await EnqueueAsync(organizationId, unclaimed, true, now)).Should().Be(0, "a gave-up event for a pending draft");
+        (await EnqueueAsync(organizationId, failed, true, now)).Should().Be(0, "a gave-up event with another time than the one it failed at");
+        (await EnqueueAsync(organizationId, failed, false, now)).Should().Be(0, "a normal event for a failed draft");
+        (await EnqueueAsync(organizationId, failed, true, DateTimeOffset.Parse("2030-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture))).Should().Be(1);
+        (await QuerySingleAsync("SELECT count(*) FROM messaging.outbox WHERE org_id = $1 AND event_type = 'messaging.scheduled-message-due.v1'", organizationId))[0].Should().Be(1L);
+    }
+
+    [Fact]
+    public async Task Consumer_WithAForgedOrStaleDueEvent_DoesNothingAndNeverWritesAFeedRowAsync()
+    {
+        var (organizationId, channelId, alice, _) = await ChannelWithBobAsync();
+        var unclaimed = await InsertDraftAsync(organizationId, channelId, alice, "pending");
+        var failed = await InsertDraftAsync(organizationId, channelId, alice, "failed");
+        var now = Time.GetUtcNow();
+
+        await DeliverAsync<Backroom.Modules.Messaging.Contracts.ScheduledMessageDue, Backroom.Modules.Messaging.Application.Scheduled.ScheduledMessageDueHandler>(
+            new Backroom.Modules.Messaging.Contracts.ScheduledMessageDue(Guid.CreateVersion7(), organizationId, now, unclaimed, false));
+        await DeliverAsync<Backroom.Modules.Messaging.Contracts.ScheduledMessageDue, Backroom.Modules.Messaging.Application.Scheduled.ScheduledMessageDueHandler>(
+            new Backroom.Modules.Messaging.Contracts.ScheduledMessageDue(Guid.CreateVersion7(), organizationId, now, unclaimed, true));
+        await DeliverAsync<Backroom.Modules.Messaging.Contracts.ScheduledMessageDue, Backroom.Modules.Messaging.Application.Scheduled.ScheduledMessageDueHandler>(
+            new Backroom.Modules.Messaging.Contracts.ScheduledMessageDue(Guid.CreateVersion7(), organizationId, now, failed, true));
+
+        (await MessagesOfAsync(organizationId, channelId, Alice)).Should().BeEmpty();
+        (await StoredStateAsync(unclaimed)).Status.Should().Be("pending");
+        (await FeedAsync(organizationId, alice)).Should().BeEmpty();
+        Publisher.ScheduledChanges.Should().NotContain(change => change.ScheduledId == unclaimed || change.ScheduledId == failed);
     }
 }

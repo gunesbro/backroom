@@ -18,7 +18,8 @@ internal sealed record ScheduledEntry(
     string? FailureCode,
     DateTimeOffset? FailedAt,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? ClaimedUntil = null);
 
 /// <summary>A scheduled message to insert (always <c>pending</c>).</summary>
 internal sealed record NewScheduledMessage(

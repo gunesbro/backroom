@@ -13,7 +13,7 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
 {
     private const string Columns =
-        "id, account_id, conversation_id, thread_root_message_id, reply_to_message_id, also_send_to_channel, text, blocks::text, send_at, status, failure_code, failed_at, created_at, updated_at";
+        "id, account_id, conversation_id, thread_root_message_id, reply_to_message_id, also_send_to_channel, text, blocks::text, send_at, status, failure_code, failed_at, created_at, updated_at, claimed_until";
 
     private const string LockPersonSql = "SELECT pg_advisory_xact_lock(hashtextextended('scheduled:' || $1::text || ':' || $2::text, 18))";
 
@@ -235,7 +235,8 @@ internal sealed class ScheduledStore(DatabaseSession session) : IScheduledStore
                 await reader.IsDBNullAsync(10, cancellationToken) ? null : reader.GetString(10),
                 await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetFieldValue<DateTimeOffset>(11),
                 reader.GetFieldValue<DateTimeOffset>(12),
-                reader.GetFieldValue<DateTimeOffset>(13)));
+                reader.GetFieldValue<DateTimeOffset>(13),
+                await reader.IsDBNullAsync(14, cancellationToken) ? null : reader.GetFieldValue<DateTimeOffset>(14)));
         }
 
         return found;

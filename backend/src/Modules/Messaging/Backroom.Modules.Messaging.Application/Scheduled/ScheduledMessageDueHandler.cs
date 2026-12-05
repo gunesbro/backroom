@@ -36,16 +36,21 @@ internal sealed partial class ScheduledMessageDueHandler(
         ArgumentNullException.ThrowIfNull(integrationEvent);
         var organizationId = integrationEvent.OrgId;
         var locked = await store.LockForDispatchAsync(organizationId, integrationEvent.ScheduledId, cancellationToken);
-        if (integrationEvent.GaveUp && locked is { Status: ScheduledStatus.Failed, FailureCode: ScheduledMessageSender.DeliveryFailed } gaveUp)
+        if (integrationEvent.GaveUp)
         {
-            // The dispatch job gave up on the row (attempts ran out) and marked it; the author is told like for any failure.
-            await AnnounceFailureAsync(organizationId, integrationEvent.EventId, gaveUp, ScheduledMessageSender.DeliveryFailed, cancellationToken);
+            // Only the event the job wrote when it gave up on this very row counts: failed as delivery_failed at the event's own time. Anything else is stale or forged and does nothing.
+            if (locked is { Status: ScheduledStatus.Failed, FailureCode: ScheduledMessageSender.DeliveryFailed, FailedAt: { } failedAt } gaveUp
+                && (failedAt - integrationEvent.OccurredAt).Duration() < TimeSpan.FromMilliseconds(1))
+            {
+                await AnnounceFailureAsync(organizationId, integrationEvent.EventId, gaveUp, ScheduledMessageSender.DeliveryFailed, cancellationToken);
+            }
+
             return;
         }
 
-        if (locked is not { Status: ScheduledStatus.Pending } row)
+        if (locked is not { Status: ScheduledStatus.Pending, ClaimedUntil: not null } row)
         {
-            // Sent, deleted or failed meanwhile (a repeated event, or the author acted first): nothing to do.
+            // Sent, deleted or failed meanwhile (a repeated event, or the author acted first), or never claimed by the job (a forged event): nothing to do.
             return;
         }
 

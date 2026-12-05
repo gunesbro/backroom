@@ -31,16 +31,20 @@ internal sealed class AddScheduledMessages : Migration
 
     // The only way the maintenance role writes the outbox (ADR 0010, "Later addition (Phase 2 step 18)"). The event type is fixed and the payload is built here from
     // ids, so the role cannot write any other event or any content. The function runs as its owner, which is subject to the forced row-level security of the outbox:
-    // it sets the organization of each row transaction-locally and restores the previous value. At most 1,000 rows per call.
+    // it sets the organization of each row transaction-locally and restores the previous value. A row is written only for a draft that exists in that organization and is in the state the
+    // job has just put it in (pending with a live claim, or failed as delivery_failed at the call's time for a gave-up event); anything else is skipped, so a caller with EXECUTE cannot
+    // enqueue events for arbitrary ids. It returns the number of rows written. At most 1,000 rows per call.
     private const string EnqueueFunctionSql = """
         CREATE FUNCTION messaging.enqueue_scheduled_due(p_event_ids uuid[], p_org_ids uuid[], p_scheduled_ids uuid[], p_gave_up boolean[], p_at timestamptz)
         RETURNS integer
         LANGUAGE plpgsql
         SECURITY DEFINER
         SET search_path = pg_catalog, pg_temp
-        AS $$
+        AS $fn$
         DECLARE
             n integer := coalesce(cardinality(p_event_ids), 0);
+            written integer := 0;
+            claimed boolean;
             previous text := current_setting('app.org_id', true);
         BEGIN
             IF n > 1000 OR n <> coalesce(cardinality(p_org_ids), 0) OR n <> coalesce(cardinality(p_scheduled_ids), 0) OR n <> coalesce(cardinality(p_gave_up), 0)
@@ -49,17 +53,28 @@ internal sealed class AddScheduledMessages : Migration
             END IF;
             FOR i IN 1..n LOOP
                 PERFORM pg_catalog.set_config('app.org_id', p_org_ids[i]::text, true);
+                -- Only for a draft that exists in that organization (the owner sees it under the forced policy) and is in the state the job has just put it in: pending with a
+                -- claim that outlasts this call, or, for a gave-up event, failed as delivery_failed at this very time. Anything else is skipped.
+                IF coalesce(p_gave_up[i], false) THEN
+                    claimed := EXISTS (SELECT 1 FROM messaging.scheduled_messages s WHERE s.org_id = p_org_ids[i] AND s.id = p_scheduled_ids[i]
+                        AND s.status = 'failed' AND s.failure_code = 'delivery_failed' AND s.failed_at = p_at);
+                ELSE
+                    claimed := EXISTS (SELECT 1 FROM messaging.scheduled_messages s WHERE s.org_id = p_org_ids[i] AND s.id = p_scheduled_ids[i]
+                        AND s.status = 'pending' AND s.claimed_until IS NOT NULL AND s.claimed_until > p_at);
+                END IF;
+                CONTINUE WHEN NOT claimed;
                 INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at)
                 VALUES (
                     p_event_ids[i], p_org_ids[i], 'messaging.scheduled-message-due.v1',
                     pg_catalog.convert_to(pg_catalog.jsonb_build_object(
                         'event_id', p_event_ids[i], 'org_id', p_org_ids[i], 'occurred_at', p_at, 'scheduled_id', p_scheduled_ids[i], 'gave_up', coalesce(p_gave_up[i], false))::text, 'UTF8'),
                     p_at);
+                written := written + 1;
             END LOOP;
             PERFORM pg_catalog.set_config('app.org_id', coalesce(previous, ''), true);
-            RETURN n;
+            RETURN written;
         END
-        $$;
+        $fn$;
 
         REVOKE ALL ON FUNCTION messaging.enqueue_scheduled_due(uuid[], uuid[], uuid[], boolean[], timestamptz) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION messaging.enqueue_scheduled_due(uuid[], uuid[], uuid[], boolean[], timestamptz) TO backroom_maintenance;
