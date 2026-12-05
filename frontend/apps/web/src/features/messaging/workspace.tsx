@@ -470,39 +470,6 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
       dismissSidebarError,
     ],
   );
-  // The personal sidebar (Phase 2 step 17): sections and prefs; off (or refused by the cell) it is the plain lists.
-  const sidebarSections = useSidebarSections(api, orgId, config.sidebarPrefsEnabled);
-  const sidebarActions = useSidebarActions(api, orgId);
-  const { clearError: dismissSidebarError } = sidebarActions;
-  const describeConversation = useCallback(
-    (conversation: Channel) =>
-      directMessages && isDirectKind(conversation.kind)
-        ? directMessages.describe(conversation)
-        : { title: conversation.name, people: undefined },
-    [directMessages],
-  );
-  const personal = useMemo<PersonalSidebar | undefined>(
-    () =>
-      config.sidebarPrefsEnabled && !sidebarSections.unavailable
-        ? {
-            sections: sidebarSections.sections,
-            conversations: channels.channels,
-            describe: describeConversation,
-            actions: sidebarActions.actions,
-            error: sidebarActions.error,
-            onDismissError: dismissSidebarError,
-          }
-        : undefined,
-    [
-      sidebarSections.sections,
-      sidebarSections.unavailable,
-      channels.channels,
-      describeConversation,
-      sidebarActions.actions,
-      sidebarActions.error,
-      dismissSidebarError,
-    ],
-  );
   // Names of the people in the listed DMs that are not known yet: the next page of members, a few pages at most.
   const {
     hasNextPage: moreMembers,
