@@ -3,6 +3,7 @@ using NpgsqlTypes;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Sidebar;
 using Backroom.Modules.Messaging.Contracts;
 
 namespace Backroom.Modules.Messaging.Infrastructure;
@@ -115,73 +116,22 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         WHERE c.org_id = $1 AND c.id = opened.conversation_id
         """;
 
+    // The person's prefs of the conversation go with the membership (personal data minimization; a rejoin starts with defaults, docs/contracts/phase-2.md,
+    // "Server details (step 17)"): the data-modifying CTE runs whether or not the main statement reads it.
     private const string CloseSql = """
         WITH closed AS (
             UPDATE messaging.conversation_members SET left_at = $4
             WHERE conversation_id = $2 AND account_id = $3 AND org_id = $1 AND left_at IS NULL
-            RETURNING conversation_id)
+            RETURNING conversation_id),
+        dropped AS (
+            DELETE FROM messaging.conversation_prefs
+            WHERE org_id = $1 AND account_id = $3 AND conversation_id = $2 AND EXISTS (SELECT 1 FROM closed))
         UPDATE messaging.conversations c SET member_count = c.member_count - 1
         FROM closed
         WHERE c.org_id = $1 AND c.id = closed.conversation_id
         """;
 
-    // Newest message first (creation time for a conversation without messages), then id, as a keyset: the person's open
-    // memberships (at most 10,000, from conversation_members_account_idx) are joined by primary key and the top rows kept.
-    private const string ListForAccountSql = """
-        SELECT c.id, c.kind, c.name, c.created_at, COALESCE(c.last_message_at, c.created_at) AS sort_at
-        FROM messaging.conversation_members m
-        JOIN messaging.conversations c ON c.org_id = m.org_id AND c.id = m.conversation_id
-        WHERE m.org_id = $1 AND m.account_id = $2 AND m.left_at IS NULL
-            AND c.archived_at IS NULL AND c.kind <> 'thread'
-            AND (COALESCE(c.last_message_at, c.created_at), c.id) < ($3, $4)
-        ORDER BY sort_at DESC, c.id DESC
-        LIMIT $5
-        """;
-
-    // The same walk and order for the archived ones the person is still a member of ("?archived=true").
-    private const string ListArchivedForAccountSql = """
-        SELECT c.id, c.kind, c.name, c.created_at, COALESCE(c.last_message_at, c.created_at) AS sort_at
-        FROM messaging.conversation_members m
-        JOIN messaging.conversations c ON c.org_id = m.org_id AND c.id = m.conversation_id
-        WHERE m.org_id = $1 AND m.account_id = $2 AND m.left_at IS NULL
-            AND c.archived_at IS NOT NULL AND c.kind <> 'thread'
-            AND (COALESCE(c.last_message_at, c.created_at), c.id) < ($3, $4)
-        ORDER BY sort_at DESC, c.id DESC
-        LIMIT $5
-        """;
-
-    // The same walk and order as ListForAccountSql (archived or not by $6); then, for the rows of the page only, the account's read state
-    // (a primary-key probe; without a row the position where its membership started) and the unread count, capped at 100 (docs/adr/0011).
-    // The count runs only when the newest message is after the read position, on messages_unread_idx (conversation_id, seq) INCLUDE
-    // (author_account_id, org_id) WHERE deleted_at IS NULL: an index-only range scan from the read position, at most 100 rows past the
-    // account's own ones. The read position is an output column of the limited subquery p on purpose: row-level security keeps an
-    // expression such as COALESCE out of the index condition (it is not known to be leakproof), while a plain column goes in.
-    internal const string ListWithReadStateSql = """
-        SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n
-        FROM (
-            SELECT page.id, page.kind, page.name, page.created_at, page.sort_at, page.last_message_seq,
-                COALESCE(r.last_read_seq, page.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version
-            FROM (
-                SELECT c.id, c.kind, c.name, c.created_at, COALESCE(c.last_message_at, c.created_at) AS sort_at, c.last_message_seq, m.joined_seq
-                FROM messaging.conversation_members m
-                JOIN messaging.conversations c ON c.org_id = m.org_id AND c.id = m.conversation_id
-                WHERE m.org_id = $1 AND m.account_id = $2 AND m.left_at IS NULL
-                    AND (c.archived_at IS NOT NULL) = $6 AND c.kind <> 'thread'
-                    AND (COALESCE(c.last_message_at, c.created_at), c.id) < ($3, $4)
-                ORDER BY sort_at DESC, c.id DESC
-                LIMIT $5) AS page
-            LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = page.id
-            ORDER BY page.sort_at DESC, page.id DESC
-            LIMIT $5) AS p
-        CROSS JOIN LATERAL (
-            SELECT count(*)::integer AS n FROM (
-                SELECT 1 FROM messaging.messages x
-                WHERE x.conversation_id = p.id AND x.seq > p.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2
-                ORDER BY x.seq
-                LIMIT 100) AS capped
-            WHERE p.last_message_seq > p.last_read_seq) AS unread
-        ORDER BY p.sort_at DESC, p.id DESC
-        """;
+    // The list statement is built by ConversationListSql (docs/contracts/phase-2.md, "Server details (step 17)").
 
     // The other open members of a DM or group DM (at most 8, by account id), read for the rows of a limited page only: the lateral runs once per
     // row of the outer query, which is the page, and each probe walks the primary key (conversation_id, account_id) of conversation_members.
@@ -202,18 +152,6 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         ORDER BY pm.account_id
         LIMIT 8
         """;
-
-    // The page statements again with the participants: the limited page is a subquery, so the lateral is evaluated for its rows only. The
-    // participants are the last column.
-    private const string WithParticipantsHead = "SELECT q.*, parts.ids FROM (";
-
-    private const string WithParticipantsTail = ") AS q" + ParticipantsLateral + " ORDER BY q.sort_at DESC, q.id DESC";
-
-    internal const string ListForAccountWithParticipantsSql = WithParticipantsHead + ListForAccountSql + WithParticipantsTail;
-
-    private const string ListArchivedForAccountWithParticipantsSql = WithParticipantsHead + ListArchivedForAccountSql + WithParticipantsTail;
-
-    internal const string ListWithReadStateAndParticipantsSql = WithParticipantsHead + ListWithReadStateSql + WithParticipantsTail;
 
     // One conversation as the list shows it, for the opener of a DM: the caller's open membership, the read state (the position where the
     // membership started without a row) and the capped unread count only with the flag ($4), the participants for a DM kind.
@@ -419,39 +357,60 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
-    public async Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(
-        Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The statement is built from fixed text by ConversationListSql; every value is a parameter.")]
+    public async Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(ConversationListQuery query, CancellationToken cancellationToken)
     {
-        var sql = (withReadState, archived, withParticipants) switch
+        ArgumentNullException.ThrowIfNull(query);
+        var built = ConversationListSql.For(ConversationListSql.ShapeOf(query));
+        await using var command = new NpgsqlCommand(built.Sql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = query.OrganizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = query.AccountId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = query.AfterSortAt });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = query.AfterId });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = query.Count });
+        if (built.NowParameter != 0)
         {
-            (true, _, true) => ListWithReadStateAndParticipantsSql,
-            (true, _, false) => ListWithReadStateSql,
-            (false, true, true) => ListArchivedForAccountWithParticipantsSql,
-            (false, true, false) => ListArchivedForAccountSql,
-            (false, false, true) => ListForAccountWithParticipantsSql,
-            (false, false, false) => ListForAccountSql,
-        };
-        await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
-        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
-        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = afterSortAt });
-        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = afterId });
-        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
-        if (withReadState)
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = query.Now });
+        }
+
+        if (built.KindParameter != 0)
         {
-            command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = archived });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = query.Kind! });
+        }
+
+        if (built.ParticipantsParameter != 0)
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. query.ParticipantIds!] });
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var found = new List<ConversationEntry>(Math.Min(count, 101));
+        var found = new List<ConversationEntry>(Math.Min(query.Count, 101));
         while (await reader.ReadAsync(cancellationToken))
         {
             var kind = reader.GetString(1);
+            var ordinal = 5;
+            UnreadState? unread = null;
+            if (query.WithReadState)
+            {
+                unread = new UnreadState(reader.GetInt64(ordinal), reader.GetInt64(ordinal + 1), reader.GetInt32(ordinal + 2));
+                ordinal += 3;
+            }
+
+            ConversationPrefs? prefs = null;
+            if (query.WithPrefs)
+            {
+                var forever = reader.GetBoolean(ordinal + 4);
+                prefs = new ConversationPrefs(
+                    reader.IsDBNull(ordinal) ? null : reader.GetGuid(ordinal), reader.GetBoolean(ordinal + 1), reader.GetBoolean(ordinal + 2),
+                    reader.IsDBNull(ordinal + 3) ? null : reader.GetFieldValue<DateTimeOffset>(ordinal + 3), forever, reader.GetBoolean(ordinal + 5));
+            }
+
             found.Add(new ConversationEntry(
                 reader.GetGuid(0), kind, reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.GetFieldValue<DateTimeOffset>(3), reader.GetFieldValue<DateTimeOffset>(4),
-                withReadState ? new UnreadState(reader.GetInt64(5), reader.GetInt64(6), reader.GetInt32(7)) : null,
-                withParticipants ? ReadParticipants(reader, reader.FieldCount - 1, kind) : null));
+                unread,
+                query.WithParticipants ? ReadParticipants(reader, reader.FieldCount - 1, kind) : null,
+                prefs));
         }
 
         return found;

@@ -34,8 +34,8 @@ public sealed class DirectMessageQueryTests(PostgresDatabase database, KeycloakR
 
         foreach (var (name, sql, readState) in new[]
         {
-            ("list", ConversationStore.ListForAccountWithParticipantsSql, false),
-            ("list with read state", ConversationStore.ListWithReadStateAndParticipantsSql, true),
+            ("list", ConversationListSql.For(new ListShape(false, false, true, false, null, false, false)).Sql, false),
+            ("list with read state", ConversationListSql.For(new ListShape(false, true, true, false, null, false, false)).Sql, true),
         })
         {
             var plan = await RunAsync(organizationId, reader, sql, readState, explain: true);
@@ -81,11 +81,6 @@ public sealed class DirectMessageQueryTests(PostgresDatabase database, KeycloakR
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MaxValue });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
-        if (readState)
-        {
-            command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = false });
-        }
-
         var output = new StringBuilder();
         var rows = 0;
         var withParticipants = 0;

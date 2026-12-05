@@ -131,6 +131,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Features__ActivityFeed", "true")
         // Forwarding messages (docs/contracts/phase-2.md, flow 2; step 16): behind a flag; on in development (the worker needs it too).
         .WithEnvironment("Features__Forwarding", "true")
+        // Personal sidebar sections, conversation prefs and the list filters (docs/contracts/phase-2.md, flow 1; step 17): behind a flag; on in development.
+        .WithEnvironment("Features__SidebarPrefs", "true")
         // Typing indicator (docs/contracts/phase-2.md, flow 2; step 10): the hub method is behind a flag; on in development.
         .WithEnvironment("Features__Typing", "true")
         .WithWebOrigins()

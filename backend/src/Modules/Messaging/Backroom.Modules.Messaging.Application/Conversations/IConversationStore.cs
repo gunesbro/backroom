@@ -19,14 +19,12 @@ internal interface IConversationStore
     Task<bool> CloseMembershipAsync(Guid organizationId, Guid conversationId, Guid accountId, DateTimeOffset leftAt, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The account's conversations (open membership, no threads): the ones that are not archived, or with
-    /// <paramref name="archived"/> only the archived ones; after the row <paramref name="afterSortAt"/>, <paramref name="afterId"/> in the order newest message first (creation time when there is none), then id descending,
-    /// at most <paramref name="count"/>. With <paramref name="withReadState"/> each entry also carries the account's read state and unread count
-    /// (one statement: the page first, then one capped count per conversation of the page). With <paramref name="withParticipants"/> the entry of a DM or group DM
-    /// also carries the other open members (at most 8), read for the page's rows in the same statement.
+    /// The account's conversations (open membership, no threads) as described by <paramref name="query"/>, newest message first (creation time when there is none),
+    /// then id descending, after the query's keyset row, at most its count, in one statement: with the read state each entry carries the account's read state and
+    /// capped unread count (the page first, then one capped count per row of the page), with the prefs its prefs (joined in the same statement), with participants the
+    /// other open members of a DM or group DM (at most 8).
     /// </summary>
-    Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(
-        Guid organizationId, Guid accountId, bool archived, DateTimeOffset afterSortAt, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ConversationEntry>> ListForAccountAsync(ConversationListQuery query, CancellationToken cancellationToken);
 
     /// <summary>The accounts among <paramref name="accountIds"/> that may read the conversation (<see cref="ConversationAccess.CanRead"/>), in one statement.</summary>
     Task<IReadOnlyList<Guid>> FilterReadersAsync(Guid organizationId, Guid conversationId, IReadOnlyCollection<Guid> accountIds, CancellationToken cancellationToken);

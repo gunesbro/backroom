@@ -6,6 +6,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Sidebar;
 using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Messaging.Contracts;
 
@@ -32,6 +33,8 @@ internal sealed partial class SyncService(
     ReadStateFeature readState,
     ThreadsFeature threadsFeature,
     DirectMessagesFeature directMessages,
+    ISidebarStore sidebar,
+    SidebarPrefsFeature sidebarPrefs,
     TimeProvider timeProvider,
     ILogger<SyncService> logger)
 {
@@ -152,12 +155,14 @@ internal sealed partial class SyncService(
 
         var found = await sync.ListConversationsAsync(organizationId, accountId, afterId, pageSize + 1, readState.Enabled, withParticipants: false, cancellationToken);
         var hasNext = found.Count > pageSize;
-        var page = hasNext ? found.Take(pageSize).ToList() : found;
+        var page = await WithPrefsAsync(organizationId, accountId, hasNext ? found.Take(pageSize).ToList() : found, cancellationToken);
         var pageFlags = await sync.GetFlagsAsync(organizationId, began, cancellationToken);
         LogDelta(logger, organizationId, accountId, activity.Count, skipped, page.Count, last: !hasNext);
         return hasNext
             ? new DeltaPage(epoch, activity, page, SyncTokens.Encode(new DeltaToken(epoch, true, cursor, page[^1].Id)), null, pageFlags)
-            : new DeltaPage(epoch, activity, page, null, SyncTokens.EncodeCursor(epoch, cursor), pageFlags);
+            : new DeltaPage(
+                epoch, activity, page, null, SyncTokens.EncodeCursor(epoch, cursor), pageFlags,
+                sidebarPrefs.Enabled ? SidebarService.WithDefaults(await sidebar.ListSectionsAsync(organizationId, accountId, cancellationToken)) : null);
     }
 
     /// <summary><c>GET .../sync/snapshot?after=&amp;limit=</c>.</summary>
@@ -208,8 +213,9 @@ internal sealed partial class SyncService(
         var found = await sync.ListConversationsAsync(
             organizationId, accountId, afterId, pageSize + 1, readState.Enabled, directMessages.Enabled, cancellationToken);
         var hasNext = found.Count > pageSize;
-        var page = hasNext ? found.Take(pageSize).ToList() : found;
+        var page = await WithPrefsAsync(organizationId, accountId, hasNext ? found.Take(pageSize).ToList() : found, cancellationToken);
         IReadOnlyList<FollowedThread>? followed = null;
+        IReadOnlyList<SidebarSection>? sections = null;
         IReadOnlyList<OpenMention>? mentions = null;
         if (first)
         {
@@ -217,6 +223,11 @@ internal sealed partial class SyncService(
             {
                 followed = await threads.ListFollowedAsync(
                     organizationId, accountId, DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), MaxFollowedThreads, unreadOnly: true, cancellationToken);
+            }
+
+            if (sidebarPrefs.Enabled)
+            {
+                sections = SidebarService.WithDefaults(await sidebar.ListSectionsAsync(organizationId, accountId, cancellationToken));
             }
 
             if (readState.Enabled)
@@ -228,7 +239,23 @@ internal sealed partial class SyncService(
         LogSnapshot(logger, organizationId, accountId, first, page.Count, followed?.Count ?? 0, mentions?.Count ?? 0);
         var cursor = SyncTokens.EncodeCursor(epoch, cursorSeq);
         return new SnapshotPage(
-            epoch, cursor, page, hasNext ? SyncTokens.Encode(new SnapshotToken(epoch, cursorSeq, page[^1].Id)) : null, followed, mentions);
+            epoch, cursor, page, hasNext ? SyncTokens.Encode(new SnapshotToken(epoch, cursorSeq, page[^1].Id)) : null, followed, mentions, sections);
+    }
+
+    // The person's own prefs of the page's conversations, in one more statement (never one per row); the same `ToPrefs` as the list, so hidden and muted agree.
+    private async Task<IReadOnlyList<SyncConversation>> WithPrefsAsync(
+        Guid organizationId, Guid accountId, IReadOnlyList<SyncConversation> page, CancellationToken cancellationToken)
+    {
+        if (!sidebarPrefs.Enabled)
+        {
+            return page;
+        }
+
+        var stored = page.Count == 0
+            ? new Dictionary<Guid, StoredPrefs>()
+            : await sidebar.GetPrefsAsync(organizationId, accountId, [.. page.Select(item => item.Id)], cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        return [.. page.Select(item => item with { Prefs = stored.TryGetValue(item.Id, out var row) ? row.ToPrefs(item.LastMessageSeq, now) : ConversationPrefs.Default })];
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -17,6 +18,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Forwarding;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Sidebar;
 using Backroom.Modules.Messaging.Application.Sync;
 using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Permissions.Contracts;
@@ -36,6 +38,9 @@ public static class MessagingEndpoints
 
     /// <summary>An epoch of 32 characters, two numbers and a mode, plus the JSON around them.</summary>
     private const long MaxReadStateRequestBytes = 1024;
+
+    /// <summary>A prefs body (four small fields) or a section body (a name of 80 characters at up to four bytes each in UTF-8 or more escaped, and a few numbers), plus the JSON around them.</summary>
+    private const long MaxSidebarRequestBytes = 4 * 1024;
 
     public static IEndpointRouteBuilder MapMessagingEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -110,6 +115,27 @@ public static class MessagingEndpoints
             .RequireRateLimiting(MarkAllReadRateLimitPolicy.Name)
             .WithMetadata(new RequestSizeLimitAttribute(MaxReadStateRequestBytes));
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/messages/{messageId:guid}/seen", SeenAsync).InOrganization();
+        // Sidebar prefs and sections (behind Features:SidebarPrefs): personal, 60 writes a minute per account and organization.
+        endpoints.MapPut("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/prefs", SetPrefsAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name)
+            .WithMetadata(new RequestSizeLimitAttribute(MaxSidebarRequestBytes));
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sidebar/sections", ListSectionsAsync).InOrganization();
+        endpoints.MapPost("/api/v1/orgs/{orgId:guid}/sidebar/sections", CreateSectionAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name)
+            .WithMetadata(new RequestSizeLimitAttribute(MaxSidebarRequestBytes));
+        endpoints.MapPatch("/api/v1/orgs/{orgId:guid}/sidebar/sections/{sectionId}", UpdateSectionAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name)
+            .WithMetadata(new RequestSizeLimitAttribute(MaxSidebarRequestBytes));
+        endpoints.MapDelete("/api/v1/orgs/{orgId:guid}/sidebar/sections/{sectionId}", DeleteSectionAsync)
+            .PublishLiveEventsAfterCommit()
+            .InOrganization()
+            .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name);
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync", SyncDeltaAsync).InOrganization();
         // One REPEATABLE READ snapshot for the whole request (before InOrganization, which begins the unit of work).
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync/snapshot", SyncSnapshotAsync).WithRepeatableRead().InOrganization();
@@ -177,6 +203,7 @@ public static class MessagingEndpoints
             options.AddPolicy<string, ReactionRateLimitPolicy>(ReactionRateLimitPolicy.Name);
             options.AddPolicy<string, MessagePinRateLimitPolicy>(MessagePinRateLimitPolicy.Name);
             options.AddPolicy<string, MarkAllReadRateLimitPolicy>(MarkAllReadRateLimitPolicy.Name);
+            options.AddPolicy<string, SidebarWriteRateLimitPolicy>(SidebarWriteRateLimitPolicy.Name);
         });
     }
 
@@ -291,16 +318,18 @@ public static class MessagingEndpoints
     }
 
     private static async Task<IResult> ListConversationsAsync(
-        bool? archived, string? after, int? limit, ICurrentAccount account, ConversationService conversations, HttpContext httpContext, CancellationToken cancellationToken)
+        bool? archived, string? after, int? limit, string? filter, string? kind, string? q,
+        ICurrentAccount account, ConversationService conversations, HttpContext httpContext, CancellationToken cancellationToken)
     {
-        var result = await conversations.ListAsync(account.AccountId, archived ?? false, after, limit, cancellationToken);
+        var result = await conversations.ListAsync(account.AccountId, archived ?? false, after, limit, filter, kind, q, cancellationToken);
         return IsEpochUnconfirmed(result)
             ? EpochUnconfirmed(httpContext)
             : result.ToHttpResult(page => TypedResults.Ok(new ConversationsResponse(
                 [.. page.Items.Select(item => new ConversationResponse(
                     item.Id, item.Kind, item.Name, item.CreatedAt,
                     item.ReadState is { } state ? new ConversationReadStateResponse(state.LastReadSeq, state.Version, state.UnreadCount) : null,
-                    item.ParticipantAccountIds))],
+                    item.ParticipantAccountIds,
+                    ToResponse(item.Prefs)))],
                 page.Next,
                 page.Epoch)));
     }
@@ -329,11 +358,12 @@ public static class MessagingEndpoints
             : result.ToHttpResult(page => TypedResults.Ok(new SyncDeltaResponse(
                 page.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 [.. page.Activity.Select(row => new SyncActivityResponse(row.FeedSeq, row.Kind, row.ConversationId, row.MessageId, row.ActorAccountId, row.CreatedAt))],
-                [.. page.Conversations.Select(item => new SyncConversationResponse(item.Id, item.Kind, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState)))],
+                [.. page.Conversations.Select(item => new SyncConversationResponse(item.Id, item.Kind, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState), ToResponse(item.Prefs)))],
                 page.Next,
                 page.Cursor,
                 page.Flags.Pending,
-                page.Flags.Degraded)));
+                page.Flags.Degraded,
+                SectionsOnSync.Of(page.Sections))));
     }
 
     private static async Task<IResult> SyncSnapshotAsync(
@@ -346,15 +376,41 @@ public static class MessagingEndpoints
                 page.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 page.Cursor,
                 [.. page.Conversations.Select(item => new SnapshotConversationResponse(
-                    item.Id, item.Kind, item.Name, item.CreatedAt, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState), item.ParticipantAccountIds))],
+                    item.Id, item.Kind, item.Name, item.CreatedAt, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState), item.ParticipantAccountIds,
+                    ToResponse(item.Prefs)))],
                 page.Next,
                 page.FollowedThreads is null
                     ? null
                     : [.. page.FollowedThreads.Select(item => new FollowedThreadResponse(
                         item.ThreadId, item.ConversationId, item.RootMessageId, item.ReplyCount, item.LastReplyAt,
                         new ConversationReadStateResponse(item.ReadState.LastReadSeq, item.ReadState.Version, item.ReadState.UnreadCount)))],
-                page.OpenMentions is null ? null : [.. page.OpenMentions.Select(mention => new OpenMentionResponse(mention.ConversationId, mention.MessageId, mention.Seq))])));
+                page.OpenMentions is null ? null : [.. page.OpenMentions.Select(mention => new OpenMentionResponse(mention.ConversationId, mention.MessageId, mention.Seq))],
+                SectionsOnSync.Of(page.Sections))));
     }
+
+    private static async Task<IResult> SetPrefsAsync(
+        Guid conversationId, JsonElement body, ICurrentAccount account, SidebarService sidebar, CancellationToken cancellationToken) =>
+        (await sidebar.SetPrefsAsync(account.AccountId, conversationId, body, cancellationToken)).ToHttpResult(prefs => TypedResults.Ok(ToResponse(prefs)));
+
+    private static async Task<IResult> ListSectionsAsync(ICurrentAccount account, SidebarService sidebar, CancellationToken cancellationToken) =>
+        (await sidebar.ListSectionsAsync(account.AccountId, cancellationToken))
+            .ToHttpResult(sections => TypedResults.Ok(new SectionsResponse([.. sections.Select(ToResponse)])));
+
+    private static async Task<IResult> CreateSectionAsync(JsonElement body, ICurrentAccount account, SidebarService sidebar, CancellationToken cancellationToken) =>
+        (await sidebar.CreateSectionAsync(account.AccountId, body, cancellationToken)).ToHttpResult(section => TypedResults.Created((string?)null, ToResponse(section)));
+
+    private static async Task<IResult> UpdateSectionAsync(
+        string sectionId, JsonElement body, ICurrentAccount account, SidebarService sidebar, CancellationToken cancellationToken) =>
+        (await sidebar.UpdateSectionAsync(account.AccountId, sectionId, body, cancellationToken)).ToHttpResult(section => TypedResults.Ok(ToResponse(section)));
+
+    private static async Task<IResult> DeleteSectionAsync(string sectionId, ICurrentAccount account, SidebarService sidebar, CancellationToken cancellationToken) =>
+        (await sidebar.DeleteSectionAsync(account.AccountId, sectionId, cancellationToken)).ToHttpResult();
+
+    internal static PrefsResponse? ToResponse(ConversationPrefs? prefs) =>
+        prefs is null ? null : new PrefsResponse(prefs.Starred, prefs.Muted, SidebarService.MutedUntilText(prefs), prefs.Hidden, prefs.SectionId);
+
+    internal static SectionResponse ToResponse(SidebarSection section) =>
+        new(section.Id, section.Kind, section.Name, section.Position, section.Collapsed, section.Show, section.Sort, section.MaxItems);
 
     private static SyncReadStateResponse? ToResponse(SyncReadState? state) =>
         state is null ? null : new SyncReadStateResponse(state.LastReadSeq, state.Version, state.SeenSeq, state.UnreadCount);

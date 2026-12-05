@@ -239,6 +239,27 @@ export type SeenChanged = {
 /** To the person's own account group after "mark all read": the conversation list is read again. */
 export type ReadStatesReset = { orgId: string; accountId: string; epoch: string };
 
+/** A person's own prefs of one conversation, as the sidebar uses them (`mutedUntil` is an ISO time, "forever" or null). */
+export type SidebarPrefs = {
+  starred: boolean;
+  muted: boolean;
+  mutedUntil: string | null;
+  hidden: boolean;
+  sectionId: string | null;
+};
+
+/** To the person's own account group: their prefs of a conversation changed (docs/contracts/phase-2.md, "Server details (step 17)"). */
+export type ConversationPrefsChanged = {
+  orgId: string;
+  accountId: string;
+  conversationId: string;
+  prefs: SidebarPrefs;
+  epoch: string | null;
+};
+
+/** To the person's own account group: their sidebar sections changed; the client reads `GET /sidebar/sections` again. */
+export type SidebarSectionsChanged = { orgId: string; accountId: string };
+
 export type RealtimeEvents = {
   'MessagePosted.v2': MessagePostedV2;
   ThreadSummaryChanged: ThreadSummaryChanged;
@@ -254,6 +275,8 @@ export type RealtimeEvents = {
   ReadStateChanged: ReadStateChanged;
   SeenChanged: SeenChanged;
   ReadStatesReset: ReadStatesReset;
+  ConversationPrefsChanged: ConversationPrefsChanged;
+  SidebarSectionsChanged: SidebarSectionsChanged;
   UserTyping: UserTyping;
 };
 
@@ -274,6 +297,8 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'ReadStateChanged',
   'SeenChanged',
   'ReadStatesReset',
+  'ConversationPrefsChanged',
+  'SidebarSectionsChanged',
   'UserTyping',
 ];
 

@@ -32,6 +32,12 @@ public interface ILiveEventPublisher
     /// <summary>Sends <c>ReadStatesReset</c> to the account group of the payload's account and to nobody else.</summary>
     Task PublishAsync(ReadStatesResetPayload payload, CancellationToken cancellationToken);
 
+    /// <summary>Sends <c>ConversationPrefsChanged</c> to the account group of the payload's account and to nobody else.</summary>
+    Task PublishAsync(ConversationPrefsChangedPayload payload, CancellationToken cancellationToken);
+
+    /// <summary>Sends <c>SidebarSectionsChanged</c> to the account group of the payload's account and to nobody else.</summary>
+    Task PublishAsync(SidebarSectionsChangedPayload payload, CancellationToken cancellationToken);
+
     /// <summary>
     /// Sends <c>SeenChanged</c> to the account group of <paramref name="recipientAccountId"/> (an author whose messages were seen) and to
     /// nobody else; the payload's own <c>accountId</c> is the reader.

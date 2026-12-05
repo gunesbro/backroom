@@ -15,6 +15,8 @@ public static class LiveEventNames
     public const string ReadStateChanged = "ReadStateChanged";
     public const string SeenChanged = "SeenChanged";
     public const string ReadStatesReset = "ReadStatesReset";
+    public const string ConversationPrefsChanged = "ConversationPrefsChanged";
+    public const string SidebarSectionsChanged = "SidebarSectionsChanged";
     public const string ChannelCreated = "ChannelCreated";
     public const string SessionRevoked = "SessionRevoked";
     public const string PresenceChanged = "PresenceChanged";

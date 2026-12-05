@@ -14,6 +14,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Sidebar;
 using Backroom.Modules.Messaging.Application.Sync;
 using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Messaging.Contracts;
@@ -62,7 +63,10 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new DirectMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[DirectMessagesFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ActivityFeed(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ActivityFeed.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ForwardingFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ForwardingFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new SidebarPrefsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[SidebarPrefsFeature.Flag], out var enabled) && enabled));
         services.TryAddScoped<IFeedStore, FeedStore>();
+        services.TryAddScoped<ISidebarStore, SidebarStore>();
+        services.TryAddScoped<IConversationPrefs, ConversationPrefsReader>();
         services.TryAddScoped<ISyncStore, SyncStore>();
         services.TryAddScoped<FeedPending>();
         services.TryAddScoped<IChannelStore, ChannelStore>();
@@ -84,6 +88,7 @@ public static class MessagingModule
         services.TryAddScoped<ForwardService>();
         services.TryAddScoped<ThreadService>();
         services.TryAddScoped<SyncService>();
+        services.TryAddScoped<SidebarService>();
         return services;
     }
 
