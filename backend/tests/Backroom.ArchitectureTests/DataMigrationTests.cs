@@ -32,6 +32,10 @@ public sealed class DataMigrationTests
     [InlineData("WITH due AS (SELECT id FROM t) UPDATE s.t SET a = 1 FROM due")]
     [InlineData("MERGE INTO s.t USING s.u ON true WHEN MATCHED THEN DELETE")]
     [InlineData("CREATE FUNCTION s.f() RETURNS void LANGUAGE sql AS $fn$ SELECT 1 $fn$; INSERT INTO s.t VALUES (1)")]
+    [InlineData("CREATE FUNCTION s.f() RETURNS void LANGUAGE sql AS $fn$ SELECT 1 $fn$; DO $do$ BEGIN UPDATE s.t SET a = 1; END $do$")]
+    [InlineData("CREATE FUNCTION s.f() RETURNS void LANGUAGE sql AS $fn$ INSERT INTO s.t VALUES (1) $fn$; SELECT s.f()")]
+    [InlineData("SELECT s.erase_everything()")]
+    [InlineData("DO $do$ BEGIN PERFORM s.f(); END $do$")]
     public void FindViolations_WhenPlainSqlChangesData_ReturnsViolation(string sql)
     {
         DataMigrationRules.FindViolations("m", [new SqlOperation { Sql = sql }]).Should().ContainSingle();

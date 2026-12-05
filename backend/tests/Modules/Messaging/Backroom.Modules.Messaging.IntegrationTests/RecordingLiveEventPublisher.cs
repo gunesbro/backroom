@@ -20,6 +20,7 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
     private readonly List<ReadStatesResetPayload> _resets = [];
     private readonly List<ConversationPrefsChangedPayload> _prefs = [];
     private readonly List<SidebarSectionsChangedPayload> _sections = [];
+    private readonly List<SavedChangedPayload> _saved = [];
     private readonly List<ScheduledChangedPayload> _scheduled = [];
     private readonly List<(Guid Recipient, SeenChangedPayload Payload)> _seen = [];
 
@@ -270,6 +271,26 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
         lock (_lock)
         {
             _prefs.Add(payload);
+        }
+    }
+
+    public IReadOnlyList<SavedChangedPayload> SavedChanges
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _saved];
+            }
+        }
+    }
+
+    public async Task PublishAsync(SavedChangedPayload payload, CancellationToken cancellationToken)
+    {
+        await BeforeAsync();
+        lock (_lock)
+        {
+            _saved.Add(payload);
         }
     }
 

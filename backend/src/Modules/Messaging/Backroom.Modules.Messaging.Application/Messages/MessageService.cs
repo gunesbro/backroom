@@ -11,6 +11,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Saved;
 using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Messaging.Contracts;
 using Backroom.Modules.Organization.Contracts;
@@ -46,6 +47,8 @@ internal sealed partial class MessageService(
     MessageReply messageReply,
     MessageReactions messageReactions,
     MessagePins messagePins,
+    ISavedStore savedItems,
+    SavedItemsFeature savedFeature,
     ReadStateService readStateService,
     ThreadsFeature threads,
     FeedPending feedPending,
