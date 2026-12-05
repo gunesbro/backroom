@@ -235,3 +235,11 @@ Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md), "S
 - Deactivating an organization member closes no memberships today, so their prefs stay until the membership closes; a deactivated account cannot read them.
 - Measured (1,000 memberships, 150 messages each, application role, 30 runs): the list page p95 4.4 ms before and 4.9 ms with the prefs join; filters and `q` 4.0 to 4.7 ms. No plan reads `messages` sequentially.
 - Tests: `SidebarPrefsTests`, `SidebarSectionsTests`, `SidebarListTests` (including `tr-TR` names), `SidebarSyncTests`, `SidebarFlagTests`, `SidebarReadStateOffTests`, `SidebarPrivacyTests` (tagged `Privacy`), `SidebarListQueryTests` (plans and timings, no-match scenarios included), `SidebarReviewFixTests`; Organization's `NameSearchTests`.
+
+## Scheduled messages (Phase 2 step 18)
+
+- Behind `Features:ScheduledMessages` (off by default; the dispatch job and the due consumer register only with it, `AddMessagingScheduledConsumers`; the retention job always runs). Contract: "Server details (step 18, scheduled messages and off-hours)" in phase-2.md. Owns `scheduled_messages` (migration `20261208120000_AddScheduledMessages`, forced RLS); only the author ever reads or changes a row, no role sees another person's draft.
+- Routes: list (keyset by `sendAt`), create, get, patch, delete, send-now (`ScheduledEndpoints`, `ScheduledMessageService`). Only `pending` and `failed` rows exist; a sent or deleted draft leaves no row.
+- Dispatch: `ScheduledDispatchJob` (maintenance role, claims due rows with `FOR UPDATE SKIP LOCKED`, a lease and an attempts cap; writes `messaging.scheduled-message-due.v1` with ids only to the outbox). `ScheduledMessageDueHandler` sends as the author through `MessageService` with `clientMessageId` = row id, in a savepoint; a refusal marks the draft failed and writes a `scheduled_failed` feed row. `ScheduledRetentionJob` deletes failed drafts after 7 days. Content is never logged.
+- Off-hours: `RecipientHoursService` (`GET dms/{id}/recipient-hours`, behind `Features:DirectMessages`) uses `IAccountTimeZones` (Presence.Contracts; Messaging registers a fallback that knows no zone, Presence replaces it). The answer never carries the zone.
+- Live: `ScheduledChanged` to the author's own account group only. Depends additionally on Presence.Contracts.

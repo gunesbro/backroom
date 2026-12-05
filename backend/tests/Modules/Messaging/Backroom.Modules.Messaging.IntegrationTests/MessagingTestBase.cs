@@ -87,6 +87,9 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
     /// <summary><c>Features:SidebarPrefs</c> for the cell of this test class.</summary>
     protected virtual bool SidebarPrefsEnabled => false;
 
+    /// <summary><c>Features:ScheduledMessages</c> for the cell of this test class (the dispatch consumer is registered always; the flag guards the endpoints).</summary>
+    protected virtual bool ScheduledMessagesEnabled => false;
+
     /// <summary>
     /// <c>Messaging:RateLimits:SendsPerWindow</c> for the cell of this test class. Raised by default, because many tests send more than
     /// the contract's 20 messages in 10 seconds; <c>null</c> keeps the contract's value (<see cref="SendRateLimitTests"/>).
@@ -105,7 +108,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
 
     protected IServiceProvider Services => _cell.Services;
 
-    public async ValueTask InitializeAsync()
+    public virtual async ValueTask InitializeAsync()
     {
         await MessagingSchema.MigrateOnceAsync(database, CancellationToken);
         _cellId = await keycloak.CreateCellScopeAsync();
@@ -135,6 +138,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Configuration["Features:ActivityFeed"] = ActivityFeedEnabled ? "true" : "false";
         builder.Configuration["Features:Forwarding"] = ForwardingEnabled ? "true" : "false";
         builder.Configuration["Features:SidebarPrefs"] = SidebarPrefsEnabled ? "true" : "false";
+        builder.Configuration["Features:ScheduledMessages"] = ScheduledMessagesEnabled ? "true" : "false";
         if (SendsPerWindow is { } sendsPerWindow)
         {
             builder.Configuration["Messaging:RateLimits:SendsPerWindow"] = sendsPerWindow.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -149,6 +153,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Services.AddMessaging();
         builder.Services.AddMessagingFeedConsumers();
         builder.Services.AddMessagingForwardConsumers();
+        builder.Services.AddMessagingScheduledConsumers();
         builder.Services.AddMessagingEndpoints();
         ConfigureCellServices(builder.Services);
         // Development would throw on a bad query string before the filters; production answers through them.

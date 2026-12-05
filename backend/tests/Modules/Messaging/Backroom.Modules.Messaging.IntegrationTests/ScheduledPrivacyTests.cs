@@ -1,0 +1,167 @@
+using System.Net;
+using AwesomeAssertions;
+using Backroom.Testing.Keycloak;
+using Backroom.Testing.Postgres;
+
+namespace Backroom.Modules.Messaging.IntegrationTests;
+
+/// <summary>
+/// Privacy rules of scheduled messages and the off-hours check (docs/contracts/phase-2.md, "Server details (step 18)"; CLAUDE.md, "Privacy rules"): only the author sees or
+/// changes a scheduled message, no role changes that, content never reaches events, feed rows, live events or logs, and the time zone of a person is never
+/// part of an answer.
+/// </summary>
+[Collection(CellCollection.Name)]
+[Trait("Category", "Privacy")]
+public sealed class ScheduledPrivacyTests(PostgresDatabase database, KeycloakRealm keycloak) : ScheduledTestBase(database, keycloak)
+{
+    private const string Marker = "Quiet-Draft-Marker";
+
+    [Fact]
+    public async Task ScheduledMessage_OfAnotherPerson_IsUnreachableThroughEveryRouteIncludingForOwnerAndAdminAsync()
+    {
+        // Alice owns the organization, Bob is an admin; the draft is a third person's.
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, "admin");
+        var channelId = await CreateChannelAsync(organizationId, Alice, "General");
+        var author = await AddSilentMemberAsync(organizationId);
+        await ExecuteAsync("INSERT INTO messaging.conversation_members (org_id, conversation_id, account_id, role, joined_seq, added_by, joined_at) SELECT org_id, id, $2, 'member', 0, $2, now() FROM messaging.conversations WHERE id = $1", channelId, author);
+        var id = Guid.CreateVersion7();
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.scheduled_messages (org_id, id, account_id, conversation_id, text, send_at, status, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, now() + interval '2 days', 'pending', now(), now())
+            """,
+            organizationId, id, author, channelId, Marker);
+
+        foreach (var username in new[] { Alice, Bob })
+        {
+            (await ListedIdsAsync(organizationId, username)).Should().BeEmpty();
+            using var get = await GetAsync($"/api/v1/orgs/{organizationId}/scheduled-messages/{id}", username);
+            using var patch = await PatchScheduledAsync(organizationId, id, username, new { text = "hijacked" });
+            using var delete = await DeleteScheduledAsync(organizationId, id, username);
+            using var sendNow = await SendNowScheduledAsync(organizationId, id, username);
+            using var unknown = await GetAsync($"/api/v1/orgs/{organizationId}/scheduled-messages/{Guid.NewGuid()}", username);
+            foreach (var response in new[] { get, patch, delete, sendNow })
+            {
+                response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+                (await ErrorCodeAsync(response)).Should().Be("messaging.scheduled_not_found");
+                (await response.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain(Marker);
+            }
+
+            (await ErrorCodeAsync(unknown)).Should().Be("messaging.scheduled_not_found");
+        }
+
+        (await QuerySingleAsync("SELECT text FROM messaging.scheduled_messages WHERE id = $1", id))[0].Should().Be(Marker);
+        (await MessagesOfAsync(organizationId, channelId, Alice)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ScheduledMessage_WithoutAToken_IsRefusedAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var id = (await ScheduledAsync(organizationId, Alice, channelId, Marker, TimeSpan.FromHours(1)))["id"]!.GetValue<Guid>();
+
+        using var list = await ListScheduledAsync(organizationId, null);
+        using var create = await ScheduleAsync(organizationId, null, new { conversationId = channelId, text = "x", sendAt = At(TimeSpan.FromHours(1)) });
+        using var delete = await DeleteScheduledAsync(organizationId, id, null);
+
+        list.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        create.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        delete.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task ScheduledMessage_InAnotherOrganization_IsUnreachableAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var id = (await ScheduledAsync(organizationId, Alice, channelId, Marker, TimeSpan.FromHours(1)))["id"]!.GetValue<Guid>();
+        var otherOrganization = await ProvisionForAsync(Alice);
+
+        using var get = await GetAsync($"/api/v1/orgs/{otherOrganization}/scheduled-messages/{id}", Alice);
+        using var patch = await PatchScheduledAsync(otherOrganization, id, Alice, new { text = "moved" });
+
+        get.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        patch.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await ListedIdsAsync(otherOrganization, Alice)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Content_NeverReachesEventsFeedRowsLiveEventsOrLogsAsync()
+    {
+        var (organizationId, channelId, alice, bob) = await ChannelWithBobAsync();
+        var failing = (await ScheduledAsync(organizationId, Bob, channelId, Marker, TimeSpan.FromMinutes(2)))["id"]!.GetValue<Guid>();
+        await ScheduledAsync(organizationId, Alice, channelId, Marker + "-sent", TimeSpan.FromMinutes(2));
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/leave", Bob, new { }))
+        {
+        }
+
+        Time.Advance(TimeSpan.FromMinutes(3));
+        await RunDueAsync(organizationId);
+
+        (await StoredStateAsync(failing)).Status.Should().Be("failed");
+        var due = string.Concat((await OutboxPayloadsAsync(organizationId, "messaging.scheduled-message-due.v1")).Select(System.Text.Encoding.UTF8.GetString));
+        due.Should().NotContain(Marker);
+        (await ActivityEventsAsync(organizationId)).Select(payload => payload.ToJsonString()).Should().NotContain(text => text.Contains(Marker, StringComparison.Ordinal));
+        (await FeedAsync(organizationId, bob)).Should().Contain(row => row.Kind == "scheduled_failed");
+        Publisher.ScheduledChanges.Should().OnlyContain(change => change.OrgId == organizationId && (change.AccountId == alice || change.AccountId == bob));
+        Logs.Entries.Should().NotContain(entry => entry.Contains(Marker, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ScheduledChanged_GoesOnlyToTheAuthorsAccountAsync()
+    {
+        var (organizationId, channelId, alice, bob) = await ChannelWithBobAsync();
+        var before = Publisher.ScheduledChanges.Count;
+
+        await ScheduledAsync(organizationId, Bob, channelId, Marker, TimeSpan.FromHours(1));
+
+        var events = Publisher.ScheduledChanges.Skip(before).ToList();
+        events.Should().ContainSingle().Which.AccountId.Should().Be(bob);
+        events[0].AccountId.Should().NotBe(alice);
+    }
+
+    [Fact]
+    public async Task RecipientHours_ForAPersonOutsideTheConversation_IsTheSameNotFoundAsAnUnknownOneAsync()
+    {
+        // Alice owns the organization, Bob is an admin who is not in the DM between Alice and a third person.
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, "admin");
+        var channelId = await CreateChannelAsync(organizationId, Alice, "General");
+        var other = await AddNamedMemberAsync(organizationId, "Other");
+        var dm = await DmAsync(organizationId, Alice, other);
+        Zones.Set(other, "Europe/Istanbul");
+        var bob = await AccountAsync(Bob);
+
+        using var outsider = await GetAsync($"/api/v1/orgs/{organizationId}/dms/{dm}/recipient-hours", Bob);
+        using var channel = await GetAsync($"/api/v1/orgs/{organizationId}/dms/{channelId}/recipient-hours", Alice);
+        using var unknown = await GetAsync($"/api/v1/orgs/{organizationId}/dms/{Guid.NewGuid()}/recipient-hours", Alice);
+        using var anonymous = await GetAsync($"/api/v1/orgs/{organizationId}/dms/{dm}/recipient-hours", null);
+
+        foreach (var response in new[] { outsider, channel, unknown })
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            (await ErrorCodeAsync(response)).Should().Be("messaging.conversation_not_found");
+            (await response.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain("Istanbul").And.NotContain(other.ToString());
+        }
+
+        anonymous.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        _ = bob;
+    }
+
+    [Fact]
+    public async Task RecipientHours_NeverReturnsATimeZoneOrAnythingElseThanTheFourFieldsAsync()
+    {
+        var (organizationId, _, alice, bob) = await ChannelWithBobAsync();
+        var dm = await DmAsync(organizationId, Alice, bob);
+        Zones.Set(bob, "Europe/Istanbul");
+        Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 20, 30, 0, TimeSpan.Zero));
+
+        using var response = await GetAsync($"/api/v1/orgs/{organizationId}/dms/{dm}/recipient-hours", Alice);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var text = await response.Content.ReadAsStringAsync(CancellationToken);
+        text.Should().NotContain("Istanbul").And.NotContainEquivalentOf("zone").And.NotContain("+03").And.NotContain(alice.ToString());
+        var item = System.Text.Json.Nodes.JsonNode.Parse(text)!["items"]![0]!.AsObject();
+        item.Select(pair => pair.Key).Should().BeEquivalentTo("accountId", "outsideHours", "localTime", "nextStart");
+    }
+}

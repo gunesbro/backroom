@@ -174,6 +174,31 @@ internal sealed class PresenceStore(PresenceValkey valkey, IOptions<PresenceOpti
         await database.SortedSetRemoveAsync(Watches(accountId), organizationId.ToString("N"));
     }
 
+    /// <summary>The time zone ids the accounts have set, in one round trip; accounts without one are left out. Only for server-side rules, never for an answer.</summary>
+    public async Task<IReadOnlyDictionary<Guid, string>> ReadTimeZonesAsync(IReadOnlyCollection<Guid> accountIds, CancellationToken cancellationToken)
+    {
+        var zones = new Dictionary<Guid, string>();
+        if (accountIds.Count == 0)
+        {
+            return zones;
+        }
+
+        var database = await valkey.DatabaseAsync(cancellationToken);
+        var batch = database.CreateBatch();
+        var reads = accountIds.Select(accountId => (AccountId: accountId, Zone: batch.HashGetAsync(Status(accountId), "tz"))).ToList();
+        batch.Execute();
+        foreach (var (accountId, read) in reads)
+        {
+            var zone = (string?)await read;
+            if (!string.IsNullOrEmpty(zone))
+            {
+                zones[accountId] = zone;
+            }
+        }
+
+        return zones;
+    }
+
     /// <summary>What readers need of each person, in one round trip: the connection fields and the status values.</summary>
     public async Task<IReadOnlyList<(Guid AccountId, string?[] Connections, string?[] Status)>> ReadAsync(IReadOnlyCollection<Guid> accountIds, CancellationToken cancellationToken)
     {

@@ -7,6 +7,7 @@ using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Forwarding;
 using Backroom.Modules.Notifications.Contracts;
 using Backroom.Modules.Organization.Contracts;
+using Backroom.Modules.Presence.Contracts;
 using Backroom.BuildingBlocks.Infrastructure.Messaging;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Messaging.Application.Channels;
@@ -14,6 +15,7 @@ using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Modules.Messaging.Application.ReadStates;
+using Backroom.Modules.Messaging.Application.Scheduled;
 using Backroom.Modules.Messaging.Application.Sidebar;
 using Backroom.Modules.Messaging.Application.Sync;
 using Backroom.Modules.Messaging.Application.Threads;
@@ -28,6 +30,9 @@ public static class MessagingModule
 
     /// <summary>The flag that turns forwarding on (docs/contracts/phase-2.md, "Server details (step 16)"); the worker refreshes copies only with it.</summary>
     public const string ForwardingFlag = ForwardingFeature.Flag;
+
+    /// <summary>The flag that turns scheduled messages on (docs/contracts/phase-2.md, "Server details (step 18)"); the worker dispatches them only with it.</summary>
+    public const string ScheduledMessagesFlag = ScheduledMessagesFeature.Flag;
 
     /// <summary>The module's organization-scoped schema, for the migrator.</summary>
     public static IServiceCollection AddMessagingDatabase(this IServiceCollection services) =>
@@ -64,7 +69,10 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new ActivityFeed(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ActivityFeed.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ForwardingFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ForwardingFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new SidebarPrefsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[SidebarPrefsFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new ScheduledMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ScheduledMessagesFeature.Flag], out var enabled) && enabled));
         services.TryAddScoped<IFeedStore, FeedStore>();
+        services.TryAddScoped<IScheduledStore, ScheduledStore>();
+        services.TryAddScoped<IAccountTimeZones, NoAccountTimeZones>();
         services.TryAddScoped<ISidebarStore, SidebarStore>();
         services.TryAddScoped<IConversationPrefs, ConversationPrefsReader>();
         services.TryAddScoped<ISyncStore, SyncStore>();
@@ -89,6 +97,9 @@ public static class MessagingModule
         services.TryAddScoped<ThreadService>();
         services.TryAddScoped<SyncService>();
         services.TryAddScoped<SidebarService>();
+        services.TryAddScoped<ScheduledMessageSender>();
+        services.TryAddScoped<ScheduledMessageService>();
+        services.TryAddScoped<RecipientHoursService>();
         return services;
     }
 
@@ -121,6 +132,18 @@ public static class MessagingModule
         return services.AddIntegrationEventHandler<MessageDeleted, MessageDeletedHandler>(MessagingDbContext.Schema);
     }
 
+    /// <summary>
+    /// Worker role, behind <c>Features:ScheduledMessages</c> (the host decides): the dispatch job (due rows → <c>messaging.scheduled-message-due.v1</c>, as the maintenance
+    /// role) and its consumer, which sends the message as its author. Needs <see cref="AddMessaging"/> and <c>AddMaintenanceJobRunner</c>.
+    /// </summary>
+    public static IServiceCollection AddMessagingScheduledConsumers(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddScoped<FeedWriter>();
+        services.AddMaintenanceJob<ScheduledDispatchJob>();
+        return services.AddIntegrationEventHandler<ScheduledMessageDue, ScheduledMessageDueHandler>(MessagingDbContext.Schema);
+    }
+
     // One handler for the event in the module's schema, whichever of the two consumer sets is registered first.
     private static void AddMessageEditedHandler(IServiceCollection services)
     {
@@ -138,6 +161,8 @@ public static class MessagingModule
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddMaintenanceJob<ActivityRetentionJob>();
+        // Erases the content of failed scheduled drafts after 7 days, whatever the flag says.
+        services.AddMaintenanceJob<ScheduledRetentionJob>();
         return services;
     }
 }

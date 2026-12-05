@@ -11,6 +11,7 @@
     <ProjectReference Include="..\..\Realtime\Backroom.Modules.Realtime.Contracts\Backroom.Modules.Realtime.Contracts.csproj" />
     <ProjectReference Include="..\..\Organization\Backroom.Modules.Organization.Contracts\Backroom.Modules.Organization.Contracts.csproj" />
     <ProjectReference Include="..\..\Notifications\Backroom.Modules.Notifications.Contracts\Backroom.Modules.Notifications.Contracts.csproj" />
+    <ProjectReference Include="..\..\Presence\Backroom.Modules.Presence.Contracts\Backroom.Modules.Presence.Contracts.csproj" />
   </ItemGroup>
 
   <!-- The picker's emoji list (one source with the web tests and Identity's tests), shipped in the assembly for canonical spellings. -->
