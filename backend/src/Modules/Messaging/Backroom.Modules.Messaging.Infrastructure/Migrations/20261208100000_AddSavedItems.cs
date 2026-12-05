@@ -19,8 +19,8 @@ namespace Backroom.Modules.Messaging.Infrastructure.Migrations;
 /// the rows itself.</item>
 /// <item>The maintenance role (docs/adr/0010) runs the reminder job: it reads only ids and the two times of <c>saved_items</c>, updates only
 /// <c>reminded_at</c>, and writes the event through <c>messaging.enqueue_reminder_due</c>, a <c>SECURITY DEFINER</c> function that
-/// hard-codes the type <c>messaging.reminder-due.v1</c> and builds the ids-only payload; the role has no privilege on <c>messaging.outbox</c> itself
-/// (it could forge any event for any organization); it reads no content and no access data. The read-access check happens in the consumer, in the organization's own context.</item>
+/// hard-codes the type <c>messaging.reminder-due.v1</c>, builds the ids-only payload and writes it only for a saved row claimed at exactly the given
+/// time; the role has no privilege on <c>messaging.outbox</c> itself (it could forge any event for any organization); it reads no content and no access data. The read-access check happens in the consumer, in the organization's own context.</item>
 /// </list>
 /// New and empty: no data step.
 /// </summary>
@@ -62,7 +62,7 @@ internal sealed class AddSavedItems : Migration
         migrationBuilder.GrantMaintenanceColumns(MessagingDbContext.Schema, "saved_items", s_select, s_update);
 
         // The only way the role writes the outbox: one function that fixes the event type and builds the ids-only payload (JSON, snake_case, as
-        // IntegrationEventSerializer writes ReminderDue). It checks the arrays and cannot be told another type, organization-wide forgery is out of reach.
+        // IntegrationEventSerializer writes ReminderDue). It checks the arrays, cannot be told another type, and writes an event only for a saved row claimed at exactly that time.
         migrationBuilder.Sql($"""
             CREATE FUNCTION messaging.enqueue_reminder_due(
                 event_ids uuid[], org_ids uuid[], account_ids uuid[], message_ids uuid[], occurred timestamptz)
@@ -86,8 +86,9 @@ internal sealed class AddSavedItems : Migration
                     RAISE EXCEPTION 'invalid reminder batch' USING ERRCODE = '22023';
                 END IF;
 
-                -- The outbox is under forced row-level security, which applies to this function's owner too: each row is written in its own
-                -- organization's context, and the caller's setting is put back.
+                -- The outbox and saved_items are under forced row-level security, which applies to this function's owner too: each row is handled in its
+                -- own organization's context (which also lets it see that organization's saved rows), and the caller's setting is put back. A row is
+                -- written only for a saved item whose reminder was claimed at exactly `occurred`: ids that are not such a claim write nothing.
                 previous := coalesce(current_setting('app.org_id', true), '');
                 FOR item IN
                     SELECT t.id, t.org_id, t.account_id, t.message_id
@@ -95,13 +96,17 @@ internal sealed class AddSavedItems : Migration
                 LOOP
                     PERFORM set_config('app.org_id', item.org_id::text, true);
                     INSERT INTO messaging.outbox (id, org_id, event_type, payload, occurred_at)
-                    VALUES (item.id, item.org_id, 'messaging.reminder-due.v1',
+                    SELECT item.id, item.org_id, 'messaging.reminder-due.v1',
                         convert_to(jsonb_build_object(
                             'event_id', item.id, 'org_id', item.org_id,
                             'occurred_at', to_char(occurred AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                             'account_id', item.account_id, 'message_id', item.message_id)::text, 'UTF8'),
-                        occurred);
-                    written := written + 1;
+                        occurred
+                    WHERE EXISTS (
+                        SELECT 1 FROM messaging.saved_items s
+                        WHERE s.org_id = item.org_id AND s.account_id = item.account_id AND s.message_id = item.message_id
+                          AND s.remind_at IS NOT NULL AND s.reminded_at = occurred);
+                    written := written + (CASE WHEN FOUND THEN 1 ELSE 0 END);
                 END LOOP;
                 PERFORM set_config('app.org_id', previous, true);
                 RETURN written;

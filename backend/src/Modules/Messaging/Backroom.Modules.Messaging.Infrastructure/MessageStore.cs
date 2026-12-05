@@ -172,7 +172,11 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
 
     // One statement: the tombstone and the erasure of everything derived from the content. The data-modifying CTEs run
     // whether or not the update finds a live row; an already deleted message has no rows in them anyway.
-    private const string DeleteSql = """
+    // Taken before the delete statement: a save in flight (it holds the message FOR SHARE) is waited for, and the delete statement's own snapshot, taken after,
+    // sees its saved row and erases it. A save that starts later finds the message deleted.
+    internal const string LockForDeleteSql = "SELECT 1 FROM messaging.messages WHERE id = $1 FOR UPDATE";
+
+    internal const string DeleteSql = """
         WITH erased_mentions AS (DELETE FROM messaging.message_mentions WHERE message_id = $1),
              erased_links AS (DELETE FROM messaging.message_links WHERE message_id = $1),
              erased_reactions AS (DELETE FROM messaging.reactions WHERE message_id = $1),
@@ -625,6 +629,12 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
 
     public async Task<bool> DeleteAsync(Guid messageId, long versionSeq, DateTimeOffset deletedAt, CancellationToken cancellationToken)
     {
+        await using (var lockRow = new NpgsqlCommand(LockForDeleteSql, session.Connection, session.Transaction))
+        {
+            lockRow.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
+            await lockRow.ExecuteScalarAsync(cancellationToken);
+        }
+
         await using var command = new NpgsqlCommand(DeleteSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = versionSeq });

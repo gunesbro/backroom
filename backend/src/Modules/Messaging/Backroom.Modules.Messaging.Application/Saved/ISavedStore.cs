@@ -36,8 +36,8 @@ internal interface ISavedStore
         Guid organizationId, Guid accountId, bool reminders, DateTimeOffset cursorAt, Guid cursorId, int count, CancellationToken cancellationToken);
 
     /// <summary>Whether the account's row for the message still has its fired reminder (claimed, not cleared or replaced since).</summary>
-    Task<bool> HasFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, CancellationToken cancellationToken);
+    Task<bool> HasFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, DateTimeOffset claimedAt, CancellationToken cancellationToken);
 
     /// <summary>Drops a fired reminder (the message could not be read any more, or the saved row went): the row, if any, stays saved without a reminder.</summary>
-    Task DropFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, CancellationToken cancellationToken);
+    Task DropFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, DateTimeOffset claimedAt, CancellationToken cancellationToken);
 }

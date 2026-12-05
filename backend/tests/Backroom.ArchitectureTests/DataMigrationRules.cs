@@ -115,10 +115,13 @@ public static partial class DataMigrationRules
     {
         ArgumentNullException.ThrowIfNull(sql);
         var code = CommentPattern().Replace(sql, " ");
-        // The body of a function runs when it is called, not when the migration does.
-        if (CreateFunctionPattern().IsMatch(code))
+        // The body of a function runs when it is called, not when the migration does: only the body of a CREATE FUNCTION is skipped (a DO block runs
+        // now and stays checked), and a call of a function of ours (a qualified name outside pg_catalog) counts as a data statement, because it can
+        // do anything its body does.
+        code = FunctionBodyPattern().Replace(code, " ");
+        if (UserFunctionCallPattern().IsMatch(code))
         {
-            code = DollarQuotedPattern().Replace(code, " ");
+            return true;
         }
 
         return DataStatementPattern().IsMatch(code);
@@ -133,11 +136,13 @@ public static partial class DataMigrationRules
     [GeneratedRegex(@"--[^\n]*|/\*.*?\*/", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex CommentPattern();
 
-    [GeneratedRegex(@"\bCREATE\s+(OR\s+REPLACE\s+)?FUNCTION\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CreateFunctionPattern();
+    // CREATE [OR REPLACE] FUNCTION header through the closing tag of the first dollar-quoted body.
+    [GeneratedRegex(@"\bCREATE\s+(OR\s+REPLACE\s+)?FUNCTION\b.*?\bAS\s+\$(?<tag>\w*)\$.*?\$\k<tag>\$", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FunctionBodyPattern();
 
-    [GeneratedRegex(@"\$(?<tag>\w*)\$.*?\$\k<tag>\$", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
-    private static partial Regex DollarQuotedPattern();
+    // SELECT, PERFORM or CALL of schema.name( : functions of ours (pg_catalog and information_schema are not).
+    [GeneratedRegex(@"\b(SELECT|PERFORM|CALL)\s+(?!(pg_catalog|information_schema)\b)""?\w+""?\.""?\w+""?\s*\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex UserFunctionCallPattern();
 
     // UPDATE <table> [[AS] alias] SET, never GRANT UPDATE (...), FOR UPDATE or ON UPDATE.
     [GeneratedRegex(

@@ -12,7 +12,7 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 /// </summary>
 [Collection(CellCollection.Name)]
 [Trait("Category", "Privacy")]
-public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
+public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, KeycloakRealm keycloak) : SavedTestBase(database, keycloak)
 {
     private const string Role = "backroom_maintenance";
 
@@ -64,10 +64,14 @@ public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, Keycl
     [Fact]
     public async Task EnqueueFunction_WritesOnlyTheReminderEventWithIdsAsync()
     {
+        var (org, channelId, _, _) = await ChannelWithBobAsync();
+        var message = await SendIdAsync(org, channelId, Alice, "x");
         var eventId = Guid.CreateVersion7();
-        var org = Guid.CreateVersion7();
         var account = Guid.CreateVersion7();
-        var message = Guid.CreateVersion7();
+        var occurred = new DateTimeOffset(DateTimeOffset.UtcNow.Ticks / 10 * 10, TimeSpan.Zero);
+        await ExecuteAsync(
+            "INSERT INTO messaging.saved_items (org_id, account_id, message_id, remind_at, reminded_at, created_at) VALUES ($1, $2, $3, $4, $4, $4)",
+            org, account, message, occurred);
         await using var connection = await OpenMaintenanceAsync();
         await using (var command = new NpgsqlCommand("SELECT messaging.enqueue_reminder_due($1, $2, $3, $4, $5)", connection))
         {
@@ -75,7 +79,7 @@ public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, Keycl
             command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [org] });
             command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [account] });
             command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [message] });
-            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = occurred });
             (await command.ExecuteScalarAsync(CancellationToken)).Should().Be(1);
         }
 
@@ -89,6 +93,26 @@ public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, Keycl
         var payload = System.Text.Json.JsonDocument.Parse(result.GetString(1)).RootElement;
         payload.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo("event_id", "org_id", "occurred_at", "account_id", "message_id");
         payload.GetProperty("message_id").GetGuid().Should().Be(message);
+    }
+
+    [Fact]
+    public async Task EnqueueFunction_WithIdsThatAreNotAClaim_WritesNothingAsync()
+    {
+        var eventId = Guid.CreateVersion7();
+        await using var connection = await OpenMaintenanceAsync();
+        await using (var command = new NpgsqlCommand("SELECT messaging.enqueue_reminder_due($1, $2, $3, $4, $5)", connection))
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [eventId] });
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [Guid.CreateVersion7()] });
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [Guid.CreateVersion7()] });
+            command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [Guid.CreateVersion7()] });
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
+            (await command.ExecuteScalarAsync(CancellationToken)).Should().Be(0);
+        }
+
+        await using var read = new NpgsqlConnection(Database.SuperuserConnectionString);
+        await read.OpenAsync(CancellationToken);
+        (await ScalarAsync<long>(read, $"SELECT count(*) FROM messaging.outbox WHERE id = '{eventId}'")).Should().Be(0);
     }
 
     [Fact]

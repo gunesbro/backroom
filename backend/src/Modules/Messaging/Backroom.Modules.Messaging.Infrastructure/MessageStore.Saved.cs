@@ -17,8 +17,8 @@ internal sealed partial class MessageStore : ISavedStore
     // $1 org, $2 account, $3 message, $4 now, $5 reminder time, $6 whether the reminder is set (null clears it), $7 the limit. "msg" is the live message,
     // "mine" the existing row, "total" the person's count (a key prefix of the primary key, at most the limit). A new row needs room; an existing one is
     // updated. 0 saved, 1 the message is gone, 2 limit reached; then whether a row existed, its pending reminder before, and after.
-    private const string SaveSql = """
-        WITH msg AS (SELECT 1 FROM messaging.messages WHERE id = $3 AND deleted_at IS NULL),
+    internal const string SaveSql = """
+        WITH msg AS (SELECT 1 FROM messaging.messages WHERE id = $3 AND deleted_at IS NULL FOR SHARE),
         mine AS (SELECT remind_at, reminded_at FROM messaging.saved_items WHERE org_id = $1 AND account_id = $2 AND message_id = $3),
         total AS (SELECT count(*)::int AS n FROM messaging.saved_items WHERE org_id = $1 AND account_id = $2),
         up AS (
@@ -86,13 +86,13 @@ internal sealed partial class MessageStore : ISavedStore
 
     private const string HasFiredSql = """
         SELECT 1 FROM messaging.saved_items
-        WHERE org_id = $1 AND account_id = $2 AND message_id = $3 AND remind_at IS NOT NULL AND reminded_at IS NOT NULL
+        WHERE org_id = $1 AND account_id = $2 AND message_id = $3 AND remind_at IS NOT NULL AND reminded_at = $4
         """;
 
-    // Only a reminder that has fired: one set again since (reminded_at cleared) is left alone.
+    // Only the claim of this event (reminded_at exactly its time): one set or claimed again since is left alone.
     private const string DropFiredSql = """
         UPDATE messaging.saved_items SET remind_at = NULL, reminded_at = NULL
-        WHERE org_id = $1 AND account_id = $2 AND message_id = $3 AND reminded_at IS NOT NULL
+        WHERE org_id = $1 AND account_id = $2 AND message_id = $3 AND reminded_at = $4
         """;
 
     public async Task LockAsync(Guid organizationId, Guid accountId, CancellationToken cancellationToken)
@@ -176,21 +176,23 @@ internal sealed partial class MessageStore : ISavedStore
         return items;
     }
 
-    public async Task<bool> HasFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, CancellationToken cancellationToken)
+    public async Task<bool> HasFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, DateTimeOffset claimedAt, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(HasFiredSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = claimedAt });
         return await command.ExecuteScalarAsync(cancellationToken) is not null;
     }
 
-    public async Task DropFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, CancellationToken cancellationToken)
+    public async Task DropFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, DateTimeOffset claimedAt, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(DropFiredSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = claimedAt });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

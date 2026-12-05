@@ -202,6 +202,26 @@ public sealed class SavedReminderJobTests(PostgresDatabase database, KeycloakRea
     }
 
     [Fact]
+    public async Task Handler_StaleEventAfterTheReminderWasSetAndClaimedAgain_WritesOneRowAsync()
+    {
+        var (organizationId, channelId, _, bobId) = await ChannelWithBobAsync();
+        var messageId = await SaveWithReminderAsync(organizationId, channelId, "twice", TimeSpan.FromMinutes(5));
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await RunAsync(NewJob());
+        using (var response = await PutSavedAsync(organizationId, messageId, Bob, new { remindAt = In(TimeSpan.FromMinutes(5)) }))
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await RunAsync(NewJob());
+
+        await PumpAsync<ReminderDue, ReminderDueFeedHandler>(organizationId);
+
+        (await FeedAsync(organizationId, bobId)).Should().ContainSingle(row => row.Kind == ActivityKinds.ReminderDue, "the first claim's event is stale");
+    }
+
+    [Fact]
     public async Task Handler_MessageDeletedAfterTheClaim_WritesNothingAsync()
     {
         var (organizationId, channelId, _, bobId) = await ChannelWithBobAsync();
