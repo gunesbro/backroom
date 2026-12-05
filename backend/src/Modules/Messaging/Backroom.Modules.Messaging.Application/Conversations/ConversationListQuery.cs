@@ -9,6 +9,9 @@ internal static class ConversationFilters
     public const string Groups = "groups";
     public const string People = "people";
 
+    /// <summary>A value of <c>kind</c> (not a conversation kind): DMs and group DMs together.</summary>
+    public const string DirectKind = "direct";
+
     public static bool IsKnown(string? filter) =>
         filter is Unread or Starred or Muted or Groups or People;
 }

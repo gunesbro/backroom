@@ -6,7 +6,7 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 
 /// <summary>What changes the list statement: everything else is a parameter. A finite set (the filters are fixed strings), so the statements are cached.</summary>
 internal readonly record struct ListShape(
-    bool Archived, bool ReadState, bool Participants, bool Prefs, string? Filter, bool HasKind, bool HasParticipantFilter);
+    bool Archived, bool ReadState, bool Participants, bool Prefs, string? Filter, bool HasKind, bool DirectKind, bool HasParticipantFilter);
 
 /// <summary>A list statement and the numbers of its optional parameters (0 = the statement has none); $1 to $5 are always the account's organization, the account, the keyset and the count.</summary>
 internal sealed record BuiltList(string Sql, int NowParameter, int KindParameter, int ParticipantsParameter);
@@ -24,7 +24,7 @@ internal sealed record BuiltList(string Sql, int NowParameter, int KindParameter
 /// condition of the count.</item>
 /// </list>
 /// Output columns: id, kind, name, created_at, sort_at; then (read state) last_read_seq, version, unread; then (prefs) section_id, starred, muted,
-/// muted_until, muted_forever, hidden; then (participants) the other members.
+/// muted_until, muted_forever, hidden, last_message_at, then the newest live message's id, author and text (preview_id, preview_author, preview_text); then (participants) the other members.
 /// </summary>
 internal static class ConversationListSql
 {
@@ -40,7 +40,8 @@ internal static class ConversationListSql
         ArgumentNullException.ThrowIfNull(query);
         return new ListShape(
             query.Archived, query.WithReadState, query.WithParticipants, query.WithPrefs, query.WithPrefs ? query.Filter : null,
-            query.WithPrefs && query.Kind is not null, query.WithPrefs && query.ParticipantIds is not null);
+            query.WithPrefs && query.Kind is not null and not ConversationFilters.DirectKind, query.WithPrefs && query.Kind is ConversationFilters.DirectKind,
+            query.WithPrefs && query.ParticipantIds is not null);
     }
 
     private static BuiltList Build(ListShape shape)
@@ -58,7 +59,7 @@ internal static class ConversationListSql
             inner.Append(CultureInfoless(", pr.section_id, COALESCE(pr.starred, false) AS starred, COALESCE(pr.muted_until > $", now, ", false) AS muted, "
                 + "CASE WHEN isfinite(pr.muted_until) AND pr.muted_until > $", now, " THEN pr.muted_until END AS muted_until, "
                 + "COALESCE(pr.muted_until = 'infinity'::timestamptz, false) AS muted_forever, "
-                + "COALESCE(pr.hidden_until_seq IS NOT NULL AND c.last_message_seq <= pr.hidden_until_seq, false) AS hidden"));
+                + "COALESCE(pr.hidden_until_seq IS NOT NULL AND c.last_message_seq <= pr.hidden_until_seq, false) AS hidden, c.last_message_at"));
         }
 
         if (unreadFilter)
@@ -88,6 +89,10 @@ internal static class ConversationListSql
         {
             inner.Append(CultureInfoless(" AND c.kind = $", kind, string.Empty));
         }
+        else if (shape.DirectKind)
+        {
+            inner.Append(" AND c.kind IN ('dm', 'group_dm')");
+        }
 
         if (shape.Prefs)
         {
@@ -113,7 +118,7 @@ internal static class ConversationListSql
 
         inner.Append("\n ORDER BY sort_at DESC, c.id DESC");
 
-        const string PrefsColumns = ", {0}.section_id, {0}.starred, {0}.muted, {0}.muted_until, {0}.muted_forever, {0}.hidden";
+        const string PrefsColumns = ", {0}.section_id, {0}.starred, {0}.muted, {0}.muted_until, {0}.muted_forever, {0}.hidden, {0}.last_message_at";
         var prefsOf = (string alias) => shape.Prefs ? string.Format(System.Globalization.CultureInfo.InvariantCulture, PrefsColumns, alias) : string.Empty;
 
         string core;
@@ -150,11 +155,38 @@ internal static class ConversationListSql
                 """;
         }
 
+        // The newest live message of each row of the page (docs/contracts/phase-2.md, "Server details (step 17)"): one bounded probe (the newest 50 live messages, by
+        // messages_unread_idx) per page row, inside the same statement.
+        if (shape.Prefs)
+        {
+            core = $"SELECT w.*, pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{PreviewLateral} ORDER BY w.sort_at DESC, w.id DESC";
+        }
+
         var sql = shape.Participants
             ? "SELECT q.*, parts.ids FROM (" + core + ") AS q" + ConversationStore.ParticipantsLateral + " ORDER BY q.sort_at DESC, q.id DESC"
             : core;
         return new BuiltList(sql, now, kind, participants);
     }
+
+    // A thread_broadcast row previews its reply's text (as IMessagePreviews does); a message without text (a forward without a note) is skipped. The text is cut
+    // to 125 characters here (more than the 120 shown, so that the cut back to a text element boundary happens in the application) to keep the page small.
+    // The look-back is bounded: the newest 50 live messages are read first (a backward scan of the partial index messages_unread_idx, which holds live rows only),
+    // then the first of them with text is taken, so rows without text (forwards without a note, polls) cannot make the probe walk a long history.
+    private const string PreviewLateral = """
+
+         LEFT JOIN LATERAL (
+            SELECT x.id, COALESCE(b.author_account_id, x.author_account_id) AS author_account_id, left(COALESCE(b.text, x.text), 125) AS text
+            FROM (
+                SELECT m.id, m.seq, m.author_account_id, m.text, m.broadcast_of_message_id
+                FROM messaging.messages m
+                WHERE m.conversation_id = w.id AND m.deleted_at IS NULL
+                ORDER BY m.seq DESC
+                LIMIT 50) AS x
+            LEFT JOIN messaging.messages b ON b.id = x.broadcast_of_message_id
+            WHERE COALESCE(b.text, x.text) IS NOT NULL
+            ORDER BY x.seq DESC
+            LIMIT 1) AS pv ON true
+        """;
 
     // The unread count, capped at 100 (docs/adr/0011): runs only when the newest message is after the read position, on messages_unread_idx.
     private const string UnreadCount = """

@@ -78,7 +78,7 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
             await context.ExecuteNonQueryAsync(CancellationToken);
         }
 
-        var statement = ConversationListSql.For(new ListShape(archived, true, false, false, null, false, false)).Sql;
+        var statement = ConversationListSql.For(new ListShape(archived, true, false, false, null, false, false, false)).Sql;
         var sql = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + statement : statement;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
