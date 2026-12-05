@@ -18,6 +18,7 @@ vi.mock('@/config', async (importOriginal) => {
     config: {
       ...original.config,
       dmsEnabled: true,
+      readStateEnabled: true,
       get sidebarPrefsEnabled() {
         return flags.prefs;
       },
@@ -210,5 +211,21 @@ describe('All DMs in the workspace', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 1000));
     expect(directReads()).toBe(before + 1);
+  });
+
+  it('AllDms_MarkAllRead_ReadsTheOpenListsAgain', async () => {
+    const { api, listConversations } = fakeApi();
+    renderWorkspace(api);
+    fireEvent.click(await screen.findByRole('button', { name: 'All DMs' }));
+    await waitFor(() => {
+      expect(document.querySelectorAll('.bm-alldms__open').length).toBe(1);
+    });
+    const directReads = () =>
+      listConversations.mock.calls.filter((call) => call[3]?.kind === 'direct').length;
+    const before = directReads();
+    emit('ReadStatesReset', { orgId: 'org-1' });
+    await waitFor(() => {
+      expect(directReads()).toBe(before + 1);
+    });
   });
 });

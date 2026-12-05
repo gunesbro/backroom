@@ -108,13 +108,18 @@ export function AllDmsView({
   });
   const virtualItems = virtualizer.getVirtualItems();
   const lastIndex = virtualItems.at(-1)?.index ?? -1;
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
   useEffect(() => {
-    // A page that failed is asked for again by the person (the button below), not in a loop.
-    if (hasNextPage && !isFetchingNextPage && !isError && lastIndex >= items.length - LOAD_AHEAD) {
-      void fetchNextPage();
+    // Not while anything is being read (a refresh in place must not be cancelled by the next page), and a page that
+    // failed is asked for again by the person (the button below), not in a loop.
+    if (hasNextPage && !isFetching && !isFetchNextPageError && lastIndex >= items.length - LOAD_AHEAD) {
+      void fetchNextPage({ cancelRefetch: false });
     }
-  }, [hasNextPage, isFetchingNextPage, isError, lastIndex, items.length, fetchNextPage]);
+  }, [hasNextPage, isFetching, isFetchNextPageError, lastIndex, items.length, fetchNextPage]);
+  // A new filter or search starts at the top of its list.
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [filter, q]);
 
   const searching = q !== '';
   return (
@@ -207,14 +212,15 @@ export function AllDmsView({
               <Alert>{errorText(query.error, t, ta, locale)}</Alert>
               <Button
                 onClick={() => {
-                  void fetchNextPage();
+                  // A refresh that failed is read again as a whole; only a failed next page asks for that page.
+                  void (isFetchNextPageError ? fetchNextPage() : query.refetch());
                 }}
               >
                 {t('tryAgain')}
               </Button>
             </div>
           )}
-          {isFetchingNextPage && (
+          {query.isFetchingNextPage && (
             <Status>
               <Spinner />
               {t('loading')}

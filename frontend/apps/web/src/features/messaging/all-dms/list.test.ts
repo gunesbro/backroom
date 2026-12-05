@@ -47,7 +47,7 @@ describe('scheduleAllDmsRefresh', () => {
     expect(invalidate).not.toHaveBeenCalled();
   });
 
-  it('Schedule_BurstOfChanges_ReadsOnceAfterThePauseFromTheFirstPageOnly', () => {
+  it('Schedule_BurstOfChanges_ReadsOnceAfterThePauseAndKeepsEveryLoadedPage', () => {
     client.setQueryData(allDmsKey('org', 'all', ''), pages([dm('c1')], [dm('c2')]));
     for (let index = 0; index < 5; index += 1) {
       scheduleAllDmsRefresh(client, 'org', 'c1');
@@ -56,7 +56,7 @@ describe('scheduleAllDmsRefresh', () => {
     expect(invalidate).not.toHaveBeenCalled();
     vi.advanceTimersByTime(ALL_DMS_REFRESH_DELAY_MS);
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(client.getQueryData<ReturnType<typeof pages>>(allDmsKey('org', 'all', ''))?.pages).toHaveLength(1);
+    expect(client.getQueryData<ReturnType<typeof pages>>(allDmsKey('org', 'all', ''))?.pages).toHaveLength(2);
   });
 
   it('Schedule_SteadyStream_StillReadsAtTheLongestWait', () => {
@@ -74,6 +74,14 @@ describe('scheduleAllDmsRefresh', () => {
     scheduleAllDmsRefresh(client, 'org', 'ch1');
     vi.advanceTimersByTime(ALL_DMS_REFRESH_MAX_WAIT_MS);
     expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('Schedule_WithoutAConversation_RefreshesTheWholeScope', () => {
+    client.setQueryData(allDmsKey('org', 'all', ''), pages([dm('c1')]));
+    client.setQueryData(conversationsKey('org'), pages([channel('ch1')]));
+    scheduleAllDmsRefresh(client, 'org');
+    vi.advanceTimersByTime(ALL_DMS_REFRESH_DELAY_MS);
+    expect(invalidate).toHaveBeenCalledTimes(1);
   });
 
   it('Schedule_NewUnknownConversation_Refreshes', () => {

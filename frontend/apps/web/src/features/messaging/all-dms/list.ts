@@ -47,6 +47,8 @@ export function normalizeQuery(raw: string): string {
 export function useDebouncedQuery(raw: string): string {
   const wanted = normalizeQuery(raw);
   const [settled, setSettled] = useState(wanted);
+  // Cleared: forget the last search, so typing again never shows it while the pause runs.
+  if (wanted === '' && settled !== '') setSettled('');
   useEffect(() => {
     if (wanted === '') return undefined;
     const timer = setTimeout(() => {
@@ -93,7 +95,7 @@ export function useAllDms(
   });
 }
 
-// Keeping the open screen current: a live change to a DM reads the first page of every cached list again, once the burst
+// Keeping the open screen current: a live change to a DM reads every cached list again, page by page in place (pages are never dropped: a list the person has scrolled keeps its position), once the burst
 // of changes has settled (a trailing debounce with a longest wait), like the followed threads. Nothing polls, and
 // nothing happens while no list of the organization is cached (the screen was never opened).
 
@@ -126,9 +128,13 @@ function mayBeListed(queryClient: QueryClient, orgId: string, conversationId: st
  * A DM changed (a message, its prefs, its read position, its membership): the cached All DMs lists are read again soon.
  * Does nothing for a conversation known to be a channel.
  */
-export function scheduleAllDmsRefresh(queryClient: QueryClient, orgId: string, conversationId: string): void {
+export function scheduleAllDmsRefresh(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId?: string,
+): void {
   if (cachedLists(queryClient, orgId).length === 0) return;
-  if (!mayBeListed(queryClient, orgId, conversationId)) return;
+  if (conversationId !== undefined && !mayBeListed(queryClient, orgId, conversationId)) return;
   const now = Date.now();
   const waiting = pendingRefreshes.get(orgId);
   if (!waiting && pendingRefreshes.size >= MAX_PENDING_REFRESHES) return;
@@ -139,13 +145,6 @@ export function scheduleAllDmsRefresh(queryClient: QueryClient, orgId: string, c
     first,
     timer: setTimeout(() => {
       pendingRefreshes.delete(orgId);
-      queryClient.setQueriesData<InfiniteData<ConversationPage, string | undefined>>(
-        { queryKey: [...allDmsScopeKey(orgId)] },
-        (data) =>
-          data && data.pages.length > 1
-            ? { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) }
-            : data,
-      );
       void queryClient.invalidateQueries({ queryKey: [...allDmsScopeKey(orgId)] });
     }, wait),
   });

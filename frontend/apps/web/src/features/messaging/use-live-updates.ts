@@ -345,6 +345,8 @@ export function useLiveUpdates({
         if (!config.readStateEnabled || event.orgId !== latest.current.orgId) return;
         // The person's own "mark all read" also schedules this read: both are one.
         scheduleListRefresh(queryClient, event.orgId);
+        // Every unread count of the "Tüm DM'ler" lists changed.
+        if (config.sidebarPrefsEnabled) scheduleAllDmsRefresh(queryClient, event.orgId);
       }),
       gated('ConversationPrefsChanged', (event) => {
         if (!config.sidebarPrefsEnabled || event.orgId !== latest.current.orgId) return;

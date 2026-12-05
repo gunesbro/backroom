@@ -83,8 +83,27 @@ beforeAll(() => {
         return this.classList.contains('bm-alldms__scroll') ? 400 : 0;
       },
     },
+    scrollTop: {
+      configurable: true,
+      get: function (this: HTMLElement) {
+        return tops.get(this) ?? 0;
+      },
+      set: function (this: HTMLElement, value: number) {
+        tops.set(this, value);
+      },
+    },
   });
 });
+
+const tops = new WeakMap<Element, number>();
+/** Scrolls the list to an offset, as the person's wheel would. */
+function scrollTo(offset: number) {
+  const area = document.querySelector<HTMLElement>('.bm-alldms__scroll');
+  if (!area) throw new Error('no list');
+  area.scrollTop = offset;
+  fireEvent.scroll(area);
+  return area;
+}
 
 beforeEach(() => {
   flags.readState = true;
@@ -104,7 +123,7 @@ function renderView(
   const api = { listConversations } as unknown as MessagingApi;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const locale = props.locale ?? 'en';
-  return render(
+  const view = render(
     <LocaleProvider locale={locale}>
       <QueryClientProvider client={queryClient}>
         <AllDmsView
@@ -124,6 +143,7 @@ function renderView(
       </QueryClientProvider>
     </LocaleProvider>,
   );
+  return { ...view, queryClient };
 }
 
 const listOf = (...conversations: Channel[]) => vi.fn<ListFn>(() => Promise.resolve(page(conversations)));
@@ -396,6 +416,140 @@ describe('AllDmsView', () => {
   it('Errors_OtherFailure_ShowsTheLoadFailedText', async () => {
     renderView(vi.fn<ListFn>(() => Promise.reject(new ApiError(500, 'server_error'))));
     expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load your conversations.");
+  });
+
+  /** Twenty DMs per page; the preview says which version of the data and which page a row came from. */
+  const manyPages = (state: { version: number }, failSecond?: () => boolean) => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const list = vi.fn<ListFn>((_org, after, signal) => {
+      signals.push(signal);
+      const second = after === 'p2';
+      if (second && failSecond?.()) return Promise.reject(new ApiError(500, 'server_error'));
+      return Promise.resolve(
+        page(
+          Array.from({ length: 20 }, (_, index) =>
+            dm(`c-${second ? 'b' : 'a'}${String(index)}`, 'a-veli', {
+              preview: {
+                messageId: 'm',
+                authorAccountId: 'a-veli',
+                text: `v${String(state.version)} ${second ? 'p2' : 'p1'} ${String(index)}`,
+              },
+            }),
+          ),
+          second ? null : 'p2',
+        ),
+      );
+    });
+    return { list, signals };
+  };
+  const shown = () => document.querySelector('.bm-alldms__scroll')?.textContent ?? '';
+  const SCOPE = ['orgs', 'org-1', 'all-dms'];
+
+  it('Refresh_ScrolledDeepThroughTwoPages_ReadsBothPagesInPlaceAndKeepsThePosition', async () => {
+    const state = { version: 1 };
+    const { list, signals } = manyPages(state);
+    const { queryClient } = renderView(list);
+    await waitFor(() => {
+      expect(shown()).toContain('v1 p1 0');
+    });
+    scrollTo(700);
+    await waitFor(() => {
+      expect(list.mock.calls.length).toBe(2);
+    });
+    const area = scrollTo(1300);
+    await waitFor(() => {
+      expect(shown()).toContain('v1 p2');
+    });
+    state.version = 2;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: SCOPE });
+    });
+    await waitFor(() => {
+      expect(shown()).toContain('v2 p2');
+    });
+    expect(shown()).not.toContain('v1 p2');
+    expect(area.scrollTop).toBe(1300);
+    // Both pages were read again, first page first, and nothing was cancelled by a next-page read.
+    expect(list.mock.calls.map((call) => call[1])).toEqual([undefined, 'p2', undefined, 'p2']);
+    expect(signals.every((signal) => signal?.aborted !== true)).toBe(true);
+  });
+
+  it('Scroll_NewFilter_StartsAtTheTop', async () => {
+    const { list } = manyPages({ version: 1 });
+    renderView(list);
+    await waitFor(() => {
+      expect(shown()).toContain('v1 p1 0');
+    });
+    const area = scrollTo(700);
+    expect(area.scrollTop).toBe(700);
+    fireEvent.click(screen.getByRole('button', { name: 'Groups' }));
+    await waitFor(() => {
+      expect(area.scrollTop).toBe(0);
+    });
+  });
+
+  it('Search_ClearedThenTypedAgain_NeverShowsTheOldSearchWhileWaiting', async () => {
+    const list = vi.fn<ListFn>((_org, _after, _signal, options) =>
+      Promise.resolve(page([options?.q === 'vel' ? ZEYNEP : VELI])),
+    );
+    renderView(list);
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const box = screen.getByRole('searchbox');
+    fireEvent.change(box, { target: { value: 'vel' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 10);
+    });
+    await screen.findByRole('button', { name: /^Zeynep Arslan/ });
+    fireEvent.change(box, { target: { value: '' } });
+    await screen.findByRole('button', { name: /^Veli Yılmaz/ });
+    // Typing again: until the pause is over the plain list stays, and "vel" is not asked for again.
+    const calls = list.mock.calls.length;
+    fireEvent.change(box, { target: { value: 'v' } });
+    expect(screen.getByRole('button', { name: /^Veli Yılmaz/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Zeynep Arslan/ })).toBeNull();
+    expect(list.mock.calls.length).toBe(calls);
+  });
+
+  it('Errors_FailedRefresh_TryAgainReadsTheListAgainNotTheNextPage', async () => {
+    const state = { version: 1 };
+    const { list } = manyPages(state);
+    const { queryClient } = renderView(list);
+    await waitFor(() => {
+      expect(shown()).toContain('v1 p1 0');
+    });
+    list.mockRejectedValueOnce(new ApiError(500, 'server_error'));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: SCOPE });
+    });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    // The list stays on screen, and no next page is read on its own meanwhile.
+    expect(shown()).toContain('v1 p1 0');
+    expect(list.mock.calls.map((call) => call[1])).toEqual([undefined, undefined]);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+    expect(list.mock.calls.map((call) => call[1])).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('Errors_FailedNextPage_TryAgainAsksForThatPageOnly', async () => {
+    let failing = true;
+    const { list } = manyPages({ version: 1 }, () => failing);
+    renderView(list);
+    await waitFor(() => {
+      expect(shown()).toContain('v1 p1 0');
+    });
+    scrollTo(700);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(list.mock.calls.map((call) => call[1])).toEqual([undefined, 'p2']);
+    failing = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+    expect(list.mock.calls.map((call) => call[1])).toEqual([undefined, 'p2', 'p2']);
   });
 
   it('Accessibility_TheScreen_HasNoAxeViolations', async () => {
