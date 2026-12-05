@@ -55,6 +55,8 @@ public static class PresenceModule
         services.TryAddSingleton<IAccountStatusSink, AccountStatusSink>();
         services.Replace(ServiceDescriptor.Singleton<IPresenceMemberships, PresenceMemberships>());
         services.TryAddScoped<IPresenceReader, PresenceReader>();
+        // Messaging registers a fallback that knows no zone (so a role without Presence still builds); the real reader replaces it.
+        services.Replace(ServiceDescriptor.Scoped<IAccountTimeZones, AccountTimeZones>());
         return services;
     }
 

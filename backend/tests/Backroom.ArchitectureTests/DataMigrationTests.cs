@@ -31,6 +31,7 @@ public sealed class DataMigrationTests
     [InlineData("DELETE FROM organization.invitations WHERE email IS NULL")]
     [InlineData("WITH due AS (SELECT id FROM t) UPDATE s.t SET a = 1 FROM due")]
     [InlineData("MERGE INTO s.t USING s.u ON true WHEN MATCHED THEN DELETE")]
+    [InlineData("CREATE FUNCTION s.f() RETURNS void LANGUAGE sql AS $fn$ SELECT 1 $fn$; INSERT INTO s.t VALUES (1)")]
     public void FindViolations_WhenPlainSqlChangesData_ReturnsViolation(string sql)
     {
         DataMigrationRules.FindViolations("m", [new SqlOperation { Sql = sql }]).Should().ContainSingle();
@@ -41,6 +42,7 @@ public sealed class DataMigrationTests
     [InlineData("REVOKE INSERT, UPDATE, DELETE ON s.t FROM backroom_app")]
     [InlineData("CREATE TABLE s.t (id uuid, org_id uuid REFERENCES s.o (id) ON DELETE CASCADE ON UPDATE SET NULL)")]
     [InlineData("CREATE POLICY p ON s.t FOR UPDATE USING (true)")]
+    [InlineData("CREATE FUNCTION s.f() RETURNS void LANGUAGE sql AS $fn$ INSERT INTO s.t VALUES (1) $fn$")]
     [InlineData("-- UPDATE s.t SET a = 1 in a comment\nCREATE INDEX i ON s.t (a)")]
     public void FindViolations_WhenSqlChangesNoData_ReturnsNothing(string sql)
     {

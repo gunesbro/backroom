@@ -115,6 +115,12 @@ public static partial class DataMigrationRules
     {
         ArgumentNullException.ThrowIfNull(sql);
         var code = CommentPattern().Replace(sql, " ");
+        // The body of a function runs when it is called, not when the migration does.
+        if (CreateFunctionPattern().IsMatch(code))
+        {
+            code = DollarQuotedPattern().Replace(code, " ");
+        }
+
         return DataStatementPattern().IsMatch(code);
     }
 
@@ -126,6 +132,12 @@ public static partial class DataMigrationRules
 
     [GeneratedRegex(@"--[^\n]*|/\*.*?\*/", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex CommentPattern();
+
+    [GeneratedRegex(@"\bCREATE\s+(OR\s+REPLACE\s+)?FUNCTION\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CreateFunctionPattern();
+
+    [GeneratedRegex(@"\$(?<tag>\w*)\$.*?\$\k<tag>\$", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex DollarQuotedPattern();
 
     // UPDATE <table> [[AS] alias] SET, never GRANT UPDATE (...), FOR UPDATE or ON UPDATE.
     [GeneratedRegex(
