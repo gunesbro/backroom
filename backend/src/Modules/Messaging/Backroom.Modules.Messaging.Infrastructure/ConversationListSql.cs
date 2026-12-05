@@ -24,7 +24,7 @@ internal sealed record BuiltList(string Sql, int NowParameter, int KindParameter
 /// condition of the count.</item>
 /// </list>
 /// Output columns: id, kind, name, created_at, sort_at; then (read state) last_read_seq, version, unread; then (prefs) section_id, starred, muted,
-/// muted_until, muted_forever, hidden, last_message_at, then the newest live message's id and text (preview_id, preview_text); then (participants) the other members.
+/// muted_until, muted_forever, hidden, last_message_at, then the newest live message's id, author and text (preview_id, preview_author, preview_text); then (participants) the other members.
 /// </summary>
 internal static class ConversationListSql
 {
@@ -159,7 +159,7 @@ internal static class ConversationListSql
         // first, inside the same statement.
         if (shape.Prefs)
         {
-            core = $"SELECT w.*, pv.id AS preview_id, pv.text AS preview_text FROM ({core}) AS w{PreviewLateral} ORDER BY w.sort_at DESC, w.id DESC";
+            core = $"SELECT w.*, pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{PreviewLateral} ORDER BY w.sort_at DESC, w.id DESC";
         }
 
         var sql = shape.Participants
@@ -173,7 +173,7 @@ internal static class ConversationListSql
     private const string PreviewLateral = """
 
          LEFT JOIN LATERAL (
-            SELECT x.id, left(COALESCE(b.text, x.text), 125) AS text
+            SELECT x.id, COALESCE(b.author_account_id, x.author_account_id) AS author_account_id, left(COALESCE(b.text, x.text), 125) AS text
             FROM messaging.messages x
             LEFT JOIN messaging.messages b ON b.id = x.broadcast_of_message_id
             WHERE x.conversation_id = w.id AND x.deleted_at IS NULL AND COALESCE(b.text, x.text) IS NOT NULL

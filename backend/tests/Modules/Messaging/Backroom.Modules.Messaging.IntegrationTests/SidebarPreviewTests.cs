@@ -28,14 +28,15 @@ public sealed class SidebarPreviewTests(PostgresDatabase database, KeycloakRealm
     [Fact]
     public async Task List_WithTheFlagOn_CarriesTheNewestMessageAsPreviewAndItsTimeAsync()
     {
-        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var (organizationId, channelId, _, bob) = await ChannelWithBobAsync();
         await SendMessageAsync(organizationId, channelId, Alice, "older");
         var newest = (await SendMessageAsync(organizationId, channelId, Bob, "the newest"))["id"]!.GetValue<Guid>();
 
         foreach (var query in new[] { string.Empty, "?filter=unread", "?kind=public_channel" })
         {
             var item = await ItemAsync(organizationId, Alice, channelId, query);
-            item["preview"]!.AsObject().Select(property => property.Key).Should().BeEquivalentTo(["messageId", "text"]);
+            item["preview"]!.AsObject().Select(property => property.Key).Should().BeEquivalentTo(["messageId", "authorAccountId", "text"]);
+            item["preview"]!["authorAccountId"]!.GetValue<Guid>().Should().Be(bob);
             item["preview"]!["messageId"]!.GetValue<Guid>().Should().Be(newest);
             item["preview"]!["text"]!.GetValue<string>().Should().Be("the newest");
             item["lastMessageAt"]!.GetValue<DateTimeOffset>().Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5));
@@ -121,7 +122,7 @@ public sealed class SidebarPreviewTests(PostgresDatabase database, KeycloakRealm
     [Fact]
     public async Task List_WhenTheNewestMessageIsAThreadBroadcast_PreviewsTheRepliesTextAsync()
     {
-        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var (organizationId, channelId, _, bob) = await ChannelWithBobAsync();
         var root = (await SendMessageAsync(organizationId, channelId, Alice, "root"))["id"]!.GetValue<Guid>();
         using (var reply = await PostAsync(
             $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages/{root}/replies", Bob,
@@ -133,6 +134,7 @@ public sealed class SidebarPreviewTests(PostgresDatabase database, KeycloakRealm
         var item = await ItemAsync(organizationId, Alice, channelId);
 
         item["preview"]!["text"]!.GetValue<string>().Should().Be("reply to everyone");
+        item["preview"]!["authorAccountId"]!.GetValue<Guid>().Should().Be(bob, "a broadcast row shows its reply's author");
         var rowId = (await QuerySingleAsync("SELECT id FROM messaging.messages WHERE kind = 'thread_broadcast' AND conversation_id = $1", channelId))[0];
         item["preview"]!["messageId"]!.GetValue<Guid>().Should().Be((Guid)rowId!, "the preview names the channel's own row");
     }

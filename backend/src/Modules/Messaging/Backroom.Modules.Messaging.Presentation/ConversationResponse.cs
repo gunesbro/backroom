@@ -20,5 +20,5 @@ public sealed record ConversationResponse(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? LastMessageAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConversationPreviewResponse? Preview = null);
 
-/// <summary>The newest live message of a conversation in the list: its id and at most 120 characters of its plain text.</summary>
-public sealed record ConversationPreviewResponse(Guid MessageId, string Text);
+/// <summary>The newest live message of a conversation in the list: its id, its author and at most 120 characters of its plain text.</summary>
+public sealed record ConversationPreviewResponse(Guid MessageId, Guid AuthorAccountId, string Text);

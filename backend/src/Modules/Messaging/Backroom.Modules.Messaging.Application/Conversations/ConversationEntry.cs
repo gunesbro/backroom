@@ -16,8 +16,8 @@ internal sealed record ConversationEntry(
     Guid Id, string Kind, string? Name, DateTimeOffset CreatedAt, DateTimeOffset SortAt, UnreadState? ReadState = null, IReadOnlyList<Guid>? ParticipantAccountIds = null, ConversationPrefs? Prefs = null,
     DateTimeOffset? LastMessageAt = null, ConversationPreview? Preview = null);
 
-/// <summary>The newest live message of a conversation as the list shows it: its id and its text cut to <see cref="MaxLength"/> characters.</summary>
-internal sealed record ConversationPreview(Guid MessageId, string Text)
+/// <summary>The newest live message of a conversation as the list shows it: its id, its author (a broadcast row's reply's author) and its text cut to <see cref="MaxLength"/> characters.</summary>
+internal sealed record ConversationPreview(Guid MessageId, Guid AuthorAccountId, string Text)
 {
     /// <summary>The longest preview, in UTF-16 characters (docs/contracts/phase-2.md, "All DMs").</summary>
     public const int MaxLength = 120;

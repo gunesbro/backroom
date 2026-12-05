@@ -409,7 +409,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                 lastMessageAt = reader.IsDBNull(ordinal + 6) ? null : reader.GetFieldValue<DateTimeOffset>(ordinal + 6);
                 preview = reader.IsDBNull(ordinal + 7)
                     ? null
-                    : new ConversationPreview(reader.GetGuid(ordinal + 7), MessageQuote.Truncate(reader.GetString(ordinal + 8), ConversationPreview.MaxLength));
+                    : new ConversationPreview(reader.GetGuid(ordinal + 7), reader.GetGuid(ordinal + 8), MessageQuote.Truncate(reader.GetString(ordinal + 9), ConversationPreview.MaxLength));
             }
 
             found.Add(new ConversationEntry(
