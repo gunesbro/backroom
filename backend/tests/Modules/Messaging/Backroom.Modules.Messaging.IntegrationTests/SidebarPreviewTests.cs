@@ -12,6 +12,33 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 [Collection(CellCollection.Name)]
 public sealed class SidebarPreviewTests(PostgresDatabase database, KeycloakRealm keycloak) : SidebarTestBase(database, keycloak)
 {
+    protected override bool ForwardingEnabled => true;
+
+    private async Task ForwardWithoutNoteAsync(Guid organizationId, Guid messageId, string username, Guid target)
+    {
+        using var response = await PostAsync(
+            $"/api/v1/orgs/{organizationId}/messages/{messageId}/forward", username,
+            new { targets = new[] { new { conversationId = target } }, note = (object?)null, clientRequestId = Guid.NewGuid() });
+        response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync(CancellationToken));
+    }
+
+    // Live copies of an original that carry no text (a forward without a note), put on top of the conversation's newest message.
+    private async Task AddNoteLessForwardsAsync(Guid organizationId, Guid conversationId, Guid author, Guid original, int count)
+    {
+        await ExecuteAsync(
+            """
+            WITH base AS (SELECT max(seq) AS top FROM messaging.messages WHERE conversation_id = $2),
+            added AS (
+                INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, created_at, forward_of_message_id)
+                SELECT gen_random_uuid(), $1, $2, base.top + n, base.top + n, $3, gen_random_uuid(), now(), $4
+                FROM base CROSS JOIN generate_series(1, $5) AS n
+                RETURNING seq)
+            UPDATE messaging.conversations SET change_seq = change_seq + $5, last_message_seq = last_message_seq + $5, last_message_at = now()
+            WHERE id = $2
+            """,
+            organizationId, conversationId, author, original, count);
+    }
+
     private async Task<JsonNode> ItemAsync(Guid organizationId, string username, Guid conversationId, string query = "")
     {
         using var response = await ListAsync(organizationId, username, query);
@@ -117,6 +144,73 @@ public sealed class SidebarPreviewTests(PostgresDatabase database, KeycloakRealm
         var item = await ItemAsync(organizationId, Alice, channelId);
 
         item["preview"]!["text"]!.GetValue<string>().Should().Be(derived).And.StartWith("hello");
+    }
+
+    [Fact]
+    public async Task List_WhenTheNewestMessageIsAForwardWithoutANote_PreviewsTheOneBeforeItAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var other = await CreateChannelAsync(organizationId, Alice, "Other");
+        await SendMessageAsync(organizationId, channelId, Alice, "earlier text");
+        var original = (await SendMessageAsync(organizationId, other, Alice, "forwarded original"))["id"]!.GetValue<Guid>();
+
+        await ForwardWithoutNoteAsync(organizationId, original, Alice, channelId);
+
+        (await ItemAsync(organizationId, Alice, channelId))["preview"]!["text"]!.GetValue<string>().Should().Be("earlier text");
+    }
+
+    [Fact]
+    public async Task List_WhenTheNewest50LiveMessagesHaveNoText_HasNoPreviewButATextInsideTheWindowIsFoundAsync()
+    {
+        var (organizationId, channelId, alice, _) = await ChannelWithBobAsync();
+        var other = await CreateChannelAsync(organizationId, Alice, "Other");
+        var original = (await SendMessageAsync(organizationId, other, Alice, "forwarded original"))["id"]!.GetValue<Guid>();
+        await SendMessageAsync(organizationId, channelId, Alice, "the only text");
+        await AddNoteLessForwardsAsync(organizationId, channelId, alice, original, 49);
+
+        (await ItemAsync(organizationId, Alice, channelId))["preview"]!["text"]!.GetValue<string>().Should().Be("the only text", "it is the 50th live message");
+
+        await AddNoteLessForwardsAsync(organizationId, channelId, alice, original, 11);
+
+        var item = await ItemAsync(organizationId, Alice, channelId);
+        item["preview"].Should().BeNull("the text is now the 61st live message, outside the look-back");
+        item["lastMessageAt"].Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task List_WhenTheBroadcastsReplyIsDeleted_PreviewsThePreviousMessageAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var root = (await SendMessageAsync(organizationId, channelId, Alice, "the root"))["id"]!.GetValue<Guid>();
+        Guid reply;
+        using (var response = await PostAsync(
+            $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages/{root}/replies", Bob,
+            new { clientMessageId = Guid.NewGuid(), text = "reply to everyone", alsoSendToChannel = true }))
+        {
+            response.EnsureSuccessStatusCode();
+            reply = (await ReadJsonAsync(response))["message"]!["id"]!.GetValue<Guid>();
+        }
+
+        (await ItemAsync(organizationId, Alice, channelId))["preview"]!["text"]!.GetValue<string>().Should().Be("reply to everyone");
+
+        await DeleteMessageAsync(organizationId, reply, Bob);
+
+        var item = await ItemAsync(organizationId, Alice, channelId);
+        item["preview"]!["text"]!.GetValue<string>().Should().Be("the root");
+        item.ToJsonString().Should().NotContain("reply to everyone");
+    }
+
+    [Fact]
+    public async Task List_WithACombiningOrJoinedSequenceAtTheCut_NeverSplitsItAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var other = await CreateChannelAsync(organizationId, Alice, "Other");
+        const string Family = "\U0001F468\u200D\U0001F469\u200D\U0001F467";
+        await SendMessageAsync(organizationId, channelId, Alice, new string('d', 119) + "x\u0301" + "tail");
+        await SendMessageAsync(organizationId, other, Alice, new string('f', 113) + Family + "tail");
+
+        (await ItemAsync(organizationId, Alice, channelId))["preview"]!["text"]!.GetValue<string>().Should().Be(new string('d', 119), "x plus its accent (no precomposed form, so NFC keeps it) is one element");
+        (await ItemAsync(organizationId, Alice, other))["preview"]!["text"]!.GetValue<string>().Should().Be(new string('f', 113), "a joined emoji is one element");
     }
 
     [Fact]

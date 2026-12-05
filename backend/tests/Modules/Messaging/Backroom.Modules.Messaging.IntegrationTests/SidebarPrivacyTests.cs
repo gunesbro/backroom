@@ -36,46 +36,60 @@ public sealed class SidebarPrivacyTests(PostgresDatabase database, KeycloakRealm
     [Fact]
     public async Task List_PreviewOfAConversationTheCallerIsNotIn_NeverAppearsAsync()
     {
-        const string Secret = "Secret-Preview-Marker";
+        const string SecretA = "Secret-Preview-Marker-A";
+        const string SecretB = "Secret-Preview-Marker-B";
         var organizationId = await ProvisionForAsync(Alice);
-        await AddMemberAsync(organizationId, Bob, "member");
+        await AddMemberAsync(organizationId, Bob, "admin");
         var carol = await AddNamedMemberAsync(organizationId, "Carol");
-        var privateId = await CreatePrivateChannelAsync(organizationId, Alice, "secret", carol);
-        var dm = await OpenDmAsync(organizationId, Alice, carol);
-        await SendMessageAsync(organizationId, privateId, Alice, Secret);
-        await SendMessageAsync(organizationId, dm, Alice, Secret);
+        // Alice is the organization's owner and Bob an admin; each has a private channel and a DM with Carol that the other is not in.
+        var privateA = await CreatePrivateChannelAsync(organizationId, Alice, "secret-a", carol);
+        var dmA = await OpenDmAsync(organizationId, Alice, carol);
+        var privateB = await CreatePrivateChannelAsync(organizationId, Bob, "secret-b", carol);
+        var dmB = await OpenDmAsync(organizationId, Bob, carol);
+        await SendMessageAsync(organizationId, privateA, Alice, SecretA);
+        await SendMessageAsync(organizationId, dmA, Alice, SecretA);
+        await SendMessageAsync(organizationId, privateB, Bob, SecretB);
+        await SendMessageAsync(organizationId, dmB, Bob, SecretB);
 
-        // Bob is in neither; an organization owner or admin gets nothing more than a member does.
-        foreach (var query in new[] { string.Empty, "?archived=true", "?kind=direct", "?filter=people", "?q=carol" })
+        // An owner or admin outside a conversation gets no more than any other non-member: no row, no preview text, no id.
+        foreach (var (username, secret, hidden) in new[] { (Alice, SecretB, new[] { privateB, dmB }), (Bob, SecretA, new[] { privateA, dmA }) })
         {
-            using var response = await ListAsync(organizationId, Bob, query);
-            response.StatusCode.Should().Be(HttpStatusCode.OK);
-            (await ReadJsonAsync(response)).ToJsonString().Should().NotContain(Secret).And.NotContain(privateId.ToString()).And.NotContain(dm.ToString());
+            foreach (var query in new[] { string.Empty, "?archived=true", "?kind=direct", "?kind=private_channel", "?filter=people", "?q=carol" })
+            {
+                using var response = await ListAsync(organizationId, username, query);
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                var text = (await ReadJsonAsync(response)).ToJsonString();
+                text.Should().NotContain(secret);
+                foreach (var id in hidden)
+                {
+                    text.Should().NotContain(id.ToString());
+                }
+            }
         }
 
         // The members themselves do see their own preview.
         using var own = await ListAsync(organizationId, Alice, "?kind=direct");
-        (await ReadJsonAsync(own))["items"]![0]!["preview"]!["text"]!.GetValue<string>().Should().Be(Secret);
+        (await ReadJsonAsync(own))["items"]![0]!["preview"]!["text"]!.GetValue<string>().Should().Be(SecretA);
     }
 
     [Fact]
     public async Task List_PreviewAfterLeaving_IsGoneWithTheConversationAsync()
     {
         const string Secret = "Left-Behind-Marker";
-        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var (organizationId, _, _, _) = await ChannelWithBobAsync();
         var privateId = await CreatePrivateChannelAsync(organizationId, Alice, "secret", await AccountAsync(Bob));
         await SendMessageAsync(organizationId, privateId, Alice, Secret);
-        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{privateId}/leave", Bob, new { }))
+        using (var leave = await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{privateId}/leave", Bob, new { }))
         {
+            leave.StatusCode.Should().Be(HttpStatusCode.NoContent);
         }
 
         foreach (var query in new[] { string.Empty, "?archived=true" })
         {
             using var response = await ListAsync(organizationId, Bob, query);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
             (await ReadJsonAsync(response)).ToJsonString().Should().NotContain(Secret);
         }
-
-        _ = channelId;
     }
 
     [Fact]

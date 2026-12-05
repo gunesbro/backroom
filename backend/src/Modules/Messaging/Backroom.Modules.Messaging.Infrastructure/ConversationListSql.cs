@@ -155,8 +155,8 @@ internal static class ConversationListSql
                 """;
         }
 
-        // The newest live message of each row of the page (docs/contracts/phase-2.md, "Server details (step 17)"): one probe of messages_unread_idx per page row, newest
-        // first, inside the same statement.
+        // The newest live message of each row of the page (docs/contracts/phase-2.md, "Server details (step 17)"): one bounded probe (the newest 50 live messages, by
+        // messages_unread_idx) per page row, inside the same statement.
         if (shape.Prefs)
         {
             core = $"SELECT w.*, pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{PreviewLateral} ORDER BY w.sort_at DESC, w.id DESC";
@@ -170,13 +170,20 @@ internal static class ConversationListSql
 
     // A thread_broadcast row previews its reply's text (as IMessagePreviews does); a message without text (a forward without a note) is skipped. The text is cut
     // to 125 characters here (more than the 120 shown, so that the cut back to a text element boundary happens in the application) to keep the page small.
+    // The look-back is bounded: the newest 50 live messages are read first (a backward scan of the partial index messages_unread_idx, which holds live rows only),
+    // then the first of them with text is taken, so rows without text (forwards without a note, polls) cannot make the probe walk a long history.
     private const string PreviewLateral = """
 
          LEFT JOIN LATERAL (
             SELECT x.id, COALESCE(b.author_account_id, x.author_account_id) AS author_account_id, left(COALESCE(b.text, x.text), 125) AS text
-            FROM messaging.messages x
+            FROM (
+                SELECT m.id, m.seq, m.author_account_id, m.text, m.broadcast_of_message_id
+                FROM messaging.messages m
+                WHERE m.conversation_id = w.id AND m.deleted_at IS NULL
+                ORDER BY m.seq DESC
+                LIMIT 50) AS x
             LEFT JOIN messaging.messages b ON b.id = x.broadcast_of_message_id
-            WHERE x.conversation_id = w.id AND x.deleted_at IS NULL AND COALESCE(b.text, x.text) IS NOT NULL
+            WHERE COALESCE(b.text, x.text) IS NOT NULL
             ORDER BY x.seq DESC
             LIMIT 1) AS pv ON true
         """;
