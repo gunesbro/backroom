@@ -38,17 +38,18 @@ public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, Keycl
         }
 
         // No content column of messages and no privilege at all on the outbox or on the membership data.
-        (await ScalarAsync<bool>(connection, $"SELECT has_any_column_privilege('{Role}', 'messaging.messages', 'SELECT')")).Should().BeFalse();
+        // Messages: the poll job's ids and version number only (its own grants test checks the columns); the text stays closed.
+        (await ScalarAsync<bool>(connection, $"SELECT has_column_privilege('{Role}', 'messaging.messages', 'text', 'SELECT')")).Should().BeFalse();
         (await ScalarAsync<bool>(connection, $"SELECT has_any_column_privilege('{Role}', 'messaging.conversation_members', 'SELECT')")).Should().BeFalse();
         foreach (var privilege in new[] { "SELECT", "INSERT", "UPDATE", "DELETE" })
         {
             (await ScalarAsync<bool>(connection, $"SELECT has_table_privilege('{Role}', 'messaging.outbox', '{privilege}') OR (CASE WHEN '{privilege}' = 'DELETE' THEN false ELSE has_any_column_privilege('{Role}', 'messaging.outbox', '{privilege}') END)")).Should().BeFalse("outbox " + privilege);
         }
 
-        // Of the functions in the schema it may run only the one of each job (this one and the scheduled messages' own, tested with them).
+        // Of the functions in the schema it may run only the one of each job (this one, the scheduled messages' and the polls', tested with them).
         (await ScalarAsync<bool>(connection, $"SELECT has_function_privilege('{Role}', 'messaging.enqueue_reminder_due(uuid[], uuid[], uuid[], uuid[], timestamptz)', 'EXECUTE')")).Should().BeTrue();
         (await ScalarAsync<long>(connection,
-            $"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'messaging' AND p.proname NOT IN ('enqueue_reminder_due', 'enqueue_scheduled_due') AND has_function_privilege('{Role}', p.oid, 'EXECUTE')"))
+            $"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'messaging' AND p.proname NOT IN ('enqueue_reminder_due', 'enqueue_scheduled_due', 'enqueue_poll_closed') AND has_function_privilege('{Role}', p.oid, 'EXECUTE')"))
             .Should().Be(0);
     }
 

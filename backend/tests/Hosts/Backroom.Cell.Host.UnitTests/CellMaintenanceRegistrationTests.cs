@@ -19,11 +19,12 @@ public sealed class CellMaintenanceRegistrationTests
         builder.Services.Should().Contain(descriptor => descriptor.ImplementationType == typeof(MaintenanceJobRunner));
         using var provider = builder.Services.BuildServiceProvider();
         var jobs = provider.GetServices<IMaintenanceJob>().ToList();
-        jobs.Select(job => job.Name).Should().BeEquivalentTo(["organization.invitation-expiry", "organization.invitation-retention", "email.delivery-stale-pending", "email.delivery-retention", "messaging.activity-retention", "messaging.reminder-due", "messaging.scheduled-retention"]);
-        jobs.Where(job => job.Name is not ("messaging.activity-retention" or "messaging.reminder-due" or "messaging.scheduled-retention")).Should().OnlyContain(job => job.BatchSize == 250);
+        jobs.Select(job => job.Name).Should().BeEquivalentTo(["organization.invitation-expiry", "organization.invitation-retention", "email.delivery-stale-pending", "email.delivery-retention", "messaging.activity-retention", "messaging.reminder-due", "messaging.scheduled-retention", "messaging.poll-close"]);
+        jobs.Where(job => job.Name is not ("messaging.activity-retention" or "messaging.reminder-due" or "messaging.scheduled-retention" or "messaging.poll-close")).Should().OnlyContain(job => job.BatchSize == 250);
         jobs.Single(job => job.Name == "messaging.activity-retention").BatchSize.Should().Be(1000, "the feed is the largest table the jobs clean");
         jobs.Single(job => job.Name == "messaging.reminder-due").BatchSize.Should().Be(500);
         jobs.Single(job => job.Name == "messaging.scheduled-retention").BatchSize.Should().Be(1000);
+        jobs.Single(job => job.Name == "messaging.poll-close").BatchSize.Should().Be(1000);
     }
 
     [Fact]
