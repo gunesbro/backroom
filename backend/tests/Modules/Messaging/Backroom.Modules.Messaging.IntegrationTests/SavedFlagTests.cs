@@ -35,10 +35,10 @@ public sealed class SavedFlagTests(PostgresDatabase database, KeycloakRealm keyc
 
         using var page = await GetAsync($"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages", Bob);
         (await ReadJsonAsync(page))["items"]![0]!["saved"].Should().BeNull("a stored row does not show with the flag off");
-        (await SavedRowsAsync(bobId)).Should().Be(1, "stored rows stay");
+        (await SavedRowsAsync(organizationId, bobId, messageId)).Should().Be(1, "stored rows stay");
         Publisher.SavedChanges.Should().BeEmpty();
     }
 
-    private async Task<long> SavedRowsAsync(Guid accountId) =>
-        (long)(await QuerySingleAsync("SELECT count(*) FROM messaging.saved_items WHERE account_id = $1", accountId))[0]!;
+    private async Task<long> SavedRowsAsync(Guid organizationId, Guid accountId, Guid messageId) =>
+        (long)(await QuerySingleAsync("SELECT count(*) FROM messaging.saved_items WHERE org_id = $1 AND account_id = $2 AND message_id = $3", organizationId, accountId, messageId))[0]!;
 }
