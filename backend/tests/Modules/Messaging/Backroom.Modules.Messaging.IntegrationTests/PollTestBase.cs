@@ -4,6 +4,7 @@ using AwesomeAssertions;
 using Backroom.Modules.Permissions.Contracts;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Backroom.Modules.Messaging.IntegrationTests;
 
@@ -13,7 +14,19 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 /// </summary>
 public abstract class PollTestBase(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
 {
+    /// <summary>
+    /// The clock of the cell. The helpers below move it on by two seconds before a change, so a test that makes several changes sees every live event;
+    /// the tests of the coalescer move it themselves.
+    /// </summary>
+    protected FakeTimeProvider Time { get; } = new(DateTimeOffset.UtcNow);
+
+    protected override TimeProvider? Clock => Time;
+
+    private static readonly TimeSpan s_spacing = TimeSpan.FromSeconds(2);
+
     protected override bool PollsEnabled => true;
+
+    protected override bool DirectMessagesEnabled => true;
 
     protected override bool MessageEditEnabled => true;
 
@@ -59,14 +72,23 @@ public abstract class PollTestBase(PostgresDatabase database, KeycloakRealm keyc
         return (await ReadJsonAsync(response))["message"]!["id"]!.GetValue<Guid>();
     }
 
-    protected Task<HttpResponseMessage> VoteAsync(Guid organizationId, Guid messageId, string username, params int[] optionIds) =>
-        SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/polls/{messageId}/vote", username, new { optionIds });
+    protected Task<HttpResponseMessage> VoteAsync(Guid organizationId, Guid messageId, string username, params int[] optionIds)
+    {
+        Time.Advance(s_spacing);
+        return SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/polls/{messageId}/vote", username, new { optionIds });
+    }
 
-    protected Task<HttpResponseMessage> UnvoteAsync(Guid organizationId, Guid messageId, string username) =>
-        SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/polls/{messageId}/vote", username, null);
+    protected Task<HttpResponseMessage> UnvoteAsync(Guid organizationId, Guid messageId, string username)
+    {
+        Time.Advance(s_spacing);
+        return SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/polls/{messageId}/vote", username, null);
+    }
 
-    protected Task<HttpResponseMessage> ClosePollAsync(Guid organizationId, Guid messageId, string username) =>
-        PostAsync($"/api/v1/orgs/{organizationId}/polls/{messageId}/close", username, new { });
+    protected Task<HttpResponseMessage> ClosePollAsync(Guid organizationId, Guid messageId, string username)
+    {
+        Time.Advance(s_spacing);
+        return PostAsync($"/api/v1/orgs/{organizationId}/polls/{messageId}/close", username, new { });
+    }
 
     protected Task<HttpResponseMessage> GetPollAsync(Guid organizationId, Guid messageId, string username) =>
         GetAsync($"/api/v1/orgs/{organizationId}/polls/{messageId}", username);

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Backroom.Modules.Messaging.Application.Polls;
 using Backroom.Modules.Realtime.Contracts;
 
 namespace Backroom.Modules.Messaging.Application.Live;
@@ -9,7 +10,7 @@ namespace Backroom.Modules.Messaging.Application.Live;
 /// never flushes, so nothing is announced that was not stored. A failure to publish is logged with ids only and
 /// never reaches the caller: the client has its answer, and catches up with a read.
 /// </summary>
-internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publisher, ILogger<AfterCommitLiveEvents> logger)
+internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publisher, PollChangeCoalescer pollCoalescer, ILogger<AfterCommitLiveEvents> logger)
 {
     private readonly List<MessagePostedV2Payload> _messagesV2 = [];
     private readonly List<ChannelCreatedPayload> _channels = [];
@@ -246,7 +247,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         {
             try
             {
-                await publisher.PublishAsync(poll, cancellationToken);
+                await pollCoalescer.SubmitAsync(poll, cancellationToken);
             }
 #pragma warning disable CA1031 // See above.
             catch (Exception exception)

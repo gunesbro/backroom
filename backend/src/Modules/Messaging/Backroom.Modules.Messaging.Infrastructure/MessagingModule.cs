@@ -89,6 +89,7 @@ public static class MessagingModule
         // The saved list shares the message page's statement parts, so one class serves both.
         services.TryAddScoped<ISavedStore>(provider => (MessageStore)provider.GetRequiredService<IMessageStore>());
         services.TryAddScoped<IPollStore, PollStore>();
+        services.TryAddSingleton<PollChangeCoalescer>();
         services.TryAddScoped<IReadStateStore, ReadStateStore>();
         services.TryAddScoped<IMessageFileAccess, MessageFileAccess>();
         services.TryAddScoped<IMessagePreviews, MessagePreviews>();

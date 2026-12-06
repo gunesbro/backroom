@@ -90,7 +90,7 @@ internal sealed partial class MessageService
                 return PollInvalid.WithReason("options.text");
             }
 
-            if (!seen.Add(option))
+            if (!seen.Add(PollText.WithoutFormatCharacters(option)))
             {
                 return PollInvalid.WithReason("options.duplicate");
             }
@@ -290,7 +290,7 @@ internal sealed partial class MessageService
     }
 
     // The common path of a vote, a withdrawal and a close: read access, then the open membership (writes need the right to post), the epoch, the poll row lock
-    // and the conversation's, the poll's checks, the change itself and, if it changed something, the number, the outbox row and the live event.
+    // and the conversation's, the poll's checks, the change itself and, if it changed something, the number and the live event (no outbox row, as for a pin).
     private async Task<Result<PollView>> ChangePollAsync(
         Guid accountId, Guid messageId, Func<PollRecord, Error?>? checkPoll, Func<Guid, DateTimeOffset, CancellationToken, Task<bool>> apply, bool requireCreator, CancellationToken cancellationToken)
     {
@@ -358,8 +358,6 @@ internal sealed partial class MessageService
         {
             var change = await conversations.TouchAsync(organizationId, head.ConversationId, cancellationToken);
             await messages.SetVersionAsync(messageId, change.ChangeSeq, cancellationToken);
-            await outbox.AddAsync(
-                new PollChanged(ids.NewId(), organizationId, now, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq), cancellationToken);
             liveEvents.Add(new PollChangedPayload(organizationId, head.ConversationId, messageId, change.ChangeSeq, change.ChangeSeq, epoch));
             LogPollChanged(logger, messageId, head.ConversationId, organizationId);
         }
@@ -443,7 +441,8 @@ internal sealed partial class MessageService
     {
         var endsAt = poll.ClosesAt ?? poll.CreatedAt + DefaultPollDuration;
         var closed = IsPollClosed(poll, now);
-        var mine = poll.Options.Where(option => option.Mine).Select(option => option.OptionId).ToArray();
+        // An anonymous poll past its end shows no own choice, even before the closing job deleted the vote rows.
+        var mine = poll.Anonymous && closed ? [] : poll.Options.Where(option => option.Mine).Select(option => option.OptionId).ToArray();
         var visible = poll.ResultsVisibility switch
         {
             PollResultsVisibility.Always => true,

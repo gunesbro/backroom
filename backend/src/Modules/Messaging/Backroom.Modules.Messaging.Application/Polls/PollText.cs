@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text;
 
 namespace Backroom.Modules.Messaging.Application.Polls;
@@ -16,6 +17,21 @@ internal static class PollText
     public static bool TryPrepareQuestion(string? raw, [NotNullWhen(true)] out string? text) => TryPrepare(raw, MaxQuestionLength, allowLayoutControls: true, out text);
 
     public static bool TryPrepareOption(string? raw, [NotNullWhen(true)] out string? text) => TryPrepare(raw, MaxOptionLength, allowLayoutControls: false, out text);
+
+    /// <summary>The text without Cf (format) characters: what is compared for duplicates and what must not be empty. The stored text keeps them (joiners inside emoji).</summary>
+    public static string WithoutFormatCharacters(string text)
+    {
+        var builder = new StringBuilder(text.Length);
+        foreach (var character in text)
+        {
+            if (char.GetUnicodeCategory(character) != UnicodeCategory.Format)
+            {
+                builder.Append(character);
+            }
+        }
+
+        return builder.ToString().Trim();
+    }
 
     private static bool TryPrepare(string? raw, int maxLength, bool allowLayoutControls, [NotNullWhen(true)] out string? text)
     {
@@ -38,7 +54,8 @@ internal static class PollText
             normalized = normalized.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         }
 
-        if (normalized.Length > maxLength)
+        // A text of invisible format characters only (zero-width spaces, bidi marks) shows as nothing: refused like an empty one.
+        if (normalized.Length > maxLength || WithoutFormatCharacters(normalized).Length == 0)
         {
             return false;
         }

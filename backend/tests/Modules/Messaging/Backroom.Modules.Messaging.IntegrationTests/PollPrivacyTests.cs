@@ -125,11 +125,7 @@ public sealed class PollPrivacyTests(PostgresDatabase database, KeycloakRealm ke
             System.Text.Json.JsonSerializer.Serialize(live).Should().NotContain(alice.ToString()).And.NotContain(bob.ToString());
         }
 
-        foreach (var (type, payload) in (await OutboxAsync(organizationId)).Where(entry => entry.Type == "messaging.poll-changed.v1"))
-        {
-            type.Should().Be("messaging.poll-changed.v1");
-            payload.AsObject().Select(property => property.Key).Should().BeEquivalentTo(["event_id", "org_id", "occurred_at", "conversation_id", "message_id", "version_seq", "change_seq"]);
-        }
+        (await OutboxAsync(organizationId)).Should().NotContain(entry => entry.Type == "messaging.poll-changed.v1");
 
         // The logs name ids, never a person's vote or the texts of the poll.
         var logs = string.Join('\n', Logs.Entries);
@@ -169,6 +165,65 @@ public sealed class PollPrivacyTests(PostgresDatabase database, KeycloakRealm ke
     }
 
     [Fact]
+    public async Task Get_WhenAnAnonymousPollIsPastItsEndBeforeTheJobRan_ShowsNoOwnChoiceAsync()
+    {
+        var (organizationId, channelId) = await PollChannelAsync();
+        var messageId = await CreatePollAsync(organizationId, channelId, Alice, anonymous: true, resultsVisibility: "always");
+        await VoteOkAsync(organizationId, messageId, Bob, 2);
+        Ids(await PollAsync(organizationId, messageId, Bob), "myOptionIds").Should().Equal(2);
+        await ExecuteAsync("UPDATE messaging.polls SET closes_at = now() - interval '1 minute' WHERE message_id = $1", messageId);
+        (await CountAsync("poll_votes", messageId)).Should().Be(1, "the closing job has not run");
+
+        var poll = await PollAsync(organizationId, messageId, Bob);
+
+        poll["closed"]!.GetValue<bool>().Should().BeTrue();
+        Ids(poll, "myOptionIds").Should().BeEmpty("the vote rows of an anonymous poll are not read back once its end has passed");
+        Counts(poll).Should().Equal(0, 1, 0);
+    }
+
+    [Fact]
+    public async Task Poll_WhenOwnerOrAdminIsNotInADmGroupDmOrLeftThePrivateChannel_IsNotFoundOnEveryRouteAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Admin);
+        var bob = await AccountAsync(Bob);
+        var carol = await AddSilentMemberAsync(organizationId);
+        var dave = await AddSilentMemberAsync(organizationId);
+
+        // Alice (the owner) is outside Bob's DM with Carol and Bob's group DM; Bob (an admin) left the private channel after voting.
+        using var dm = await PostAsync($"/api/v1/orgs/{organizationId}/dms", Bob, new { accountIds = new[] { carol } });
+        using var group = await PostAsync($"/api/v1/orgs/{organizationId}/dms", Bob, new { accountIds = new[] { carol, dave } });
+        var dmId = (await ReadJsonAsync(dm))["id"]!.GetValue<Guid>();
+        var groupId = (await ReadJsonAsync(group))["id"]!.GetValue<Guid>();
+        var dmPoll = await CreatePollAsync(organizationId, dmId, Bob, resultsVisibility: "always");
+        var groupPoll = await CreatePollAsync(organizationId, groupId, Bob, resultsVisibility: "always");
+        await VoteOkAsync(organizationId, dmPoll, Bob, 1);
+        await VoteOkAsync(organizationId, groupPoll, Bob, 1);
+
+        var secret = await CreatePrivateChannelAsync(organizationId, Alice, "Secret", bob);
+        var privatePoll = await CreatePollAsync(organizationId, secret, Alice, resultsVisibility: "always");
+        await VoteOkAsync(organizationId, privatePoll, Bob, 1);
+        using var leave = await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{secret}/leave", Bob, new { });
+        leave.IsSuccessStatusCode.Should().BeTrue();
+
+        foreach (var (messageId, viewer) in new[] { (dmPoll, Alice), (groupPoll, Alice), (privatePoll, Bob) })
+        {
+            using var get = await GetPollAsync(organizationId, messageId, viewer);
+            using var vote = await VoteAsync(organizationId, messageId, viewer, 2);
+            using var unvote = await UnvoteAsync(organizationId, messageId, viewer);
+            using var close = await ClosePollAsync(organizationId, messageId, viewer);
+            using var voters = await VotersAsync(organizationId, messageId, 1, viewer);
+
+            foreach (var response in new[] { get, vote, unvote, close, voters })
+            {
+                response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            }
+
+            (await CountAsync("poll_votes", messageId)).Should().Be(1, "what an outsider sends changes nothing");
+        }
+    }
+
+    [Fact]
     public async Task Poll_WhenReadThroughAnotherOrganization_IsNotFoundAsync()
     {
         var (organizationId, channelId) = await PollChannelAsync();
@@ -189,7 +244,7 @@ public sealed class PollPrivacyTests(PostgresDatabase database, KeycloakRealm ke
     }
 
     [Fact]
-    public async Task Poll_WhenRowsAreReadWithoutAnOrganization_ShowsNoneAsync()
+    public async Task RowLevelSecurity_WhenAnotherOrganizationIsEntered_ShowsNoRowsAsync()
     {
         var (organizationId, channelId) = await PollChannelAsync();
         var messageId = await CreatePollAsync(organizationId, channelId, Alice);

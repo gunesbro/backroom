@@ -31,6 +31,9 @@ public sealed class PollTests(PostgresDatabase database, KeycloakRealm keycloak)
                 { "options.text", PollBody(options: ["fine", longOption]) },
                 { "options.text", PollBody(options: ["fine", "two\nlines"]) },
                 { "options.duplicate", PollBody(options: ["Pizza", "pizza"]) },
+                { "question", PollBody(question: "​‍⁠") },
+                { "options.text", PollBody(options: ["fine", "​"]) },
+                { "options.duplicate", PollBody(options: ["Pizza", "Piz​za"]) },
                 { "results_visibility", PollBody(resultsVisibility: "sometimes") },
                 { "closes_at", PollBody(closesAt: "tomorrow") },
                 { "closes_at", PollBody(closesAt: Iso(DateTimeOffset.UtcNow.AddMinutes(1))) },
@@ -251,12 +254,8 @@ public sealed class PollTests(PostgresDatabase database, KeycloakRealm keycloak)
         var live = Publisher.Polls;
         live.Select(item => item.VersionSeq).Should().Equal(created + 1, created + 2);
         live[0].Should().BeEquivalentTo(new Backroom.Modules.Realtime.Contracts.PollChangedPayload(organizationId, channelId, messageId, created + 1, created + 1, s_epoch));
-        var events = (await OutboxAsync(organizationId)).Where(entry => entry.Type == "messaging.poll-changed.v1").ToArray();
-        events.Should().HaveCount(2);
-        events[0].Payload["message_id"]!.GetValue<Guid>().Should().Be(messageId);
-        events[0].Payload["version_seq"]!.GetValue<long>().Should().Be(created + 1);
-        events[0].Payload["change_seq"]!.GetValue<long>().Should().Be(created + 1);
-        events[0].Payload["conversation_id"]!.GetValue<Guid>().Should().Be(channelId);
+        // Like a pin, a vote writes no outbox row: the API announces it after the commit.
+        (await OutboxAsync(organizationId)).Should().NotContain(entry => entry.Type == "messaging.poll-changed.v1");
     }
 
     [Fact]
@@ -496,7 +495,7 @@ public sealed class PollTests(PostgresDatabase database, KeycloakRealm keycloak)
         poll["versionSeq"]!.GetValue<long>().Should().Be(created + 2);
         (await QuerySingleAsync("SELECT closed_at IS NOT NULL FROM messaging.polls WHERE message_id = $1", messageId)).Should().Equal(true);
         Publisher.Polls.Select(item => item.VersionSeq).Should().Equal(created + 1, created + 2);
-        (await OutboxAsync(organizationId)).Count(entry => entry.Type == "messaging.poll-changed.v1").Should().Be(2);
+        (await OutboxAsync(organizationId)).Should().NotContain(entry => entry.Type == "messaging.poll-changed.v1");
     }
 
     [Fact]
