@@ -161,6 +161,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Services.AddMessagingFeedConsumers();
         builder.Services.AddMessagingForwardConsumers();
         builder.Services.AddMessagingScheduledConsumers();
+        builder.Services.AddMessagingPollConsumers();
         builder.Services.AddMessagingErasure();
         builder.Services.AddMessagingEndpoints();
         ConfigureCellServices(builder.Services);

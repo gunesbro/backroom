@@ -200,7 +200,7 @@ public sealed class ScheduledPrivacyTests(PostgresDatabase database, KeycloakRea
             """
             SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'messaging' AND has_function_privilege('backroom_maintenance', p.oid, 'EXECUTE')
-            """))[0].Should().Be("enqueue_reminder_due,enqueue_scheduled_due", "the one function of each job, nothing else");
+            """))[0].Should().Be("enqueue_poll_closed,enqueue_reminder_due,enqueue_scheduled_due", "the one function of each job, nothing else");
         (await QuerySingleAsync(
             """
             SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace

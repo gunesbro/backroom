@@ -38,17 +38,23 @@ public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, Keycl
         }
 
         // No content column of messages and no privilege at all on the outbox or on the membership data.
-        (await ScalarAsync<bool>(connection, $"SELECT has_any_column_privilege('{Role}', 'messaging.messages', 'SELECT')")).Should().BeFalse();
+        // Messages: exactly what the poll closing job needs (ids, the conversation and the version number; it may set only the version number), no table
+        // privilege, no content column.
+        (await ScalarAsync<string>(connection,
+            "SELECT string_agg(column_name || ':' || privilege_type, ',' ORDER BY column_name, privilege_type) FROM information_schema.column_privileges " +
+            $"WHERE grantee = '{Role}' AND table_schema = 'messaging' AND table_name = 'messages'"))
+            .Should().Be("conversation_id:SELECT,id:SELECT,org_id:SELECT,version_seq:SELECT,version_seq:UPDATE");
+        (await ScalarAsync<long>(connection, $"SELECT count(*) FROM information_schema.table_privileges WHERE grantee = '{Role}' AND table_schema = 'messaging' AND table_name = 'messages'")).Should().Be(0);
         (await ScalarAsync<bool>(connection, $"SELECT has_any_column_privilege('{Role}', 'messaging.conversation_members', 'SELECT')")).Should().BeFalse();
         foreach (var privilege in new[] { "SELECT", "INSERT", "UPDATE", "DELETE" })
         {
             (await ScalarAsync<bool>(connection, $"SELECT has_table_privilege('{Role}', 'messaging.outbox', '{privilege}') OR (CASE WHEN '{privilege}' = 'DELETE' THEN false ELSE has_any_column_privilege('{Role}', 'messaging.outbox', '{privilege}') END)")).Should().BeFalse("outbox " + privilege);
         }
 
-        // Of the functions in the schema it may run only the one of each job (this one and the scheduled messages' own, tested with them).
+        // Of the functions in the schema it may run only the one of each job (this one, the scheduled messages' and the polls', tested with them).
         (await ScalarAsync<bool>(connection, $"SELECT has_function_privilege('{Role}', 'messaging.enqueue_reminder_due(uuid[], uuid[], uuid[], uuid[], timestamptz)', 'EXECUTE')")).Should().BeTrue();
         (await ScalarAsync<long>(connection,
-            $"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'messaging' AND p.proname NOT IN ('enqueue_reminder_due', 'enqueue_scheduled_due') AND has_function_privilege('{Role}', p.oid, 'EXECUTE')"))
+            $"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'messaging' AND p.proname NOT IN ('enqueue_reminder_due', 'enqueue_scheduled_due', 'enqueue_poll_closed') AND has_function_privilege('{Role}', p.oid, 'EXECUTE')"))
             .Should().Be(0);
     }
 

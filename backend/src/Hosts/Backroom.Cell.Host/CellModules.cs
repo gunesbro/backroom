@@ -114,6 +114,12 @@ internal static class CellModules
                 builder.Services.AddMessagingScheduledConsumers();
             }
 
+            // The live announcement of a poll the closing job closed (Phase 2 step 19), behind a flag; the job itself runs whatever the flag says.
+            if (builder.Configuration.GetValue<bool>(MessagingModule.PollsFlag))
+            {
+                builder.Services.AddMessagingPollConsumers();
+            }
+
             builder.Services.AddMessagingErasure();
             builder.Services.AddMessagingJobs();
 
