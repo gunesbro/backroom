@@ -1,0 +1,137 @@
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { config } from '@/config';
+import { useLocale, useTranslate } from '@/shared/locale';
+import type { MessagingApi } from '../api';
+import type { ComposerSchedule } from '../composer';
+import { messages } from '../messages';
+import type { Block } from '../rich-text/blocks';
+import { OffHoursBanner } from './off-hours-banner';
+import { scheduledErrorText } from './scheduled-errors';
+import { scheduledMessages } from './scheduled-messages';
+import {
+  RECIPIENT_HOURS_STALE_MS,
+  offHoursOf,
+  recipientHoursKey,
+  scheduledKey,
+  useRecipientHours,
+} from './scheduled-queries';
+
+/** Where a scheduled message goes besides the conversation: a quote, or a thread (with "also send to the channel"). */
+export type ScheduleTarget = {
+  replyToMessageId?: string | undefined;
+  threadRootMessageId?: string | undefined;
+  alsoSendToChannel?: boolean | undefined;
+};
+
+/**
+ * What a composer needs to offer "Gönderimi zamanla" (Phase 2 step 18): the schedule it hands to the composer, and the
+ * off-hours banner for a DM. Nothing when the feature is off or the client has no scheduled messages.
+ *
+ * The recipients' hours are read only for a DM or group DM, and only once its composer has had focus or the menu has
+ * opened (`onActive`); the answer is kept for a minute and never polled.
+ */
+export function useComposerSchedule({
+  api,
+  orgId,
+  conversationId,
+  isDirect,
+  nameOf,
+  target,
+  onScheduled,
+}: {
+  api: MessagingApi;
+  orgId: string;
+  conversationId: string;
+  /** A DM or group DM: the only conversations with an off-hours warning. */
+  isDirect: boolean;
+  nameOf: (accountId: string) => string;
+  target?: ScheduleTarget | undefined;
+  /** A message was scheduled (a quote being replied to is over). */
+  onScheduled?: (() => void) | undefined;
+}): { schedule: ComposerSchedule | undefined; banner: ReactNode } {
+  const queryClient = useQueryClient();
+  const t = useTranslate(scheduledMessages);
+  const tMain = useTranslate(messages);
+  const locale = useLocale();
+  const enabled = config.scheduledEnabled && api.scheduled !== undefined;
+  const [active, setActive] = useState(false);
+  const hours = useRecipientHours(api, orgId, conversationId, enabled && isDirect && active);
+  const { outside, nextStart } = offHoursOf(isDirect ? hours.data : undefined);
+  const replyToMessageId = target?.replyToMessageId;
+  const threadRootMessageId = target?.threadRootMessageId;
+  const alsoSendToChannel = target?.alsoSendToChannel;
+
+  const onSchedule = useCallback(
+    async (text: string, blocks: Block[] | undefined, sendAt: string): Promise<string | undefined> => {
+      if (!api.scheduled) return undefined;
+      try {
+        await api.scheduled.create(orgId, {
+          conversationId,
+          ...(blocks ? { blocks } : { text }),
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+          ...(threadRootMessageId ? { threadRootMessageId } : {}),
+          ...(threadRootMessageId && alsoSendToChannel ? { alsoSendToChannel: true } : {}),
+          sendAt,
+        });
+      } catch (error) {
+        return scheduledErrorText(error, t, tMain, locale);
+      }
+
+      // The list is read again when it is next opened (and at once if it is open).
+      void queryClient.invalidateQueries({ queryKey: scheduledKey(orgId) });
+      onScheduled?.();
+      return undefined;
+    },
+    [
+      api,
+      orgId,
+      conversationId,
+      replyToMessageId,
+      threadRootMessageId,
+      alsoSendToChannel,
+      queryClient,
+      t,
+      tMain,
+      locale,
+      onScheduled,
+    ],
+  );
+
+  const hoursWanted = enabled && isDirect;
+  const onActive = useCallback(() => {
+    setActive(true);
+    // Every focus and menu open asks again, but the cache answers while the last read is fresh (60 s): one call per
+    // minute at most, never a timer.
+    const scheduled = api.scheduled;
+    if (!hoursWanted || !scheduled) return;
+    void queryClient
+      .query({
+        queryKey: recipientHoursKey(orgId, conversationId),
+        queryFn: ({ signal }) => scheduled.recipientHours(orgId, conversationId, signal),
+        staleTime: RECIPIENT_HOURS_STALE_MS,
+      })
+      .catch(() => undefined);
+  }, [api, hoursWanted, queryClient, orgId, conversationId]);
+  const namesKey = JSON.stringify(outside.map((entry) => nameOf(entry.accountId)));
+  const startMs = nextStart?.getTime();
+  const hasOutside = outside.length > 0;
+  const offHours = useMemo(
+    () =>
+      hasOutside
+        ? {
+            names: JSON.parse(namesKey) as string[],
+            nextStart: startMs === undefined ? undefined : new Date(startMs),
+          }
+        : undefined,
+    [hasOutside, namesKey, startMs],
+  );
+  const schedule = useMemo<ComposerSchedule | undefined>(
+    () => (enabled ? { onSchedule, onActive, offHours } : undefined),
+    [enabled, onSchedule, onActive, offHours],
+  );
+  return {
+    schedule,
+    banner: outside.length > 0 ? <OffHoursBanner outside={outside} nameOf={nameOf} /> : null,
+  };
+}

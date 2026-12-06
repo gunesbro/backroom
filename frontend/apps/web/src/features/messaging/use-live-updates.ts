@@ -37,6 +37,7 @@ import { browseChannelsKey, conversationKey, conversationsKey, seenScopeKey } fr
 import { advanceOwnPosition, applyPosition, noteIncoming, scheduleListRefresh } from './read-state';
 import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './threads-list';
 import { scheduleAllDmsRefresh } from './all-dms/list';
+import { scheduledKey } from './scheduled/scheduled-queries';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 import type { MessageSync } from './sync/use-sync';
@@ -361,6 +362,12 @@ export function useLiveUpdates({
         if (!config.sidebarPrefsEnabled || event.orgId !== latest.current.orgId) return;
         // The sections are read again; the conversations of a deleted one lose their `sectionId` by the sidebar's own rule.
         void queryClient.invalidateQueries({ queryKey: sectionsKey(event.orgId) });
+      }),
+      gated('ScheduledChanged', (event) => {
+        if (!config.scheduledEnabled || event.orgId !== latest.current.orgId) return;
+        // A scheduled message of the person changed (here, on another device, or sent or failed by the job): the list is
+        // read again if it is open, and marked stale otherwise.
+        void queryClient.invalidateQueries({ queryKey: scheduledKey(event.orgId) });
       }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);

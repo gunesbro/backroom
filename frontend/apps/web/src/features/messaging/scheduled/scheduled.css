@@ -1,0 +1,176 @@
+/* "Zamanlanmış mesajlar" (docs/design: MsgExtras), the schedule menu button, the off-hours banner and the composer's note. */
+.bm-sched {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bm-sched__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: var(--ph-space-12) var(--ph-space-20);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-sched__title {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.bm-sched__note {
+  flex: none;
+  margin: 0;
+  padding: var(--ph-space-12) var(--ph-space-20);
+  color: var(--ph-muted);
+  font-size: 13px;
+}
+
+.bm-sched__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bm-sched__list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-sched__item {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  padding: 0 var(--ph-space-12);
+}
+
+.bm-sched__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ph-space-12);
+  padding: var(--ph-space-8);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-sched__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-2);
+}
+
+.bm-sched__text small {
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+
+.bm-sched__preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-sched__failed {
+  color: var(--ph-danger, var(--ph-ink));
+  font-size: 13px;
+}
+
+.bm-sched__error {
+  color: var(--ph-danger, var(--ph-ink));
+  font-size: 13px;
+}
+
+.bm-sched__actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ph-space-4);
+}
+
+.bm-sched__actions button {
+  padding: var(--ph-space-2) var(--ph-space-8);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bm-sched__actions button:hover:not(:disabled) {
+  background: var(--ph-hover);
+}
+
+.bm-sched__actions button:disabled {
+  color: var(--ph-muted);
+  cursor: default;
+}
+
+.bm-sched__actions button:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}
+
+/* The menu button that sits next to the send button. */
+.bm-composer__bar .bm-schedule {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 30px;
+  margin-inline-start: calc(var(--ph-space-2) * -1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--ph-radius-md);
+  background: var(--ph-subtle);
+  color: var(--ph-ink);
+  cursor: pointer;
+}
+
+.bm-composer__bar .bm-schedule:disabled {
+  color: var(--ph-muted);
+  cursor: default;
+}
+
+/* The warning above a DM's composer: who is outside working hours. */
+.bm-offhours {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ph-space-8);
+  margin: 0 var(--ph-space-20) var(--ph-space-8);
+  padding: var(--ph-space-8) var(--ph-space-12);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-md);
+  background: var(--ph-subtle);
+  font-size: 13px;
+}
+
+.bm-offhours .ph-icon {
+  flex: none;
+  margin-top: 1px;
+}
+
+.bm-composer__note {
+  margin: 0;
+  padding: 0 var(--ph-space-6);
+  color: var(--ph-muted);
+  font-size: 13px;
+}
+
+.bm-composer__note--error {
+  color: var(--ph-danger, var(--ph-ink));
+}
+
+.bm-hint {
+  color: var(--ph-muted);
+  font-size: 12px;
+}

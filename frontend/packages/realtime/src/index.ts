@@ -32,6 +32,7 @@ export type {
   ConversationPrefsChanged,
   SidebarPrefs,
   SidebarSectionsChanged,
+  ScheduledChanged,
   SeenChanged,
   RealtimeEventName,
   RealtimeEvents,

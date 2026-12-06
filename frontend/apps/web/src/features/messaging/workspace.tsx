@@ -92,6 +92,7 @@ import {
 } from './queries';
 import { cancelListRefresh } from './read-state';
 import { cancelAllDmsRefresh } from './all-dms/list';
+import { useComposerSchedule } from './scheduled/use-composer-schedule';
 import { cancelThreadsRefresh, knownThreadPosition, useThreadsMarker } from './threads-list';
 import { turkishSince } from './text';
 import { UnreadBanner } from './unread-banner';
@@ -127,6 +128,10 @@ const MAX_FOLLOW_CHOICES = 20;
 
 /** The followed threads view: loaded when it is first opened. */
 const ThreadsView = lazy(() => import('./threads-view').then(({ ThreadsView: view }) => ({ default: view })));
+/** The "Zamanlanmış mesajlar" screen (Phase 2 step 18): loaded when it is first opened, and only with its flag. */
+const ScheduledView = lazy(() =>
+  import('./scheduled/scheduled-view').then(({ ScheduledView: view }) => ({ default: view })),
+);
 /** The "Tüm DM'ler" screen (Phase 2 step 17): loaded when it is first opened, and only with the sidebar prefs flag. */
 const AllDmsView = lazy(() =>
   import('./all-dms/all-dms-view').then(({ AllDmsView: view }) => ({ default: view })),
@@ -350,7 +355,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
   });
   const { clearActivity } = live;
   // The "Thread'ler" view takes the main area in place of the open channel (the entry is offered when the server has threads on).
-  const [view, setView] = useState<'channel' | 'threads' | 'allDms'>('channel');
+  const [view, setView] = useState<'channel' | 'threads' | 'allDms' | 'scheduled'>('channel');
   const [threadRequest, setThreadRequest] = useState<ThreadRequest | undefined>();
   const [jumpRequest, setJumpRequest] = useState<JumpRequest | undefined>();
   const [forwardedNotice, setForwardedNotice] = useState<ForwardedNotice | undefined>();
@@ -404,6 +409,19 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
     [memberNames, t],
   );
   const nameOfMember = useCallback((accountId: string) => memberNames.get(accountId), [memberNames]);
+  const scheduledEntry = useMemo(
+    () =>
+      config.scheduledEnabled && api.scheduled !== undefined
+        ? {
+            current: view === 'scheduled',
+            onOpen: () => {
+              setView('scheduled');
+              setNotice('');
+            },
+          }
+        : undefined,
+    [api.scheduled, view],
+  );
   const allDmsEnabled = config.sidebarPrefsEnabled && config.dmsEnabled;
   const allDmsEntry = useMemo(
     () =>
@@ -626,6 +644,7 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
             state={channelsState}
             selectedId={view === 'channel' ? selectedId : undefined}
             threads={threadsEntry}
+            scheduled={scheduledEntry}
             directMessages={directMessages}
             personal={personal}
             onSelect={select}
@@ -685,6 +704,16 @@ function OrganizationWorkspace({ organization, switcher, account }: WorkspacePro
                 authorName={threadAuthorName}
                 locale={locale}
                 onOpen={openFollowedThread}
+              />
+            </Suspense>
+          ) : view === 'scheduled' && scheduledEntry ? (
+            <Suspense fallback={null}>
+              <ScheduledView
+                api={api}
+                orgId={orgId}
+                locale={locale}
+                conversation={conversationOf}
+                titleOf={conversationTitle}
               />
             </Suspense>
           ) : view === 'allDms' && allDmsEntry ? (
@@ -1565,6 +1594,19 @@ function ChannelView({
     name: activeReply.authorAccountId === ownAccountId ? user.name : authorName(activeReply.authorAccountId),
     text: truncateQuote(activeReply.text),
   };
+  // Scheduling what the composer holds (Phase 2 step 18), and the warning when a DM's people are outside working hours.
+  const clearReplyTarget = useCallback(() => {
+    onReplyTargetChange(channel.id, undefined);
+  }, [onReplyTargetChange, channel.id]);
+  const { schedule: composerSchedule, banner: offHoursBanner } = useComposerSchedule({
+    api,
+    orgId,
+    conversationId: channel.id,
+    isDirect,
+    nameOf: authorName,
+    target: { replyToMessageId: activeReply?.id },
+    onScheduled: activeReply ? clearReplyTarget : undefined,
+  });
 
   // Threads (Phase 2 step 12): offered once a message of the channel carries `kind` (the server has threads on). A thread
   // opens in a side panel, only when the person asks for it; its root stays as it was when opened if it is not loaded.
@@ -2081,7 +2123,9 @@ function ChannelView({
               nameOf={authorName}
             />
           )}
+          {offHoursBanner}
           <Composer
+            schedule={composerSchedule}
             onTyping={notifyTyping}
             focusOnMount={joinedFromBar}
             channelName={name}
