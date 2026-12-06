@@ -55,7 +55,7 @@ function invalidText(
     case 'options.duplicate':
       return t('errorOptionDuplicate');
     case 'closes_at':
-      return t('errorEndsSoon');
+      return t('errorEndsReason');
     case 'conversation.thread':
       return t('errorThread');
     default:

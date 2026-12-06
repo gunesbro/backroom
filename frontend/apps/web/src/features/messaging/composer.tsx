@@ -25,7 +25,7 @@ import {
   type Block,
 } from './rich-text/blocks';
 import type { RichFieldHandle, RichValue } from './rich-text/rich-field';
-import { PollMenu, type ComposerPolls } from './polls/poll-menu';
+import type { ComposerPolls } from './polls/poll-menu';
 import { ScheduleMenu, type OffHours } from './scheduled/schedule-menu';
 import { scheduledMessages } from './scheduled/scheduled-messages';
 import { toSendAt } from './scheduled/times';
@@ -47,6 +47,9 @@ type SoonKey =
   | 'emoji'
   | 'mention'
   | 'attachFile';
+
+/** The poll menu and its texts load only with the polls flag on (nothing of them is in the page otherwise). */
+const PollMenu = lazy(() => import('./polls/poll-menu').then(({ PollMenu: menu }) => ({ default: menu })));
 
 /** The editor and Lexical load as their own chunk, only when the rich text flag is on. */
 /** Stands in for the rich text field while it loads: the toolbar row and the input at their final height, so the page does not move when the field arrives. */
@@ -381,7 +384,9 @@ export function Composer({
       <div className="bm-composer__bar">
         <Toolbar label={t('messageTools')} className="bm-composer__tools">
           {polls ? (
-            <PollMenu polls={polls} className="bm-composer__plus" />
+            <Suspense fallback={passive('addMenu', <Icon name="plus" />, 'bm-composer__plus')}>
+              <PollMenu polls={polls} className="bm-composer__plus" />
+            </Suspense>
           ) : (
             passive('addMenu', <Icon name="plus" />, 'bm-composer__plus')
           )}

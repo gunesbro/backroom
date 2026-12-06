@@ -49,6 +49,7 @@ type Key =
   | 'errorOptionDuplicate'
   | 'errorEndsInvalid'
   | 'errorEndsSoon'
+  | 'errorEndsReason'
   | 'errorEndsFar'
   | 'errorThread'
   | 'errorUnavailable'
@@ -116,7 +117,7 @@ export const pollMessages: Messages<Key> = {
     removeOption: 'Remove option {number}',
     moveUp: 'Move option {number} up',
     moveDown: 'Move option {number} down',
-    moved: 'Option moved to position {position} of {count}.',
+    moved: 'Option moved to position {position} ({count} options).',
     resultsAlways: 'Always visible',
     resultsAfterClosing: 'Visible after the poll closes',
     endsNone: 'No end time (closes after 30 days)',
@@ -132,6 +133,7 @@ export const pollMessages: Messages<Key> = {
     errorOptionDuplicate: 'Two options are the same.',
     errorEndsInvalid: 'Enter a date and time.',
     errorEndsSoon: 'Choose an end at least 5 minutes from now.',
+    errorEndsReason: 'Choose a valid end time.',
     errorEndsFar: 'Choose an end within the next 90 days.',
     errorThread: 'A poll cannot be created in a thread.',
     errorUnavailable: 'Polls are not available right now.',
@@ -197,7 +199,7 @@ export const pollMessages: Messages<Key> = {
     removeOption: '{number}. seçeneği kaldır',
     moveUp: '{number}. seçeneği yukarı taşı',
     moveDown: '{number}. seçeneği aşağı taşı',
-    moved: 'Seçenek {count} seçenek arasında {position}. sıraya taşındı.',
+    moved: 'Seçenek {position}. sıraya taşındı ({count} seçenek).',
     resultsAlways: 'Hemen görünsün',
     resultsAfterClosing: 'Anket kapanınca görünsün',
     endsNone: 'Bitiş yok (30 gün sonra kapanır)',
@@ -213,6 +215,7 @@ export const pollMessages: Messages<Key> = {
     errorOptionDuplicate: 'İki seçenek aynı.',
     errorEndsInvalid: 'Bir tarih ve saat gir.',
     errorEndsSoon: 'Şu andan en az 5 dakika sonrasını seç.',
+    errorEndsReason: 'Geçerli bir bitiş zamanı seç.',
     errorEndsFar: 'Önümüzdeki 90 gün içinde bir zaman seç.',
     errorThread: 'Thread içinde anket oluşturulamaz.',
     errorUnavailable: 'Anketler şu anda kullanılamıyor.',
@@ -220,7 +223,7 @@ export const pollMessages: Messages<Key> = {
     errorHidden: 'Sonuçlar henüz görünmüyor.',
     errorNotCreator: 'Anketi yalnızca oluşturan kişi kapatabilir.',
     errorGone: 'Bu anket artık yok.',
-    errorVote: 'Oyun bu anket için geçerli değil.',
+    errorVote: 'Verdiğin oy bu anket için geçerli değil.',
     votedOne: '1 kişi oy verdi',
     noVotesYet: 'Henüz oy yok',
     closesAt: 'Kapanış: {when}',
@@ -249,6 +252,6 @@ export const pollMessages: Messages<Key> = {
     votersMore: 'Daha fazla göster',
     you: 'Sen',
     closedNotice: 'Anket kapandı.',
-    withdrawn: 'Oyun geri çekildi.',
+    withdrawn: 'Verdiğin oy geri çekildi.',
   },
 };

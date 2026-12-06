@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type SubmitEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type SubmitEvent } from 'react';
 import { Button, Dialog } from '@backroom/ui';
 import { useTranslate } from '@/shared/locale';
 import { messages } from '../messages';
@@ -91,25 +91,41 @@ export function PollDialog({
   // The bounds of the custom picker are fixed while the dialog is open.
   const [opened] = useState(() => new Date());
 
-  const move = (index: number, by: -1 | 1) => {
+  // Where the focus goes once the moved row is in place: the field it was moved from (with its caret), or the button
+  // that was pressed (the other direction's at an end, where the pressed one is disabled now).
+  const refocus = useRef<
+    { id: number; from: 'field' | 'up' | 'down'; start: number | null; end: number | null } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    const target = refocus.current;
+    if (!target) return;
+    refocus.current = undefined;
+    if (target.from === 'field') {
+      const input = optionRefs.current.get(target.id);
+      input?.focus();
+      if (input && target.start !== null && target.end !== null)
+        input.setSelectionRange(target.start, target.end);
+      return;
+    }
+
+    const pressed = moveRefs.current.get(`${String(target.id)}:${target.from}`);
+    const other = moveRefs.current.get(`${String(target.id)}:${target.from === 'up' ? 'down' : 'up'}`);
+    (pressed && !pressed.disabled ? pressed : other)?.focus();
+  }, [rows]);
+
+  const move = (index: number, by: -1 | 1, from: 'up' | 'down' | HTMLInputElement) => {
     const to = index + by;
     const row = rows[index];
     if (!row || to < 0 || to >= rows.length) return;
     const next = [...rows];
     next.splice(index, 1);
     next.splice(to, 0, row);
+    refocus.current =
+      typeof from === 'string'
+        ? { id: row.id, from, start: null, end: null }
+        : { id: row.id, from: 'field', start: from.selectionStart, end: from.selectionEnd };
     setRows(next);
     setMoved(t('moved', { position: to + 1, count: next.length }));
-    // The button that was pressed keeps the focus (the browser may drop it when the row's node moves); at an end,
-    // where it is disabled now, the other direction's button takes it.
-    queueMicrotask(() => {
-      const first = moveRefs.current.get(`${String(row.id)}:${by < 0 ? 'up' : 'down'}`);
-      const target =
-        first && !first.disabled
-          ? first
-          : moveRefs.current.get(`${String(row.id)}:${by < 0 ? 'down' : 'up'}`);
-      target?.focus();
-    });
   };
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -234,7 +250,7 @@ export function PollDialog({
                         // Alt+arrow moves the option, as the buttons do.
                         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
                           event.preventDefault();
-                          move(index, event.key === 'ArrowUp' ? -1 : 1);
+                          move(index, event.key === 'ArrowUp' ? -1 : 1, event.currentTarget);
                         }
                       }}
                     />
@@ -249,7 +265,7 @@ export function PollDialog({
                         else moveRefs.current.delete(`${String(row.id)}:up`);
                       }}
                       onClick={() => {
-                        move(index, -1);
+                        move(index, -1, 'up');
                       }}
                     >
                       <span aria-hidden="true">↑</span>
@@ -265,7 +281,7 @@ export function PollDialog({
                         else moveRefs.current.delete(`${String(row.id)}:down`);
                       }}
                       onClick={() => {
-                        move(index, 1);
+                        move(index, 1, 'down');
                       }}
                     >
                       <span aria-hidden="true">↓</span>

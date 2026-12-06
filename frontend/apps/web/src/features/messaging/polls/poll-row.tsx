@@ -44,7 +44,7 @@ export function PollRow({ message }: { message: Message }) {
 }
 
 function PollCard({ message, polls }: { message: Message; polls: PollsContextValue }) {
-  const { api, orgId, ownAccountId } = polls;
+  const { api, orgId, conversationId, ownAccountId } = polls;
   const t = useTranslate(pollMessages);
   const tMain = useTranslate(messages);
   const locale = useLocale();
@@ -54,7 +54,7 @@ function PollCard({ message, polls }: { message: Message; polls: PollsContextVal
   // Read once it has been on screen; it stays read after (live events and the row's own changes keep it current).
   const [seen, setSeen] = useState(false);
   if (shown && !seen) setSeen(true);
-  const query = usePoll(queryClient, api, orgId, message.id, seen);
+  const query = usePoll(queryClient, api, orgId, conversationId, message.id, seen);
   const poll = query.data;
   const questionId = useId();
   const hintId = useId();
@@ -77,7 +77,11 @@ function PollCard({ message, polls }: { message: Message; polls: PollsContextVal
 
   // Coming into view with a change heard meanwhile: read it now.
   useEffect(() => {
-    if (shown && seen && queryClient.getQueryState(pollKey(orgId, message.id))?.isInvalidated) {
+    if (
+      shown &&
+      seen &&
+      queryClient.getQueryState(pollKey(orgId, conversationId, message.id))?.isInvalidated
+    ) {
       void query.refetch();
     }
     // Only when the row comes into view.
@@ -87,16 +91,29 @@ function PollCard({ message, polls }: { message: Message; polls: PollsContextVal
   // A message page that carries a newer number than the poll held says the poll changed too.
   const messageVersion = message.versionSeq;
   useEffect(() => {
-    if (messageVersion !== undefined) notePollVersion(queryClient, orgId, message.id, messageVersion);
-  }, [queryClient, orgId, message.id, messageVersion]);
+    if (messageVersion !== undefined)
+      notePollVersion(queryClient, orgId, conversationId, message.id, messageVersion);
+  }, [queryClient, orgId, conversationId, message.id, messageVersion]);
 
-  // The results changed under the reader's eyes (not by their own vote): a live region says so.
-  const lastVersion = useRef<number | undefined>(undefined);
+  // The results changed under the reader's eyes (not by their own vote): a live region says so. Only what the reader
+  // sees counts: a new number with the same results (a reaction or a pin on the message) says nothing.
+  const lastShown = useRef<{ version: number; shown: string } | undefined>(undefined);
   useEffect(() => {
     if (!poll) return;
-    const before = lastVersion.current;
-    lastVersion.current = poll.versionSeq;
-    if (before !== undefined && poll.versionSeq > before && poll.versionSeq !== ownVersion.current) {
+    const shownNow = JSON.stringify([
+      poll.closed,
+      poll.resultsVisible,
+      poll.voterCount,
+      poll.options.map((option) => option.voteCount),
+    ]);
+    const before = lastShown.current;
+    lastShown.current = { version: poll.versionSeq, shown: shownNow };
+    if (
+      before !== undefined &&
+      poll.versionSeq > before.version &&
+      poll.versionSeq !== ownVersion.current &&
+      shownNow !== before.shown
+    ) {
       setStatus(poll.closed ? t('closedNotice') : t('changed'));
     }
   }, [poll, t]);
@@ -142,22 +159,25 @@ function PollCard({ message, polls }: { message: Message; polls: PollsContextVal
     const next = poll.multiple
       ? poll.options.map((o) => o.optionId).filter((id) => (id === optionId ? checked : mine.has(id)))
       : [optionId];
-    changeVote(queryClient, api, orgId, message.id, next).then((answer) => {
+    changeVote(queryClient, api, orgId, conversationId, message.id, next, {
+      debounce: !poll.multiple,
+    }).then((answer) => {
       if (answer) ownVersion.current = answer.versionSeq;
       if (answer && next.length === 0) setStatus(t('withdrawn'));
     }, fail);
   };
   const withdraw = () => {
     setError(undefined);
-    changeVote(queryClient, api, orgId, message.id, []).then((answer) => {
-      if (answer) ownVersion.current = answer.versionSeq;
+    changeVote(queryClient, api, orgId, conversationId, message.id, []).then((answer) => {
+      if (!answer) return;
+      ownVersion.current = answer.versionSeq;
       setStatus(t('withdrawn'));
     }, fail);
   };
   const close = () => {
     setClosing(true);
     setError(undefined);
-    closePoll(queryClient, api, orgId, message.id).then(
+    closePoll(queryClient, api, orgId, conversationId, message.id).then(
       (answer) => {
         ownVersion.current = answer.versionSeq;
         setClosing(false);
@@ -210,10 +230,7 @@ function PollCard({ message, polls }: { message: Message; polls: PollsContextVal
           const checked = mine.has(option.optionId);
           return (
             <div key={option.optionId} className="bm-poll__item">
-              <label
-                className={`bm-poll__option${checked ? ' bm-poll__option--mine' : ''}`}
-                aria-disabled={!open ? true : undefined}
-              >
+              <label className={`bm-poll__option${checked ? ' bm-poll__option--mine' : ''}`}>
                 {counted && (
                   <span
                     className="bm-poll__fill"
@@ -325,7 +342,7 @@ function Voters({
   const locale = useLocale();
   const listId = useId();
   const [open, setOpen] = useState(false);
-  const voters = useVoters(polls.api, polls.orgId, poll.messageId, optionId, open);
+  const voters = useVoters(polls.api, polls.orgId, polls.conversationId, poll.messageId, optionId, open);
   // The poll changed since the list was read: an open list is read again.
   const queryClient = useQueryClient();
   const version = useRef(poll.versionSeq);
@@ -333,10 +350,10 @@ function Voters({
     if (version.current === poll.versionSeq) return;
     version.current = poll.versionSeq;
     void queryClient.invalidateQueries({
-      queryKey: votersKey(polls.orgId, poll.messageId, optionId),
+      queryKey: votersKey(polls.orgId, polls.conversationId, poll.messageId, optionId),
       refetchType: open ? 'active' : 'none',
     });
-  }, [poll.versionSeq, poll.messageId, optionId, open, polls.orgId, queryClient]);
+  }, [poll.versionSeq, poll.messageId, optionId, open, polls.orgId, polls.conversationId, queryClient]);
   const items = voters.data?.pages.flatMap((page) => page.items) ?? [];
   return (
     <div className="bm-poll__voters">

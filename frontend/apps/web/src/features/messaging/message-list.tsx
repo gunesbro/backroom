@@ -35,7 +35,7 @@ import type { MessageSaving } from './saved/types';
 import { ReactionChips, ReactionPicker, type MessageReacting } from './message-reactions';
 import { MessageBody } from './rich-text/message-blocks';
 import { editableBlocks, type Block } from './rich-text/blocks';
-import { usePolls } from './polls/polls-context';
+import { usePollsOn } from './polls/polls-context';
 
 /** The editor and Lexical load as their own chunk, only when a message is edited. */
 const MessageEditor = lazy(() =>
@@ -1174,7 +1174,7 @@ const MessageRow = memo(function MessageRow({
 }) {
   const now = new Date();
   // Polls are on (the conversation provides them): a poll message draws as a poll, otherwise as its question.
-  const pollsOn = usePolls() !== null;
+  const pollsOn = usePollsOn();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);

@@ -135,7 +135,7 @@ describe('Poll dialog', () => {
     type('Option 3', 'Salad');
     // Pointer: the button moves option 3 up; keyboard: Alt+ArrowUp in its field moves it up again.
     fireEvent.click(screen.getByRole('button', { name: 'Move option 3 up' }));
-    expect(screen.getByRole('status').textContent).toBe('Option moved to position 2 of 3.');
+    expect(screen.getByRole('status').textContent).toBe('Option moved to position 2 (3 options).');
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Option 2' }), { key: 'ArrowUp', altKey: true });
     expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Option 1' }).value).toBe('Salad');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Move option 1 up' }).disabled).toBe(true);
@@ -144,6 +144,41 @@ describe('Poll dialog', () => {
       expect(create).toHaveBeenCalledTimes(1);
     });
     expect(create.mock.calls[0]?.[1].options).toEqual(['Salad', 'Soup', 'Pasta']);
+  });
+
+  it('Move_FromTheField_KeepsTheFocusAndTheCaretInThatOptionsFieldAcrossTwoPresses', () => {
+    open();
+    type('Question', 'Lunch?');
+    type('Option 1', 'Soup');
+    type('Option 2', 'Pasta');
+    fireEvent.click(screen.getByRole('button', { name: '+ Add option (up to 10)' }));
+    type('Option 3', 'Salad');
+    const salad = screen.getByDisplayValue('Salad');
+    salad.focus();
+    (salad as HTMLInputElement).setSelectionRange(2, 2);
+    fireEvent.keyDown(salad, { key: 'ArrowUp', altKey: true });
+    expect(screen.getByDisplayValue('Salad')).toHaveFocus();
+    expect(screen.getByDisplayValue<HTMLInputElement>('Salad').selectionStart).toBe(2);
+    fireEvent.keyDown(screen.getByDisplayValue('Salad'), { key: 'ArrowUp', altKey: true });
+    expect(screen.getByDisplayValue('Salad')).toHaveFocus();
+    expect(screen.getByRole('textbox', { name: 'Option 1' })).toHaveValue('Salad');
+    // Already first: the key does nothing and the focus stays.
+    fireEvent.keyDown(screen.getByDisplayValue('Salad'), { key: 'ArrowUp', altKey: true });
+    expect(screen.getByDisplayValue('Salad')).toHaveFocus();
+  });
+
+  it('Move_FromAButton_KeepsTheFocusOnThatButtonAndHandsItOverAtTheEnd', () => {
+    open();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add option (up to 10)' }));
+    type('Option 3', 'Salad');
+    const down = screen.getByRole('button', { name: 'Move option 1 down' });
+    down.focus();
+    fireEvent.click(down);
+    // The option is now second, and the button that was pressed is the one with the focus.
+    expect(screen.getByRole('button', { name: 'Move option 2 down' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Move option 2 down' }));
+    // At the end the pressed direction is disabled: the other one takes the focus.
+    expect(screen.getByRole('button', { name: 'Move option 3 up' })).toHaveFocus();
   });
 
   it('Submit_WhenTheServerRefuses_ShowsItsTextAndKeepsTheSameMessageIdOnRetry', async () => {

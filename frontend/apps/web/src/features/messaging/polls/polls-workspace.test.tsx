@@ -11,10 +11,11 @@ import { preloadWorkspaceModules } from '../preload-for-tests';
 import { RealtimeContext } from '../realtime-context';
 import { forgetSeqs } from '../seq-memory';
 import { Workspace } from '../workspace';
-import { REFETCH_JITTER_MS, REFETCH_MIN_MS, clearPollReads } from './poll-live';
+import { REFETCH_JITTER_MS, REFETCH_MIN_MS, clearPollReads, notePollVersion } from './poll-live';
+import { pollKey } from './poll-queries';
 import { fakePolls, pollOf } from './poll-fixtures';
 
-const flags = vi.hoisted(() => ({ polls: true }));
+const flags = vi.hoisted(() => ({ polls: true, rich: false, edit: false }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
@@ -23,7 +24,12 @@ vi.mock('@/config', async (importOriginal) => {
       ...original.config,
       dmsEnabled: true,
       threadsEnabled: true,
-      richTextEnabled: false,
+      get richTextEnabled() {
+        return flags.rich;
+      },
+      get messageEditEnabled() {
+        return flags.edit;
+      },
       get pollsEnabled() {
         return flags.polls;
       },
@@ -110,31 +116,36 @@ function renderWorkspace(api: MessagingApi) {
     status: () => 'connected',
   } as unknown as RealtimeClient;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const tree = (id: string) => (
     <LocaleProvider locale="en">
       <QueryClientProvider client={queryClient}>
         <AuthProvider client={fakeAuthClient()}>
           <MessagingApiContext.Provider value={() => api}>
             <RealtimeContext.Provider value={() => realtime}>
               <Workspace
-                organization={{
-                  id: 'org-1',
-                  name: 'Acme',
-                  cell: { id: 'a', url: 'https://cell.example.test' },
-                }}
+                organization={{ id, name: 'Acme', cell: { id: 'a', url: 'https://cell.example.test' } }}
               />
             </RealtimeContext.Provider>
           </MessagingApiContext.Provider>
         </AuthProvider>
       </QueryClientProvider>
-    </LocaleProvider>,
+    </LocaleProvider>
   );
+  const view = render(tree('org-1'));
+  return {
+    ...view,
+    queryClient,
+    switchTo: (id: string) => {
+      view.rerender(tree(id));
+    },
+  };
 }
 
 beforeAll(async () => {
   await preloadWorkspaceModules();
   await import('./poll-row');
   await import('./poll-dialog');
+  await import('./poll-menu');
   Object.defineProperties(HTMLElement.prototype, {
     offsetHeight: { configurable: true, get: () => 56 },
     offsetWidth: { configurable: true, get: () => 600 },
@@ -150,6 +161,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   flags.polls = true;
+  flags.rich = false;
+  flags.edit = false;
 });
 
 afterEach(() => {
@@ -178,7 +191,7 @@ describe('Polls in the workspace', () => {
     });
     renderWorkspace(fakeApi(fake.api));
     await screen.findByRole('textbox', { name: 'Message #general' });
-    fireEvent.click(screen.getByRole('button', { name: 'Add to the message' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to the message' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Poll' }));
     const dialog = await screen.findByRole('dialog', { name: 'Create a poll' });
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Question' }), {
@@ -203,14 +216,14 @@ describe('Polls in the workspace', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('Create_WhenTheServerRefusesInAThread_ShowsItsReasonInTheDialog', async () => {
+  it('Create_WhenTheServerRefusesTheOptions_ShowsItsReasonInTheDialog', async () => {
     const fake = fakePolls(pollOf());
     fake.api.create.mockRejectedValue(
       new ApiError(400, 'messaging.poll_invalid', undefined, 'options.duplicate'),
     );
     renderWorkspace(fakeApi(fake.api));
     await screen.findByRole('textbox', { name: 'Message #general' });
-    fireEvent.click(screen.getByRole('button', { name: 'Add to the message' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to the message' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Poll' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Question' }), { target: { value: 'Q?' } });
@@ -288,5 +301,84 @@ describe('Polls in the workspace', () => {
       epoch: 'e1',
     });
     expect(fake.api.get).not.toHaveBeenCalled();
+  });
+
+  it('MessagePosted_AfterTheCreateAnswered_DoesNotShowThePollTwice', async () => {
+    const fake = fakePolls(pollOf({ messageId: 'm-new', question: 'Lunch?', myOptionIds: [] }));
+    const created = { ...pollMessage(), id: 'm-new', seq: 3, clientMessageId: 'from-dialog', text: 'Lunch?' };
+    fake.api.create.mockResolvedValue({ message: created, poll: fake.state.poll, created: true });
+    renderWorkspace(fakeApi(fake.api));
+    await screen.findByRole('textbox', { name: 'Message #general' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to the message' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Poll' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Question' }), {
+      target: { value: 'Lunch?' },
+    });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Option 1' }), { target: { value: 'A' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Option 2' }), { target: { value: 'B' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
+    await screen.findAllByRole('radiogroup');
+    emit('MessagePosted.v2', {
+      orgId: 'org-1',
+      conversationId: 'c-general',
+      changeSeq: 4,
+      epoch: 'e1',
+      message: created,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getAllByRole('radiogroup')).toHaveLength(1);
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+  });
+
+  it('Edit_OnAPollMessage_IsNotOfferedByTheMenuNorByArrowUp', async () => {
+    flags.rich = true;
+    flags.edit = true;
+    const fake = fakePolls(pollOf());
+    const poll = {
+      ...pollMessage(),
+      blocks: [{ type: 'paragraph', children: [{ type: 'text', text: 'Which day for the team dinner?' }] }],
+    };
+    renderWorkspace(fakeApi(fake.api, [poll]));
+    const row = await screen.findByRole('article');
+    await screen.findByRole('radio', { name: 'Wednesday' });
+    fireEvent.pointerEnter(row, { pointerType: 'mouse' });
+    fireEvent.click(await within(row).findByRole('button', { name: 'More' }));
+    const menu = within(row).getByRole('menu', { name: 'More' });
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent),
+    ).toEqual(['Delete message']);
+    fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Message #general' }), { key: 'ArrowUp' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull();
+  });
+
+  it('LeavingTheWorkspace_DropsAReadThatWaitsForAPoll', async () => {
+    const fake = fakePolls(pollOf());
+    const { queryClient, unmount } = renderWorkspace(fakeApi(fake.api, [pollMessage()]));
+    await screen.findByRole('radio', { name: 'Wednesday' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    notePollVersion(queryClient, 'org-1', 'c-general', 'm-poll', 9, () => 0);
+    unmount();
+    await vi.advanceTimersByTimeAsync(REFETCH_MIN_MS + REFETCH_JITTER_MS + 1);
+    // A read that survived would have marked the poll stale when it fired.
+    expect(queryClient.getQueryState(pollKey('org-1', 'c-general', 'm-poll'))?.isInvalidated).toBe(false);
+  });
+
+  it('SwitchingOrganization_DropsAReadThatWaitsForAPoll', async () => {
+    const fake = fakePolls(pollOf());
+    const { queryClient, switchTo } = renderWorkspace(fakeApi(fake.api, [pollMessage()]));
+    await screen.findByRole('radio', { name: 'Wednesday' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    notePollVersion(queryClient, 'org-1', 'c-general', 'm-poll', 9, () => 0);
+    switchTo('org-2');
+    await vi.advanceTimersByTimeAsync(REFETCH_MIN_MS + REFETCH_JITTER_MS + 1);
+    expect(queryClient.getQueryState(pollKey('org-1', 'c-general', 'm-poll'))?.isInvalidated).toBe(false);
   });
 });

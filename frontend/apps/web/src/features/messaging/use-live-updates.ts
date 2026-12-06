@@ -159,6 +159,8 @@ export function useLiveUpdates({
     client.subscribeOrganization(orgId);
     return () => {
       client.unsubscribeOrganization(orgId);
+      // Reads that wait for a poll of the organization being left must not run in the next one.
+      clearPollReads();
     };
   }, [client, orgId]);
 
@@ -381,7 +383,7 @@ export function useLiveUpdates({
         if (!config.pollsEnabled || event.orgId !== latest.current.orgId) return;
         // A poll on screen is read again (debounced, with jitter) when the number is newer than the one held; any other is
         // marked stale and read when it comes into view. The event carries no counts.
-        notePollVersion(queryClient, event.orgId, event.messageId, event.versionSeq);
+        notePollVersion(queryClient, event.orgId, event.conversationId, event.messageId, event.versionSeq);
       }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);

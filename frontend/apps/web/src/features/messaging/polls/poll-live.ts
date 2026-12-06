@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { pollKey, type PollCache } from './poll-queries';
+import { forgetVotes, pollKey, type PollCache } from './poll-queries';
 
 // The client rule of `PollChanged` (docs/contracts/phase-2.md, "Fan-out of PollChanged"): a poll on screen is read
 // again, debounced with jitter, and only when the event's number is newer than the poll held; a poll that is not on
@@ -32,6 +32,7 @@ export function clearPollReads(): void {
   for (const timer of timers.values()) clearTimeout(timer);
   timers.clear();
   wanted.clear();
+  forgetVotes();
 }
 
 /**
@@ -41,11 +42,12 @@ export function clearPollReads(): void {
 export function notePollVersion(
   queryClient: QueryClient,
   orgId: string,
+  conversationId: string,
   messageId: string,
   versionSeq: number,
   random: () => number = Math.random,
 ): void {
-  const queryKey = pollKey(orgId, messageId);
+  const queryKey = pollKey(orgId, conversationId, messageId);
   const held = queryClient.getQueryData<PollCache>(queryKey);
   // Not loaded: it is read when its row comes into view.
   if (!held || held.versionSeq >= versionSeq) return;

@@ -6,7 +6,13 @@ import type { Locale } from '@backroom/i18n';
 import { ApiError } from '@/shared/http';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { CREATOR, ORG, VIEWER, fakePolls, pollMessage, pollOf } from './poll-fixtures';
-import { clearPollReads, notePollVersion, REFETCH_JITTER_MS, REFETCH_MIN_MS } from './poll-live';
+import {
+  clearPollReads,
+  isPollOnScreen,
+  notePollVersion,
+  REFETCH_JITTER_MS,
+  REFETCH_MIN_MS,
+} from './poll-live';
 import { pollKey } from './poll-queries';
 import { PollRow } from './poll-row';
 import { PollsContext } from './polls-context';
@@ -55,7 +61,13 @@ function setup(
     <LocaleProvider locale={locale}>
       <QueryClientProvider client={queryClient}>
         <PollsContext.Provider
-          value={{ api: fake.api, orgId: ORG, ownAccountId: viewer, nameOf: (id) => `Person ${id}` }}
+          value={{
+            api: fake.api,
+            orgId: ORG,
+            conversationId: 'c-1',
+            ownAccountId: viewer,
+            nameOf: (id) => `Person ${id}`,
+          }}
         >
           <PollRow message={pollMessage({ authorAccountId })} />
         </PollsContext.Provider>
@@ -153,7 +165,13 @@ describe('Poll row: reading and showing', () => {
       <LocaleProvider>
         <QueryClientProvider client={queryClient}>
           <PollsContext.Provider
-            value={{ api: fake.api, orgId: ORG, ownAccountId: VIEWER, nameOf: (id) => id }}
+            value={{
+              api: fake.api,
+              orgId: ORG,
+              conversationId: 'c-1',
+              ownAccountId: VIEWER,
+              nameOf: (id) => id,
+            }}
           >
             <PollRow message={pollMessage()} />
           </PollsContext.Provider>
@@ -390,7 +408,7 @@ describe('Poll row: closing', () => {
 
 describe('Poll row: live changes', () => {
   const heard = (queryClient: QueryClient, versionSeq: number, random = 0) => {
-    notePollVersion(queryClient, ORG, 'm-poll', versionSeq, () => random);
+    notePollVersion(queryClient, ORG, 'c-1', 'm-poll', versionSeq, () => random);
   };
 
   it('PollChanged_ForAPollOnScreenWithANewerNumber_ReadsItOnceAfterTheJitter', async () => {
@@ -437,7 +455,7 @@ describe('Poll row: live changes', () => {
       expect(api.vote).toHaveBeenCalledTimes(1);
     });
     await screen.findByText(/4 people voted/);
-    const held = queryClient.getQueryData<Poll>(pollKey(ORG, 'm-poll'));
+    const held = queryClient.getQueryData<Poll>(pollKey(ORG, 'c-1', 'm-poll'));
     vi.useFakeTimers();
     heard(queryClient, held?.versionSeq ?? 0);
     await vi.advanceTimersByTimeAsync(REFETCH_MIN_MS + REFETCH_JITTER_MS + 1);
@@ -457,7 +475,7 @@ describe('Poll row: live changes', () => {
     heard(queryClient, 6);
     await vi.advanceTimersByTimeAsync(REFETCH_MIN_MS + REFETCH_JITTER_MS + 1);
     expect(api.get).toHaveBeenCalledTimes(1);
-    expect(queryClient.getQueryState(pollKey(ORG, 'm-poll'))?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(pollKey(ORG, 'c-1', 'm-poll'))?.isInvalidated).toBe(true);
     vi.useRealTimers();
     intersect(true);
     await waitFor(() => {
@@ -472,6 +490,59 @@ describe('Poll row: live changes', () => {
     expect(api.get).not.toHaveBeenCalled();
   });
 
+  it('PollChanged_WithTheSameResultsAsBefore_AnnouncesNothing', async () => {
+    // A reaction or a pin on the message moves its number but not what the reader sees.
+    const { api, state, queryClient } = setup(pollOf());
+    await screen.findByRole('radio', { name: 'Wednesday' });
+    vi.useFakeTimers();
+    state.poll = pollOf({ versionSeq: 7 });
+    heard(queryClient, 7);
+    await vi.advanceTimersByTimeAsync(REFETCH_MIN_MS + REFETCH_JITTER_MS + 1);
+    expect(api.get).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(queryClient.getQueryData<Poll>(pollKey(ORG, 'c-1', 'm-poll'))?.versionSeq).toBe(7);
+    });
+    expect(screen.getByRole('status').textContent).toBe('');
+  });
+
+  it('Vote_OfTheReader_AnnouncesNothingAboutChangedResults', async () => {
+    setup(pollOf());
+    fireEvent.click(await screen.findByRole('radio', { name: 'Thursday' }));
+    await screen.findByText(/4 people voted/);
+    expect(screen.getByRole('status').textContent).toBe('');
+  });
+
+  it('Close_WhenTheServerAnswers409_ShowsItAndReadsThePollAgain', async () => {
+    const { api, state } = setup(pollOf(), { viewer: CREATOR });
+    fireEvent.click(await screen.findByRole('button', { name: 'Close the poll' }));
+    const dialog = await screen.findByRole('dialog');
+    api.close.mockRejectedValueOnce(new ApiError(409, 'messaging.poll_closed'));
+    state.poll = { ...state.poll, versionSeq: 9, closed: true, closedAt: '2026-12-02T10:00:00Z' };
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close the poll' }));
+    await screen.findByText('This poll is closed.');
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledTimes(2);
+    });
+    await screen.findByText('Closed');
+  });
+
+  it('OnScreen_WithTheObserver_IsRegisteredWhileShownAndForgottenOnUnmount', async () => {
+    vi.stubGlobal('IntersectionObserver', FakeObserver);
+    const { view } = setup(pollOf());
+    expect(isPollOnScreen(ORG, 'm-poll')).toBe(false);
+    intersect(true);
+    await screen.findByRole('radio', { name: 'Wednesday' });
+    expect(isPollOnScreen(ORG, 'm-poll')).toBe(true);
+    intersect(false);
+    expect(isPollOnScreen(ORG, 'm-poll')).toBe(false);
+    intersect(true);
+    expect(isPollOnScreen(ORG, 'm-poll')).toBe(true);
+    view.unmount();
+    expect(isPollOnScreen(ORG, 'm-poll')).toBe(false);
+    expect(observers).toHaveLength(0);
+  });
+
   it('MessagePage_WithANewerNumber_ReadsThePollForARowOnScreen', async () => {
     const { api, state, queryClient, view } = setup(pollOf({ versionSeq: 3 }));
     await screen.findByRole('radio', { name: 'Wednesday' });
@@ -480,7 +551,9 @@ describe('Poll row: live changes', () => {
     view.rerender(
       <LocaleProvider locale="en">
         <QueryClientProvider client={queryClient}>
-          <PollsContext.Provider value={{ api, orgId: ORG, ownAccountId: VIEWER, nameOf: (id) => id }}>
+          <PollsContext.Provider
+            value={{ api, orgId: ORG, conversationId: 'c-1', ownAccountId: VIEWER, nameOf: (id) => id }}
+          >
             <PollRow message={pollMessage({ versionSeq: 8 })} />
           </PollsContext.Provider>
         </QueryClientProvider>
