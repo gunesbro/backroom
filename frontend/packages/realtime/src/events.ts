@@ -262,6 +262,8 @@ export type SidebarSectionsChanged = { orgId: string; accountId: string };
 
 /** To the person's own account group: a message was saved, unsaved or its reminder changed; the client reads again. */
 export type SavedChanged = { orgId: string; accountId: string; messageId: string };
+/** To the person's own account group: one of their scheduled messages changed, was sent or failed (docs/contracts/phase-2.md, step 18); the client reads it again. */
+export type ScheduledChanged = { orgId: string; accountId: string; scheduledId: string };
 
 export type RealtimeEvents = {
   'MessagePosted.v2': MessagePostedV2;
@@ -281,6 +283,7 @@ export type RealtimeEvents = {
   ConversationPrefsChanged: ConversationPrefsChanged;
   SidebarSectionsChanged: SidebarSectionsChanged;
   SavedChanged: SavedChanged;
+  ScheduledChanged: ScheduledChanged;
   UserTyping: UserTyping;
 };
 
@@ -304,6 +307,7 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'ConversationPrefsChanged',
   'SidebarSectionsChanged',
   'SavedChanged',
+  'ScheduledChanged',
   'UserTyping',
 ];
 

@@ -33,6 +33,7 @@ export type {
   SidebarPrefs,
   SidebarSectionsChanged,
   SavedChanged,
+  ScheduledChanged,
   SeenChanged,
   RealtimeEventName,
   RealtimeEvents,

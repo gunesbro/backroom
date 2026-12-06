@@ -13,7 +13,7 @@ import {
 } from 'react';
 import { Icon, SoonButton, Toolbar, type IconName } from '@backroom/ui';
 import { isComposingKey } from '@/shared/keyboard';
-import { useTranslate } from '@/shared/locale';
+import { useLocale, useTranslate } from '@/shared/locale';
 import { config } from '@/config';
 import { messages } from './messages';
 import {
@@ -25,6 +25,10 @@ import {
   type Block,
 } from './rich-text/blocks';
 import type { RichFieldHandle, RichValue } from './rich-text/rich-field';
+import { ScheduleMenu, type OffHours } from './scheduled/schedule-menu';
+import { scheduledMessages } from './scheduled/scheduled-messages';
+import { toSendAt } from './scheduled/times';
+import { whenText } from './scheduled/when-text';
 import { COUNTER_FROM_REMAINING, MAX_MESSAGE_LENGTH, normalizeMessageText } from './text';
 
 type SoonKey =
@@ -85,6 +89,16 @@ const NAME_MARK = '\u0001';
 /** What the composer's owner can ask of it. */
 export type ComposerHandle = { focus: () => void };
 
+/** "Gönderimi zamanla" (Phase 2 step 18): how the composer schedules what it holds; absent with the feature off. */
+export type ComposerSchedule = {
+  /** Schedules the text (and the blocks, with the rich text editor); answers an error text, or nothing when it worked. */
+  onSchedule: (text: string, blocks: Block[] | undefined, sendAt: string) => Promise<string | undefined>;
+  /** The people outside working hours (a DM): the menu offers the start of their day first. */
+  offHours?: OffHours | undefined;
+  /** The composer got focus or the menu opened: the cue to read who is outside working hours. */
+  onActive?: (() => void) | undefined;
+};
+
 /** The message being replied to, as the bar above the composer shows it. */
 export type ReplyBar = { name: string; text: string };
 
@@ -107,6 +121,7 @@ export function Composer({
   label,
   placeholder,
   extra,
+  schedule,
   ref,
 }: {
   channelName: string;
@@ -120,6 +135,8 @@ export function Composer({
   placeholder?: string | undefined;
   /** Something between the field and the bar of tools (the thread's "send to the channel too" box). */
   extra?: ReactNode;
+  /** The schedule menu next to the send button (docs/design: MsgExtras). */
+  schedule?: ComposerSchedule | undefined;
   /** Takes keyboard focus when it appears: it replaces the control that had it (the bar that offers to join). */
   focusOnMount?: boolean;
   /** Gets the normalized text and, with the rich text editor, the blocks. */
@@ -138,6 +155,8 @@ export function Composer({
   ref?: Ref<ComposerHandle>;
 }) {
   const t = useTranslate(messages);
+  const ts = useTranslate(scheduledMessages);
+  const locale = useLocale();
   const counterId = useId();
   const hintId = useId();
   const replyId = useId();
@@ -171,20 +190,58 @@ export function Composer({
     else inputRef.current?.focus();
   }, [focusOnMount]);
 
-  const submit = () => {
-    if (!canSend) return;
+  // What the field holds goes away after a send or a schedule.
+  const clear = () => {
     if (rich) {
-      onSend(text, blocks);
       richRef.current?.clear();
       setBlocks([]);
       lastText.current = '';
       richRef.current?.focus();
       return;
     }
-    onSend(text);
     setValue('');
     // Sending with the button must not take the keyboard away from the field.
     inputRef.current?.focus();
+  };
+
+  // The content as it is now, for a schedule that finishes later: it clears the field only if nothing was typed meanwhile.
+  const latestText = useRef(text);
+  useEffect(() => {
+    latestText.current = text;
+  });
+  // Set at once (not by a render): a second Enter or click right after the first must not send or schedule again.
+  const scheduleRunning = useRef(false);
+
+  const submit = () => {
+    if (!canSend || scheduleRunning.current) return;
+    setScheduleNote(undefined);
+    if (rich) onSend(text, blocks);
+    else onSend(text);
+    clear();
+  };
+
+  // The outcome of the last schedule: what it did, or why it did not (the text stays in the field then).
+  const [scheduleNote, setScheduleNote] = useState<{ text: string; failed: boolean } | undefined>();
+  const [scheduling, setScheduling] = useState(false);
+  const scheduleAt = async (time: Date): Promise<string | undefined> => {
+    if (!schedule || !canSend || scheduleRunning.current) return undefined;
+    scheduleRunning.current = true;
+    setScheduling(true);
+    const failure = await schedule.onSchedule(text, rich ? blocks : undefined, toSendAt(time));
+    scheduleRunning.current = false;
+    setScheduling(false);
+    if (failure) {
+      setScheduleNote({ text: failure, failed: true });
+      return failure;
+    }
+
+    setScheduleNote({
+      text: ts('scheduledAt', { when: whenText(time, locale, new Date(), ts) }),
+      failed: false,
+    });
+    // What was typed while the schedule was on its way stays: only the text that was scheduled goes away.
+    if (latestText.current === text) clear();
+    return undefined;
   };
 
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -216,6 +273,7 @@ export function Composer({
         event.preventDefault();
         submit();
       }}
+      onFocus={schedule?.onActive}
     >
       {reply && (
         <div className="bm-replybar">
@@ -308,6 +366,14 @@ export function Composer({
         </>
       )}
       {extra}
+      {scheduleNote && (
+        <p
+          className={scheduleNote.failed ? 'bm-composer__note bm-composer__note--error' : 'bm-composer__note'}
+          role={scheduleNote.failed ? 'alert' : 'status'}
+        >
+          {scheduleNote.text}
+        </p>
+      )}
       <div className="bm-composer__bar">
         <Toolbar label={t('messageTools')} className="bm-composer__tools">
           {passive('addMenu', <Icon name="plus" />, 'bm-composer__plus')}
@@ -358,12 +424,23 @@ export function Composer({
             {t('composerHint')}
           </p>
         </div>
+        {schedule && (
+          <ScheduleMenu
+            disabled={!canSend}
+            busy={scheduling}
+            offHours={schedule.offHours}
+            schedule={scheduleAt}
+            onOpenChange={(open) => {
+              if (open) schedule.onActive?.();
+            }}
+          />
+        )}
         <button
           type="submit"
           className="bm-send"
           aria-label={t('send')}
           title={t('send')}
-          disabled={!canSend}
+          disabled={!canSend || scheduling}
         >
           <Icon name="send" size={17} />
         </button>

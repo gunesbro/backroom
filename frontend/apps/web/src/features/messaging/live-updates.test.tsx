@@ -58,6 +58,7 @@ function fakeRealtime() {
     ConversationPrefsChanged: [],
     SidebarSectionsChanged: [],
     SavedChanged: [],
+    ScheduledChanged: [],
   };
   const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];
   let status: ConnectionStatus = 'stopped';

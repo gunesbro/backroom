@@ -39,6 +39,7 @@ import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './thre
 import { scheduleAllDmsRefresh } from './all-dms/list';
 import { applySavedChanged } from './saved/saved-actions';
 import { refreshSavedLists } from './saved/saved-cache';
+import { scheduledKey } from './scheduled/scheduled-queries';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 import type { MessageSync } from './sync/use-sync';
@@ -368,6 +369,12 @@ export function useLiveUpdates({
         if (!config.savedEnabled || event.orgId !== latest.current.orgId) return;
         // The person's own saved state changed (here or on another device): the lists and the messages that show it are read again.
         applySavedChanged(queryClient, event);
+      }),
+      gated('ScheduledChanged', (event) => {
+        if (!config.scheduledEnabled || event.orgId !== latest.current.orgId) return;
+        // A scheduled message of the person changed (here, on another device, or sent or failed by the job): the list is
+        // read again if it is open, and marked stale otherwise.
+        void queryClient.invalidateQueries({ queryKey: scheduledKey(event.orgId) });
       }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);

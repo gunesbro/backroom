@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react';
 import { requestJson, type AccessTokenSource } from '@/shared/http';
 import type { Block } from './rich-text/blocks';
+import { createScheduledApi } from './scheduled/scheduled-api';
+import type { ScheduledApi } from './scheduled/types';
 import { createSidebarApi } from './sidebar/sidebar-api';
 import type { SidebarApi, SidebarPrefs } from './sidebar/types';
 import { createSavedApi } from './saved/saved-api';
@@ -308,6 +310,8 @@ export interface MessagingApi {
   sidebar?: SidebarApi;
   /** Saved messages and reminders (Phase 2 step 18). */
   saved?: SavedApi;
+  /** Scheduled messages and the off-hours read (Phase 2 step 18); present on the real client, used only with the feature on. */
+  scheduled?: ScheduledApi;
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
   listConversations: (
     orgId: string,
@@ -539,6 +543,7 @@ export function createMessagingApi(
   return {
     sidebar: createSidebarApi(org, getAccessToken),
     saved: createSavedApi(org, getAccessToken, readMessage),
+    scheduled: createScheduledApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');

@@ -19,6 +19,7 @@ import { messages } from './messages';
 import type { BuiltinExtras } from './sidebar/personal-sidebar';
 import type { SidebarActions } from './sidebar/sidebar-actions';
 import type { SidebarSection } from './sidebar/types';
+import { scheduledMessages } from './scheduled/scheduled-messages';
 import { readStateOf } from './sidebar/read-state-of';
 import { UnreadMarks } from './sidebar/unread-marks';
 
@@ -85,6 +86,7 @@ export function ChannelSidebar({
   connection,
   threads,
   saved,
+  scheduled,
   directMessages,
   personal,
 }: {
@@ -101,10 +103,13 @@ export function ChannelSidebar({
   threads?: { unread: boolean; current: boolean; onOpen: () => void } | undefined;
   /** The "Kaydedilenler" entry (Phase 2 step 18); absent with saved messages off: it stays a placeholder. */
   saved?: { current: boolean; onOpen: () => void } | undefined;
+  /** The "Zamanlanmış mesajlar" entry (Phase 2 step 18); absent with the feature off. */
+  scheduled?: { current: boolean; onOpen: () => void } | undefined;
   directMessages?: DirectMessagesSection | undefined;
   personal?: PersonalSidebar | undefined;
 }) {
   const t = useTranslate(messages);
+  const ts = useTranslate(scheduledMessages);
   const channelsHeading = useId();
   const channelsList = useId();
   const dmsHeading = useId();
@@ -241,6 +246,21 @@ export function ChannelSidebar({
             )}
           </li>
         ))}
+        {scheduled && (
+          <li>
+            <button
+              type="button"
+              className="bm-item"
+              aria-current={scheduled.current ? 'true' : undefined}
+              onClick={scheduled.onOpen}
+            >
+              <span className="bm-item__icon">
+                <Icon name="send" size={16} />
+              </span>
+              <span className="bm-item__text">{ts('viewTitle')}</span>
+            </button>
+          </li>
+        )}
       </ul>
       <div className="bm-scroll">
         {personal ? (

@@ -16,6 +16,7 @@ import { formatCount } from './reply-count';
 import type { usePendingMessages } from './pending-messages';
 import { oldestFirst, useChannelMessages } from './queries';
 import { mergePosition } from './read-state';
+import { useComposerSchedule } from './scheduled/use-composer-schedule';
 import { scheduleThreadsRefresh } from './threads-list';
 import { MessageBody } from './rich-text/message-blocks';
 import { rowKey } from './row-key';
@@ -199,6 +200,18 @@ export function ThreadPanel({
 
   const [alsoSend, setAlsoSend] = useState(false);
   const alsoId = useId();
+  // A reply can be scheduled too (Phase 2 step 18); the off-hours warning belongs to the channel's own composer.
+  const { schedule: replySchedule } = useComposerSchedule({
+    api,
+    orgId,
+    conversationId,
+    isDirect: false,
+    nameOf: authorName,
+    target: { threadRootMessageId: root?.id, alsoSendToChannel: alsoSend },
+    onScheduled: () => {
+      setAlsoSend(false);
+    },
+  });
   const [followError, setFollowError] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
 
@@ -333,6 +346,7 @@ export function ThreadPanel({
       {canReply && root && (
         <Composer
           compact
+          schedule={replySchedule}
           channelName={channelName}
           label={t('threadReplyLabel')}
           placeholder={t('threadReplyPlaceholder')}

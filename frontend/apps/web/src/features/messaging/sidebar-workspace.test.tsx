@@ -242,7 +242,7 @@ describe('Personal sidebar', () => {
 
     const atlas = await screen.findByRole('region', { name: 'Proje Atlas' });
 
-    expect(within(atlas).getByRole('button', { name: /^random/ })).toBeInTheDocument();
+    expect(await within(atlas).findByRole('button', { name: /^random/ })).toBeInTheDocument();
     expect(
       within(screen.getByRole('region', { name: 'Channels' })).queryByRole('button', { name: /^random/ }),
     ).toBeNull();
