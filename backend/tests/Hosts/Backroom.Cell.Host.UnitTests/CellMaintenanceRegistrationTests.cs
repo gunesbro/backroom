@@ -24,7 +24,7 @@ public sealed class CellMaintenanceRegistrationTests
         jobs.Single(job => job.Name == "messaging.activity-retention").BatchSize.Should().Be(1000, "the feed is the largest table the jobs clean");
         jobs.Single(job => job.Name == "messaging.reminder-due").BatchSize.Should().Be(500);
         jobs.Single(job => job.Name == "messaging.scheduled-retention").BatchSize.Should().Be(1000);
-        jobs.Single(job => job.Name == "messaging.poll-close").BatchSize.Should().Be(1000);
+        jobs.Single(job => job.Name == "messaging.poll-close").BatchSize.Should().Be(200);
     }
 
     [Fact]

@@ -18,7 +18,7 @@ namespace Backroom.Modules.Messaging.Infrastructure.Migrations;
 /// (a deviation from the contract's first wording, as in the step 18 jobs): the outbox is under forced row-level security, which applies to the definer too, so
 /// each row is written in its own organization's context; and the role could otherwise forge any event of any type for any organization. The function
 /// hard-codes the type <c>messaging.poll-closed.v1</c>, builds the ids-only payload and writes a row only for a poll that is closed whose message carries exactly the given number
-/// and conversation, so ids that are not such a close write nothing.</item>
+/// and conversation, so ids that are not such a close write nothing. Replaying the function (the role is trusted to call it only for polls it closed) can at most write a duplicate ids-only event for a close that already happened, whose consumer only publishes a live <c>PollChanged</c> that clients treat as a refetch hint; it cannot forge another type, organization or content.</item>
 /// </list>
 /// No data step: the grants and the function create no rows.
 /// </summary>

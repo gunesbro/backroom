@@ -38,8 +38,13 @@ public sealed class SavedMaintenanceGrantsTests(PostgresDatabase database, Keycl
         }
 
         // No content column of messages and no privilege at all on the outbox or on the membership data.
-        // Messages: the poll job's ids and version number only (its own grants test checks the columns); the text stays closed.
-        (await ScalarAsync<bool>(connection, $"SELECT has_column_privilege('{Role}', 'messaging.messages', 'text', 'SELECT')")).Should().BeFalse();
+        // Messages: exactly what the poll closing job needs (ids, the conversation and the version number; it may set only the version number), no table
+        // privilege, no content column.
+        (await ScalarAsync<string>(connection,
+            "SELECT string_agg(column_name || ':' || privilege_type, ',' ORDER BY column_name, privilege_type) FROM information_schema.column_privileges " +
+            $"WHERE grantee = '{Role}' AND table_schema = 'messaging' AND table_name = 'messages'"))
+            .Should().Be("conversation_id:SELECT,id:SELECT,org_id:SELECT,version_seq:SELECT,version_seq:UPDATE");
+        (await ScalarAsync<long>(connection, $"SELECT count(*) FROM information_schema.table_privileges WHERE grantee = '{Role}' AND table_schema = 'messaging' AND table_name = 'messages'")).Should().Be(0);
         (await ScalarAsync<bool>(connection, $"SELECT has_any_column_privilege('{Role}', 'messaging.conversation_members', 'SELECT')")).Should().BeFalse();
         foreach (var privilege in new[] { "SELECT", "INSERT", "UPDATE", "DELETE" })
         {

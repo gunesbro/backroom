@@ -22,26 +22,18 @@ public sealed class PollCloseGrantsTests(PostgresDatabase database, KeycloakReal
     public async Task MaintenanceRole_Privileges_AreExactlyThePollCloseJobsAsync()
     {
         await using var connection = await OpenMaintenanceAsync();
-        await ExpectAsync(connection, "polls", "SELECT", ["org_id", "message_id", "anonymous", "closes_at", "created_at", "closed_at"], ["question", "multiple", "results_visibility", "voter_count"]);
-        await ExpectAsync(connection, "polls", "UPDATE", ["closed_at"], ["org_id", "message_id", "anonymous", "closes_at", "created_at", "question", "voter_count"]);
-        await ExpectAsync(connection, "poll_votes", "SELECT", ["org_id", "message_id"], ["account_id", "option_id", "created_at"]);
-        await ExpectAsync(connection, "poll_votes", "UPDATE", [], ["org_id", "message_id", "account_id", "option_id", "created_at"]);
-        await ExpectAsync(connection, "messages", "SELECT", ["id", "org_id", "conversation_id", "version_seq"], ["text", "blocks", "author_account_id", "created_at", "seq", "deleted_at"]);
-        await ExpectAsync(connection, "messages", "UPDATE", ["version_seq"], ["text", "blocks", "seq", "deleted_at", "edited_at"]);
-        await ExpectAsync(connection, "conversations", "SELECT", ["id", "org_id", "change_seq"], ["name", "description", "kind", "archived_at"]);
-        await ExpectAsync(connection, "conversations", "UPDATE", ["change_seq"], ["name", "description", "kind", "archived_at", "member_count"]);
-        (await ScalarAsync<bool>(connection, $"SELECT has_any_column_privilege('{Role}', 'messaging.poll_options', 'SELECT') OR has_any_column_privilege('{Role}', 'messaging.poll_options', 'UPDATE')")).Should().BeFalse("option text and counts stay closed");
-        (await ScalarAsync<bool>(connection, $"SELECT has_table_privilege('{Role}', 'messaging.poll_votes', 'DELETE')")).Should().BeTrue();
-        foreach (var (table, privilege) in new[] { ("polls", "DELETE"), ("polls", "INSERT"), ("poll_votes", "INSERT"), ("messages", "DELETE"), ("messages", "INSERT"), ("conversations", "DELETE"), ("conversations", "INSERT") })
-        {
-            (await ScalarAsync<bool>(connection, $"SELECT has_table_privilege('{Role}', 'messaging.{table}', '{privilege}')")).Should().BeFalse($"{table} {privilege}");
-        }
-
-        foreach (var privilege in new[] { "SELECT", "INSERT", "UPDATE" })
-        {
-            (await ScalarAsync<bool>(connection, $"SELECT has_table_privilege('{Role}', 'messaging.outbox', '{privilege}') OR has_any_column_privilege('{Role}', 'messaging.outbox', '{privilege}')")).Should().BeFalse("outbox " + privilege);
-        }
-
+        // The exact set, so any extra grant fails: every column privilege and every table privilege of the role on the tables the job touches.
+        var columns = await PrivilegesAsync(connection, "column_privileges", "column_name");
+        columns.Should().BeEquivalentTo(
+        [
+            "polls.org_id:SELECT", "polls.message_id:SELECT", "polls.anonymous:SELECT", "polls.closes_at:SELECT", "polls.created_at:SELECT", "polls.closed_at:SELECT",
+            "polls.closed_at:UPDATE",
+            "poll_votes.org_id:SELECT", "poll_votes.message_id:SELECT",
+            "messages.id:SELECT", "messages.org_id:SELECT", "messages.conversation_id:SELECT", "messages.version_seq:SELECT", "messages.version_seq:UPDATE",
+            "conversations.id:SELECT", "conversations.org_id:SELECT", "conversations.change_seq:SELECT", "conversations.change_seq:UPDATE",
+        ],
+        "no content column (question, option text, message text, a voter) and nothing on poll_options or the outbox");
+        (await PrivilegesAsync(connection, "table_privileges", null)).Should().BeEquivalentTo(["poll_votes:DELETE"], "whole-table privileges: only the delete of vote rows");
         (await ScalarAsync<bool>(connection, $"SELECT has_function_privilege('{Role}', '{Function}', 'EXECUTE')")).Should().BeTrue();
         (await ScalarAsync<bool>(connection, $"SELECT has_function_privilege(0::oid, '{Function}', 'EXECUTE')")).Should().BeFalse("PUBLIC");
         (await ScalarAsync<bool>(connection, "SELECT prosecdef AND proconfig::text LIKE '%search_path=pg_catalog, pg_temp%' FROM pg_proc WHERE proname = 'enqueue_poll_closed'")).Should().BeTrue("definer with a pinned search path");
@@ -126,17 +118,13 @@ public sealed class PollCloseGrantsTests(PostgresDatabase database, KeycloakReal
         return (int)(await command.ExecuteScalarAsync(CancellationToken))!;
     }
 
-    private static async Task ExpectAsync(NpgsqlConnection connection, string table, string privilege, string[] granted, string[] refused)
+    private static async Task<string[]> PrivilegesAsync(NpgsqlConnection connection, string view, string? columnColumn)
     {
-        foreach (var column in granted)
-        {
-            (await ScalarAsync<bool>(connection, $"SELECT has_column_privilege('{Role}', 'messaging.{table}', '{column}', '{privilege}')")).Should().BeTrue($"{table}.{column} {privilege}");
-        }
-
-        foreach (var column in refused)
-        {
-            (await ScalarAsync<bool>(connection, $"SELECT has_column_privilege('{Role}', 'messaging.{table}', '{column}', '{privilege}')")).Should().BeFalse($"{table}.{column} {privilege}");
-        }
+        var name = columnColumn is null ? "table_name" : "table_name || '.' || " + columnColumn;
+        var sql = $"SELECT coalesce(string_agg({name} || ':' || privilege_type, ',' ORDER BY 1), '') FROM information_schema.{view} " +
+            $"WHERE grantee = '{Role}' AND table_schema = 'messaging' AND table_name IN ('polls', 'poll_options', 'poll_votes', 'messages', 'conversations', 'outbox')";
+        var list = await ScalarAsync<string>(connection, sql);
+        return list.Length == 0 ? [] : list.Split(',');
     }
 
     [SuppressMessage("Security", "CA2100", Justification = "Constant statements of this test.")]

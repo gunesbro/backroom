@@ -271,11 +271,12 @@ public sealed class PollCloseJobTests(PostgresDatabase database, KeycloakRealm k
         Time.Advance(TimeSpan.FromHours(1));
         (await RunAsync(NewJob())).Should().Be(1);
 
-        var first = await PumpAsync(organizationId);
-        var again = await PumpAsync(organizationId);
+        var closedEvent = IntegrationEventSerializer.Deserialize<PollClosed>((await ClosedEventsAsync(organizationId)).Single())!;
+        var first = await DeliverAsync<PollClosed, PollClosedHandler>(closedEvent);
+        var again = await DeliverAsync<PollClosed, PollClosedHandler>(closedEvent);
 
-        first.Should().Be(1);
-        again.Should().Be(0, "a redelivery announces nothing twice");
+        first.Should().BeTrue();
+        again.Should().BeFalse("the same message delivered twice is skipped by the inbox and announces nothing twice");
         var version = await VersionAsync(byJob);
         var announced = Publisher.Polls.Where(item => item.MessageId == byJob).Should().ContainSingle().Which;
         announced.VersionSeq.Should().Be(version);
@@ -307,6 +308,101 @@ public sealed class PollCloseJobTests(PostgresDatabase database, KeycloakRealm k
         (await NewJob().MeasureBacklogAsync(connection, CancellationToken)).Count.Should().Be(3);
     }
 
+    [Fact]
+    public async Task PollCloseJob_WhenAConversationRowIsHeld_LeavesItsPollsOpenWithoutWaitingAndClosesThemOnTheNextRunAsync()
+    {
+        await ClearOpenAsync();
+        var (orgA, channelA) = await PollChannelAsync();
+        var (orgB, channelB) = await PollChannelAsync();
+        var closes = Iso(Time.GetUtcNow().AddMinutes(10));
+        var held = await CreatePollAsync(orgA, channelA, Alice, anonymous: true, closesAt: closes);
+        var free = await CreatePollAsync(orgB, channelB, Alice, anonymous: true, closesAt: closes);
+        await VoteOkAsync(orgA, held, Alice, 1);
+        Time.Advance(TimeSpan.FromHours(1));
+
+        await using (var holder = new NpgsqlConnection(Database.SuperuserConnectionString))
+        {
+            await holder.OpenAsync(CancellationToken);
+            await using var transaction = await holder.BeginTransactionAsync(CancellationToken);
+            await using (var lockRow = new NpgsqlCommand("SELECT 1 FROM messaging.conversations WHERE id = $1 FOR UPDATE", holder, transaction))
+            {
+                lockRow.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = channelA });
+                await lockRow.ExecuteScalarAsync(CancellationToken);
+            }
+
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var closedWhileHeld = await RunAsync(NewJob());
+            watch.Stop();
+
+            closedWhileHeld.Should().Be(1, "the poll of the free conversation closes");
+            watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1), "the job never waits for a conversation the API holds");
+            (await QuerySingleAsync("SELECT closed_at IS NULL FROM messaging.polls WHERE message_id = $1", held)).Should().Equal(true);
+            (await CountAsync("poll_votes", held)).Should().Be(1, "nothing of the held conversation's poll was touched");
+            (await QuerySingleAsync("SELECT closed_at IS NOT NULL FROM messaging.polls WHERE message_id = $1", free)).Should().Equal(true);
+            await transaction.RollbackAsync(CancellationToken);
+        }
+
+        (await RunAsync(NewJob())).Should().Be(1);
+        (await QuerySingleAsync("SELECT closed_at IS NOT NULL FROM messaging.polls WHERE message_id = $1", held)).Should().Equal(true);
+        (await CountAsync("poll_votes", held)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PollCloseJob_WhileVotesOnAnotherPollOfTheSameConversationRun_NeverDeadlocksAsync()
+    {
+        await ClearOpenAsync();
+        var (organizationId, channelId) = await PollChannelAsync();
+        var due = await CreatePollAsync(organizationId, channelId, Alice, anonymous: true, closesAt: Iso(Time.GetUtcNow().AddMinutes(10)));
+        var other = await CreatePollAsync(organizationId, channelId, Alice, anonymous: true);
+        Time.Advance(TimeSpan.FromHours(1));
+
+        var votes = Task.Run(async () =>
+        {
+            for (var n = 0; n < 12; n++)
+            {
+                using var response = await VoteAsync(organizationId, other, n % 2 == 0 ? Alice : Bob, 1 + (n % 3));
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+            }
+        }, CancellationToken);
+        var jobs = Task.Run(async () =>
+        {
+            for (var n = 0; n < 6; n++)
+            {
+                await RunAsync(NewJob());
+            }
+        }, CancellationToken);
+
+        var both = Task.WhenAll(votes, jobs);
+        (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(60), CancellationToken))).Should().BeSameAs(both, "no deadlock: both finish");
+        await both;
+
+        await RunAsync(NewJob());
+        (await QuerySingleAsync("SELECT closed_at IS NOT NULL FROM messaging.polls WHERE message_id = $1", due)).Should().Equal(true);
+        (await QuerySingleAsync("SELECT closed_at IS NULL FROM messaging.polls WHERE message_id = $1", other)).Should().Equal(true);
+        var versions = new List<long> { await VersionAsync(due), await VersionAsync(other) };
+        versions.Should().OnlyHaveUniqueItems();
+    }
+
+    [Fact]
+    public async Task Consumer_WhenTheEpochIsNotConfirmed_ThrowsSoTheDeliveryIsRetriedAsync()
+    {
+        await ClearOpenAsync();
+        var (organizationId, channelId) = await PollChannelAsync();
+        await CreatePollAsync(organizationId, channelId, Alice, closesAt: Iso(Time.GetUtcNow().AddMinutes(10)));
+        Time.Advance(TimeSpan.FromHours(1));
+        (await RunAsync(NewJob())).Should().Be(1);
+        var closedEvent = IntegrationEventSerializer.Deserialize<PollClosed>((await ClosedEventsAsync(organizationId)).Single())!;
+        CellEpoch.Epoch = null;
+
+        var run = () => DeliverAsync<PollClosed, PollClosedHandler>(closedEvent);
+
+        await run.Should().ThrowAsync<InvalidOperationException>();
+        Publisher.Polls.Should().NotContain(item => item.MessageId == closedEvent.MessageId);
+        CellEpoch.Epoch = TestCellEpoch.Initial;
+        (await DeliverAsync<PollClosed, PollClosedHandler>(closedEvent)).Should().BeTrue("the failed delivery left no inbox row");
+        Publisher.Polls.Should().ContainSingle(item => item.MessageId == closedEvent.MessageId);
+    }
+
     private static string Iso(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);
 
     // The tests of this class share one database and the job works across organizations: leave no open poll of an earlier test behind.
@@ -315,7 +411,7 @@ public sealed class PollCloseJobTests(PostgresDatabase database, KeycloakRealm k
     private Task<long> ChangeSeqAsync(Guid conversationId) =>
         QuerySingleAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", conversationId).ContinueWith(task => (long)task.Result[0]!, TaskScheduler.Default);
 
-    private PollCloseJob NewJob(int batchSize = 1000) => new(Time, new UuidV7IdGenerator(Time), NullLogger<PollCloseJob>.Instance, batchSize);
+    private PollCloseJob NewJob(int batchSize = PollCloseJob.DefaultBatchSize) => new(Time, new UuidV7IdGenerator(Time), NullLogger<PollCloseJob>.Instance, batchSize);
 
     // One run: batches until one is not full, each in its own transaction like the runner.
     private async Task<int> RunAsync(PollCloseJob job)
@@ -358,21 +454,5 @@ public sealed class PollCloseJobTests(PostgresDatabase database, KeycloakRealm k
         }
 
         return payloads;
-    }
-
-    // Delivers every poll-closed event of the organization to the consumer the way the consumer host does. Returns how many ran.
-    private async Task<int> PumpAsync(Guid organizationId)
-    {
-        var ran = 0;
-        foreach (var payload in await ClosedEventsAsync(organizationId))
-        {
-            var integrationEvent = IntegrationEventSerializer.Deserialize<PollClosed>(payload) ?? throw new InvalidOperationException("The outbox row is not an event.");
-            if (await DeliverAsync<PollClosed, PollClosedHandler>(integrationEvent))
-            {
-                ran++;
-            }
-        }
-
-        return ran;
     }
 }

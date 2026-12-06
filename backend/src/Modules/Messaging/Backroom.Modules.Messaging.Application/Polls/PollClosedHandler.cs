@@ -20,9 +20,11 @@ internal sealed partial class PollClosedHandler(ICellEpoch cellEpoch, ILiveEvent
     public async Task HandleAsync(PollClosed integrationEvent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(integrationEvent);
+        // A cell that has not confirmed its epoch has no numbers to announce yet: a fault of the moment, so the delivery is retried (the live event
+        // is not durable, but the consumer's retry is, and dropping it silently would leave open clients without the change).
         if (await cellEpoch.ConfirmedEpochAsync(cancellationToken) is not { } epoch)
         {
-            return;
+            throw new InvalidOperationException("The cell has not confirmed its epoch.");
         }
 
         var payload = new PollChangedPayload(
