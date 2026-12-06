@@ -1,0 +1,164 @@
+/* "Kaydedilenler" (docs/design: Main, the sidebar's fixed entry). Built on the followed threads view's layout. */
+.bm-saved {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bm-saved__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-12);
+  padding: var(--ph-space-12) var(--ph-space-20);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-saved__title {
+  flex: 1;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.bm-saved__tabs {
+  display: flex;
+  gap: var(--ph-space-2);
+}
+
+.bm-saved__tabs button {
+  padding: var(--ph-space-2) var(--ph-space-10);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.bm-saved__tabs button[aria-selected='true'] {
+  background: var(--ph-accent-fill);
+  border-color: var(--ph-accent-fill);
+  color: var(--ph-on-accent);
+}
+
+.bm-saved__tabs button:focus-visible,
+.bm-saved__open:focus-visible,
+.bm-saved__remove:focus-visible {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: 1px;
+}
+
+.bm-saved__problem:empty {
+  display: none;
+}
+
+.bm-saved__panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bm-saved__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bm-saved__list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-saved__item {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  padding: var(--ph-space-4) var(--ph-space-12);
+  border-bottom: 1px solid var(--ph-line);
+}
+
+.bm-saved__row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ph-space-4);
+}
+
+.bm-saved__open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-2);
+  padding: var(--ph-space-8);
+  border: 0;
+  border-radius: var(--ph-radius-md);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bm-saved__open:hover {
+  background: var(--ph-hover);
+}
+
+.bm-saved__where {
+  font-size: 12px;
+}
+
+.bm-saved__author {
+  font-size: 14px;
+}
+
+.bm-saved__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bm-saved__remind {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  font-size: 13px;
+  color: var(--ph-accent);
+}
+
+.bm-saved__tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-2);
+  padding-top: var(--ph-space-4);
+}
+
+.bm-saved__remove,
+.bm-saved__menu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--ph-space-4);
+  border: 0;
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-muted);
+  cursor: pointer;
+}
+
+.bm-saved__remove:hover {
+  background: var(--ph-hover);
+  color: var(--ph-ink);
+}

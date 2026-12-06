@@ -260,6 +260,8 @@ export type ConversationPrefsChanged = {
 /** To the person's own account group: their sidebar sections changed; the client reads `GET /sidebar/sections` again. */
 export type SidebarSectionsChanged = { orgId: string; accountId: string };
 
+/** To the person's own account group: a message was saved, unsaved or its reminder changed; the client reads again. */
+export type SavedChanged = { orgId: string; accountId: string; messageId: string };
 /** To the person's own account group: one of their scheduled messages changed, was sent or failed (docs/contracts/phase-2.md, step 18); the client reads it again. */
 export type ScheduledChanged = { orgId: string; accountId: string; scheduledId: string };
 
@@ -280,6 +282,7 @@ export type RealtimeEvents = {
   ReadStatesReset: ReadStatesReset;
   ConversationPrefsChanged: ConversationPrefsChanged;
   SidebarSectionsChanged: SidebarSectionsChanged;
+  SavedChanged: SavedChanged;
   ScheduledChanged: ScheduledChanged;
   UserTyping: UserTyping;
 };
@@ -303,6 +306,7 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'ReadStatesReset',
   'ConversationPrefsChanged',
   'SidebarSectionsChanged',
+  'SavedChanged',
   'ScheduledChanged',
   'UserTyping',
 ];

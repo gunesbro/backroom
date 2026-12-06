@@ -1293,6 +1293,16 @@ ol.bm-rt-list {
   font-size: 12px;
 }
 
+/* "Saved" under the author line of a saved message (Phase 2 step 18), like the pin mark. */
+.bm-savedmark {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-4);
+  margin: 0;
+  font-size: 12px;
+  color: var(--ph-muted);
+}
+
 .bm-header__button svg {
   vertical-align: -1px;
 }

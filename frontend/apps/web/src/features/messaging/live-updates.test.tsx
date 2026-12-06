@@ -57,6 +57,7 @@ function fakeRealtime() {
     UserTyping: [],
     ConversationPrefsChanged: [],
     SidebarSectionsChanged: [],
+    SavedChanged: [],
     ScheduledChanged: [],
   };
   const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];

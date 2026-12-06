@@ -5,6 +5,8 @@ import { createScheduledApi } from './scheduled/scheduled-api';
 import type { ScheduledApi } from './scheduled/types';
 import { createSidebarApi } from './sidebar/sidebar-api';
 import type { SidebarApi, SidebarPrefs } from './sidebar/types';
+import { createSavedApi } from './saved/saved-api';
+import type { SavedApi, SavedState } from './saved/types';
 import type { DeltaPage, SnapshotPage } from './sync/types';
 
 /** The kinds of conversation (docs/contracts/phase-2.md, flow 1); the sidebar lists channels only so far. */
@@ -159,6 +161,8 @@ export type Message = {
    * tombstone). Members see it (docs/contracts/phase-2.md, "Pins and saved messages").
    */
   pinned?: MessagePin | null | undefined;
+  /** The reader's own saved state (with its pending reminder); missing when not saved, on a tombstone and with the server's flag off. */
+  saved?: SavedState | undefined;
   /**
    * `text`, or `thread_broadcast` for a reference row ("also send to channel"); missing when the server has threads off
    * (and on a tombstone). Its presence is how the client knows threads are on.
@@ -233,7 +237,7 @@ export type ReactionSummary = {
 };
 
 /** A message as the server sends it: a tombstone has null instead of its content. */
-type WireMessage = Omit<Message, 'clientMessageId' | 'authorAccountId' | 'text'> & {
+export type WireMessage = Omit<Message, 'clientMessageId' | 'authorAccountId' | 'text'> & {
   clientMessageId: string | null;
   authorAccountId: string | null;
   text: string | null;
@@ -304,6 +308,8 @@ export const SYNC_PAGE_SIZE = 500;
 export interface MessagingApi {
   /** Sidebar sections and prefs (Phase 2 step 17); present on the real client, used only with the feature on. */
   sidebar?: SidebarApi;
+  /** Saved messages and reminders (Phase 2 step 18). */
+  saved?: SavedApi;
   /** Scheduled messages and the off-hours read (Phase 2 step 18); present on the real client, used only with the feature on. */
   scheduled?: ScheduledApi;
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
@@ -536,6 +542,7 @@ export function createMessagingApi(
     `${org(orgId)}/messages/${encodeURIComponent(messageId)}`;
   return {
     sidebar: createSidebarApi(org, getAccessToken),
+    saved: createSavedApi(org, getAccessToken, readMessage),
     scheduled: createScheduledApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });

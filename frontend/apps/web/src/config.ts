@@ -91,6 +91,12 @@ export const config = {
    */
   forwardingEnabled: import.meta.env.VITE_FORWARDING_ENABLED === 'true',
   /**
+   * Feature flag: saved messages and reminders (Phase 2 step 18), with the cells' `Features:SavedItems`. Off: no save or
+   * reminder action, no "Kaydedilenler" view and no call; a cell with it off answers `404 messaging.saved_items_unavailable`.
+   * On in development.
+   */
+  savedEnabled: import.meta.env.VITE_SAVED_ENABLED === 'true',
+  /**
    * Feature flag: the local cache and sync (Phase 2 step 15), with the cells' `Features:ActivityFeed`. Off: nothing is
    * stored on the device, IndexedDB is never opened and no sync call is made; the app behaves as without it. On in
    * development.

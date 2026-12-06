@@ -107,6 +107,7 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     ReadStatesReset: new Set(),
     ConversationPrefsChanged: new Set(),
     SidebarSectionsChanged: new Set(),
+    SavedChanged: new Set(),
     ScheduledChanged: new Set(),
     UserTyping: new Set(),
   };

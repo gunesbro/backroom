@@ -85,6 +85,7 @@ export function ChannelSidebar({
   activity,
   connection,
   threads,
+  saved,
   scheduled,
   directMessages,
   personal,
@@ -100,6 +101,8 @@ export function ChannelSidebar({
   connection: ConnectionStatus;
   /** The "Thread'ler" entry (Phase 2 step 12); absent while the server has threads off: it stays a placeholder. */
   threads?: { unread: boolean; current: boolean; onOpen: () => void } | undefined;
+  /** The "Kaydedilenler" entry (Phase 2 step 18); absent with saved messages off: it stays a placeholder. */
+  saved?: { current: boolean; onOpen: () => void } | undefined;
   /** The "Zamanlanmış mesajlar" entry (Phase 2 step 18); absent with the feature off. */
   scheduled?: { current: boolean; onOpen: () => void } | undefined;
   directMessages?: DirectMessagesSection | undefined;
@@ -225,6 +228,18 @@ export function ChannelSidebar({
                     <span className="bm-sr-only">{t('threadsUnread')}</span>
                   </span>
                 )}
+              </button>
+            ) : shortcut.key === 'saved' && saved ? (
+              <button
+                type="button"
+                className="bm-item"
+                aria-current={saved.current ? 'true' : undefined}
+                onClick={saved.onOpen}
+              >
+                <span className="bm-item__icon">
+                  <Icon name={shortcut.icon} size={16} />
+                </span>
+                <span className="bm-item__text">{t('saved')}</span>
               </button>
             ) : (
               <SoonItem label={t(shortcut.key)} soon={t('soon')} icon={shortcut.icon} />
