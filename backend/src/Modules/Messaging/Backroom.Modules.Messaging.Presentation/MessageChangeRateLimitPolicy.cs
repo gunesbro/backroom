@@ -72,3 +72,11 @@ internal sealed class MessagePinRateLimitPolicy : MessageChangeRateLimitPolicy
 
     protected override string Kind => "pin";
 }
+
+/// <summary>The limit of <c>PUT</c> and <c>DELETE /polls/{messageId}/vote</c> together: 30 a minute per account and organization (docs/contracts/phase-2.md, "Rate limits").</summary>
+internal sealed class PollVoteRateLimitPolicy : MessageChangeRateLimitPolicy
+{
+    public const string Name = "messaging-poll-vote";
+
+    protected override string Kind => "poll-vote";
+}

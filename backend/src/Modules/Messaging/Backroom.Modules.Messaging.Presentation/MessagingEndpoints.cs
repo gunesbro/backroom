@@ -137,6 +137,7 @@ public static partial class MessagingEndpoints
             .InOrganization()
             .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name);
         MapSavedEndpoints(endpoints);
+        MapPollEndpoints(endpoints);
         // Scheduled messages (behind Features:ScheduledMessages) and the off-hours check (behind Features:DirectMessages).
         endpoints.MapScheduledEndpoints();
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync", SyncDeltaAsync).InOrganization();
@@ -205,6 +206,7 @@ public static partial class MessagingEndpoints
             options.AddPolicy<string, ForwardRateLimitPolicy>(ForwardRateLimitPolicy.Name);
             options.AddPolicy<string, ReactionRateLimitPolicy>(ReactionRateLimitPolicy.Name);
             options.AddPolicy<string, MessagePinRateLimitPolicy>(MessagePinRateLimitPolicy.Name);
+            options.AddPolicy<string, PollVoteRateLimitPolicy>(PollVoteRateLimitPolicy.Name);
             options.AddPolicy<string, MarkAllReadRateLimitPolicy>(MarkAllReadRateLimitPolicy.Name);
             options.AddPolicy<string, SidebarWriteRateLimitPolicy>(SidebarWriteRateLimitPolicy.Name);
             options.AddPolicy<string, SavedWriteRateLimitPolicy>(SavedWriteRateLimitPolicy.Name);

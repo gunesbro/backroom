@@ -15,6 +15,7 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
     private readonly List<MessageDeletedPayload> _deleted = [];
     private readonly List<ReactionsChangedPayload> _reactions = [];
     private readonly List<PinChangedPayload> _pins = [];
+    private readonly List<PollChangedPayload> _polls = [];
     private readonly List<ThreadSummaryChangedPayload> _threadSummaries = [];
     private readonly List<ReadStateChangedPayload> _readStates = [];
     private readonly List<ReadStatesResetPayload> _resets = [];
@@ -162,6 +163,17 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
         }
     }
 
+    public IReadOnlyList<PollChangedPayload> Polls
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _polls];
+            }
+        }
+    }
+
     public IReadOnlyList<ThreadSummaryChangedPayload> ThreadSummaries
     {
         get
@@ -179,6 +191,15 @@ internal sealed class RecordingLiveEventPublisher : ILiveEventPublisher
         lock (_lock)
         {
             _threadSummaries.Add(payload);
+        }
+    }
+
+    public async Task PublishAsync(PollChangedPayload payload, CancellationToken cancellationToken)
+    {
+        await BeforeAsync();
+        lock (_lock)
+        {
+            _polls.Add(payload);
         }
     }
 

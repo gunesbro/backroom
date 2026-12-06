@@ -137,6 +137,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Features__SavedItems", "true")
         // Scheduled messages (docs/contracts/phase-2.md, flow 5; step 18): the endpoints and the worker's dispatch; behind a flag, on in development (the worker needs it too).
         .WithEnvironment("Features__ScheduledMessages", "true")
+        // Polls (docs/contracts/phase-2.md, flow 4; step 19): behind a flag; on in development.
+        .WithEnvironment("Features__Polls", "true")
         // Typing indicator (docs/contracts/phase-2.md, flow 2; step 10): the hub method is behind a flag; on in development.
         .WithEnvironment("Features__Typing", "true")
         .WithWebOrigins()

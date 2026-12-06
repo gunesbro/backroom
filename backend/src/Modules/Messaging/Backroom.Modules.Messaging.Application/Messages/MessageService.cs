@@ -10,6 +10,7 @@ using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Live;
+using Backroom.Modules.Messaging.Application.Polls;
 using Backroom.Modules.Messaging.Application.ReadStates;
 using Backroom.Modules.Messaging.Application.Saved;
 using Backroom.Modules.Messaging.Application.Threads;
@@ -47,6 +48,8 @@ internal sealed partial class MessageService(
     MessageReply messageReply,
     MessageReactions messageReactions,
     MessagePins messagePins,
+    IPollStore pollStore,
+    PollsFeature pollsFeature,
     ISavedStore savedItems,
     SavedItemsFeature savedFeature,
     ReadStateService readStateService,
@@ -295,7 +298,7 @@ internal sealed partial class MessageService(
         }
 
         LogPosted(logger, message.Id, conversationId, organizationId, authorAccountId);
-        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Kind: threads.Enabled ? MessageKinds.Text : null), Created: true, epoch);
+        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Kind: threads.Enabled || pollsFeature.Enabled ? MessageKinds.Text : null), Created: true, epoch);
     }
 
     /// <summary>

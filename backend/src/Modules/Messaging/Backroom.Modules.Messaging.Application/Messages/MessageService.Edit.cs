@@ -32,7 +32,7 @@ internal sealed partial class MessageService
         Error.Conflict("messaging.message_deleted", "The message has been deleted.");
 
     public static readonly Error NotEditable =
-        Error.Conflict("messaging.message_not_editable", "A forwarded message cannot be edited.");
+        Error.Conflict("messaging.message_not_editable", "A forwarded message or a poll cannot be edited.");
 
     public static readonly Error EditUnavailable =
         Error.Forbidden("messaging.message_edit_unavailable", "Editing and deleting messages is not available yet.");
@@ -73,6 +73,12 @@ internal sealed partial class MessageService
         if (head.Deleted)
         {
             return MessageDeleted;
+        }
+
+        // A poll's question and options are never edited (docs/contracts/phase-2.md, flow 4).
+        if (string.Equals(head.Kind, MessageKinds.Poll, StringComparison.Ordinal))
+        {
+            return NotEditable.WithReason("poll");
         }
 
         // A copy shows its original's content (Phase 2 step 16); only its note could change, which a forward does not offer.
@@ -194,6 +200,13 @@ internal sealed partial class MessageService
         }
 
         var now = StoredTime.Now(timeProvider);
+
+        // A poll's row first (the order every change to a poll keeps), so a vote or a close that is running finishes before the delete erases the poll.
+        if (string.Equals(head.Kind, MessageKinds.Poll, StringComparison.Ordinal))
+        {
+            await pollStore.LockAsync(messageId, cancellationToken);
+        }
+
         var change = await conversations.TouchAsync(organizationId, head.ConversationId, cancellationToken);
         if (!await messages.DeleteAsync(messageId, change.ChangeSeq, now, cancellationToken))
         {
