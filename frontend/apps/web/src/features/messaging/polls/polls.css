@@ -1,0 +1,327 @@
+/* Polls (docs/design: Poll): the create dialog and the poll in the message list. */
+.bm-pollform {
+  gap: var(--ph-space-10);
+}
+
+.bm-pollform .bm-hint {
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+
+.bm-pollform__options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-6);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.bm-pollform__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-pollform__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ph-space-4);
+}
+
+.bm-pollform__row > .ph-input {
+  flex: 1;
+  inline-size: auto;
+  min-inline-size: 0;
+}
+
+.bm-pollform__error {
+  flex-basis: 100%;
+}
+
+.bm-pollform__tool {
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-muted);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.bm-pollform__tool:hover:not(:disabled) {
+  background: var(--ph-hover);
+}
+
+.bm-pollform__tool:focus-visible,
+.bm-pollform__add:focus-visible,
+.bm-poll__link:focus-visible,
+.bm-switch:focus-visible,
+.bm-pollform__select:focus-visible {
+  outline: 1px solid var(--ph-accent);
+  box-shadow: var(--ph-focus);
+}
+
+.bm-pollform__tool:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.bm-pollform__add {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ph-accent-strong);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bm-pollform__add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.bm-pollform__line {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-10);
+  padding-block-start: var(--ph-space-6);
+  border-block-start: 1px solid var(--ph-line);
+  font-size: 13px;
+}
+
+.bm-pollform__what {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.bm-pollform__what small {
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+
+.bm-pollform__select {
+  block-size: 30px;
+  padding: 0 var(--ph-space-8);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-md);
+  background: var(--ph-panel);
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 13px;
+  max-inline-size: 55%;
+}
+
+/* A checkbox drawn as the design's switch. */
+.bm-switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  inline-size: 36px;
+  block-size: 20px;
+  margin: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--ph-muted);
+  border-radius: 10px;
+  background: var(--ph-line);
+  cursor: pointer;
+}
+
+.bm-switch::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-start: 1px;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 50%;
+  background: var(--ph-muted);
+}
+
+.bm-switch:checked {
+  border-color: var(--ph-accent);
+  background: var(--ph-accent);
+}
+
+.bm-switch:checked::after {
+  inset-inline-start: 17px;
+  background: var(--ph-panel);
+}
+
+@media (forced-colors: active) {
+  .bm-switch {
+    border: 1px solid CanvasText;
+  }
+
+  .bm-switch:checked {
+    background: Highlight;
+  }
+}
+
+/* The poll in the list. */
+.bm-poll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-8);
+  margin-block-start: var(--ph-space-6);
+  padding: var(--ph-space-12);
+  max-inline-size: 520px;
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-xl);
+}
+
+.bm-poll__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ph-space-8);
+}
+
+.bm-poll__question {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.bm-poll__tag {
+  padding: 1px var(--ph-space-6);
+  border-radius: var(--ph-radius-xs);
+  background: var(--ph-subtle);
+  color: var(--ph-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.bm-poll__tag--closed {
+  background: var(--ph-note);
+  color: var(--ph-on-note);
+}
+
+.bm-poll__options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-poll__option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-10);
+  padding: var(--ph-space-8) var(--ph-space-10);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-md);
+  overflow: hidden;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bm-poll__option--mine {
+  border-color: var(--ph-accent);
+}
+
+.bm-poll__option:has(.bm-poll__input:focus-visible) {
+  box-shadow: var(--ph-focus);
+}
+
+.bm-poll__option:has(.bm-poll__input:disabled) {
+  cursor: default;
+}
+
+.bm-poll__fill {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  background: var(--ph-accent-soft);
+  z-index: 0;
+}
+
+.bm-poll__option > :not(.bm-poll__fill) {
+  position: relative;
+  z-index: 1;
+}
+
+.bm-poll__input {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+  accent-color: var(--ph-accent);
+}
+
+.bm-poll__text {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.bm-poll__pct {
+  min-inline-size: 36px;
+  text-align: end;
+  font-weight: 700;
+}
+
+.bm-poll__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ph-space-4) var(--ph-space-10);
+  margin: 0;
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+
+.bm-poll__foot > span {
+  flex: 1;
+}
+
+.bm-poll__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ph-accent-strong);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bm-poll__note {
+  margin: 0;
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+
+.bm-poll__note--error {
+  color: var(--ph-danger);
+}
+
+.bm-poll__voters {
+  padding-block-start: var(--ph-space-2);
+  padding-inline-start: var(--ph-space-10);
+}
+
+.bm-poll__voterlist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ph-space-2) var(--ph-space-10);
+  margin: var(--ph-space-4) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}

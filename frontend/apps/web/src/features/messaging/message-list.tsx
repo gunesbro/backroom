@@ -35,11 +35,15 @@ import type { MessageSaving } from './saved/types';
 import { ReactionChips, ReactionPicker, type MessageReacting } from './message-reactions';
 import { MessageBody } from './rich-text/message-blocks';
 import { editableBlocks, type Block } from './rich-text/blocks';
+import { usePollsOn } from './polls/polls-context';
 
 /** The editor and Lexical load as their own chunk, only when a message is edited. */
 const MessageEditor = lazy(() =>
   import('./message-editor').then(({ MessageEditor: editor }) => ({ default: editor })),
 );
+
+/** The poll of a `poll` message (Phase 2 step 19) loads as its own chunk, when the first poll is drawn. */
+const PollRow = lazy(() => import('./polls/poll-row').then(({ PollRow: row }) => ({ default: row })));
 
 /** What the list can do with the person's own messages (edit and delete, Phase 2 step 9); absent: nothing. */
 export type MessageEditing = {
@@ -912,7 +916,11 @@ function MessageActions({
 
   if (editing && message) {
     // A copy has no content of its own: it follows its original, so only its owner's delete is offered.
-    if (!message.forward && editableBlocks(message.blocks, message.text) !== null) {
+    if (
+      !message.forward &&
+      message.kind !== 'poll' &&
+      editableBlocks(message.blocks, message.text) !== null
+    ) {
       entries.push({
         kind: 'item',
         id: 'edit',
@@ -1165,6 +1173,8 @@ const MessageRow = memo(function MessageRow({
   flash: boolean;
 }) {
   const now = new Date();
+  // Polls are on (the conversation provides them): a poll message draws as a poll, otherwise as its question.
+  const pollsOn = usePollsOn();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
@@ -1441,6 +1451,10 @@ const MessageRow = memo(function MessageRow({
               onCancel={editing.cancel}
               takeFocus={() => editing.takeFocus(editingMessage.id)}
             />
+          </Suspense>
+        ) : pollsOn && message?.kind === 'poll' && !pending ? (
+          <Suspense fallback={<p className="bm-text">{text}</p>}>
+            <PollRow message={message} />
           </Suspense>
         ) : message && forward ? (
           <ForwardedContent

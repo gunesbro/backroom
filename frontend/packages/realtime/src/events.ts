@@ -265,6 +265,20 @@ export type SavedChanged = { orgId: string; accountId: string; messageId: string
 /** To the person's own account group: one of their scheduled messages changed, was sent or failed (docs/contracts/phase-2.md, step 18); the client reads it again. */
 export type ScheduledChanged = { orgId: string; accountId: string; scheduledId: string };
 
+/**
+ * To the conversation's group: a poll changed (a vote, a withdrawal, a close by the creator or by the closing job). It
+ * carries no counts, because what a reader may see depends on the reader; the client reads the poll again
+ * (docs/contracts/phase-2.md, "Server details (step 19, polls)").
+ */
+export type PollChanged = {
+  orgId: string;
+  conversationId: string;
+  messageId: string;
+  versionSeq: number;
+  changeSeq: number;
+  epoch: string;
+};
+
 export type RealtimeEvents = {
   'MessagePosted.v2': MessagePostedV2;
   ThreadSummaryChanged: ThreadSummaryChanged;
@@ -284,6 +298,7 @@ export type RealtimeEvents = {
   SidebarSectionsChanged: SidebarSectionsChanged;
   SavedChanged: SavedChanged;
   ScheduledChanged: ScheduledChanged;
+  PollChanged: PollChanged;
   UserTyping: UserTyping;
 };
 
@@ -308,6 +323,7 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'SidebarSectionsChanged',
   'SavedChanged',
   'ScheduledChanged',
+  'PollChanged',
   'UserTyping',
 ];
 

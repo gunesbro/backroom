@@ -25,6 +25,7 @@ import {
   type Block,
 } from './rich-text/blocks';
 import type { RichFieldHandle, RichValue } from './rich-text/rich-field';
+import type { ComposerPolls } from './polls/poll-menu';
 import { ScheduleMenu, type OffHours } from './scheduled/schedule-menu';
 import { scheduledMessages } from './scheduled/scheduled-messages';
 import { toSendAt } from './scheduled/times';
@@ -46,6 +47,9 @@ type SoonKey =
   | 'emoji'
   | 'mention'
   | 'attachFile';
+
+/** The poll menu and its texts load only with the polls flag on (nothing of them is in the page otherwise). */
+const PollMenu = lazy(() => import('./polls/poll-menu').then(({ PollMenu: menu }) => ({ default: menu })));
 
 /** The editor and Lexical load as their own chunk, only when the rich text flag is on. */
 /** Stands in for the rich text field while it loads: the toolbar row and the input at their final height, so the page does not move when the field arrives. */
@@ -122,6 +126,7 @@ export function Composer({
   placeholder,
   extra,
   schedule,
+  polls,
   ref,
 }: {
   channelName: string;
@@ -137,6 +142,8 @@ export function Composer({
   extra?: ReactNode;
   /** The schedule menu next to the send button (docs/design: MsgExtras). */
   schedule?: ComposerSchedule | undefined;
+  /** The "+" menu's "Anket" entry (Phase 2 step 19); without it the button is a passive one. */
+  polls?: ComposerPolls | undefined;
   /** Takes keyboard focus when it appears: it replaces the control that had it (the bar that offers to join). */
   focusOnMount?: boolean;
   /** Gets the normalized text and, with the rich text editor, the blocks. */
@@ -376,7 +383,13 @@ export function Composer({
       )}
       <div className="bm-composer__bar">
         <Toolbar label={t('messageTools')} className="bm-composer__tools">
-          {passive('addMenu', <Icon name="plus" />, 'bm-composer__plus')}
+          {polls ? (
+            <Suspense fallback={passive('addMenu', <Icon name="plus" />, 'bm-composer__plus')}>
+              <PollMenu polls={polls} className="bm-composer__plus" />
+            </Suspense>
+          ) : (
+            passive('addMenu', <Icon name="plus" />, 'bm-composer__plus')
+          )}
           {compact ? (
             <button
               type="button"
