@@ -158,10 +158,10 @@ internal sealed partial class MessageService
     {
         var withReactions = await WithReactionsCoreAsync(accountId, entries, cancellationToken);
 
-        // Thread summaries and reference rows are read with the page; with the threads flag off the fields (and the kind) are absent.
+        // Thread summaries and reference rows are read with the page; with the threads flag off the fields (and the kind, unless the polls flag shows it) are absent.
         if (!threads.Enabled)
         {
-            withReactions = [.. withReactions.Select(entry => entry with { Kind = null, Thread = null, BroadcastOf = null })];
+            withReactions = [.. withReactions.Select(entry => entry with { Kind = pollsFeature.Enabled ? entry.Kind : null, Thread = null, BroadcastOf = null })];
         }
 
         // The pin comes with the page statement; with the pins flag off the field is absent (the same rule as reactions).

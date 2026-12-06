@@ -89,6 +89,9 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
 
     /// <summary><c>Features:SavedItems</c> for the cell of this test class.</summary>
     protected virtual bool SavedItemsEnabled => false;
+    /// <summary><c>Features:Polls</c> for the cell of this test class.</summary>
+    protected virtual bool PollsEnabled => false;
+
     /// <summary><c>Features:ScheduledMessages</c> for the cell of this test class (the dispatch consumer is registered always; the flag guards the endpoints).</summary>
     protected virtual bool ScheduledMessagesEnabled => false;
 
@@ -141,6 +144,7 @@ public abstract class MessagingTestBase(PostgresDatabase database, KeycloakRealm
         builder.Configuration["Features:Forwarding"] = ForwardingEnabled ? "true" : "false";
         builder.Configuration["Features:SidebarPrefs"] = SidebarPrefsEnabled ? "true" : "false";
         builder.Configuration["Features:SavedItems"] = SavedItemsEnabled ? "true" : "false";
+        builder.Configuration["Features:Polls"] = PollsEnabled ? "true" : "false";
         builder.Configuration["Features:ScheduledMessages"] = ScheduledMessagesEnabled ? "true" : "false";
         if (SendsPerWindow is { } sendsPerWindow)
         {

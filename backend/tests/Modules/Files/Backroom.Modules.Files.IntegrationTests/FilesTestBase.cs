@@ -388,6 +388,8 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
 
         public Task PublishAsync(PinChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
+        public Task PublishAsync(PollChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
+
         public Task PublishAsync(ThreadSummaryChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task PublishAsync(ReadStateChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;

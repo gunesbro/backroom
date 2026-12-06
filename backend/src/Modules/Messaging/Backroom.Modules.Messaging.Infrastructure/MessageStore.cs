@@ -36,8 +36,8 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
     // A new message's latest change is its creation: version_seq starts as seq. The blocks come back as the database holds them
     // (jsonb keeps no key order or spacing), so the answer to a send is the same as every later read.
     private const string AddSql = """
-        INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at, reply_to_message_id)
-        VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10)
+        INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at, reply_to_message_id, kind)
+        VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT (conversation_id, author_account_id, client_message_id) DO NOTHING
         RETURNING blocks
         """;
@@ -181,7 +181,10 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
              erased_links AS (DELETE FROM messaging.message_links WHERE message_id = $1),
              erased_reactions AS (DELETE FROM messaging.reactions WHERE message_id = $1),
              erased_pins AS (DELETE FROM messaging.pins WHERE message_id = $1),
-             erased_saved AS (DELETE FROM messaging.saved_items WHERE message_id = $1)
+             erased_saved AS (DELETE FROM messaging.saved_items WHERE message_id = $1),
+             erased_votes AS (DELETE FROM messaging.poll_votes WHERE message_id = $1),
+             erased_options AS (DELETE FROM messaging.poll_options WHERE message_id = $1),
+             erased_polls AS (DELETE FROM messaging.polls WHERE message_id = $1)
         UPDATE messaging.messages
         SET text = NULL, blocks = NULL, forward_note_blocks = NULL, forward_of_message_id = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
         WHERE id = $1 AND deleted_at IS NULL
@@ -454,6 +457,7 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
         command.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Jsonb, TypedValue = message.Blocks });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = message.CreatedAt });
         command.Parameters.Add(new NpgsqlParameter<Guid?> { TypedValue = message.ReplyToMessageId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = message.Kind });
         return await command.ExecuteScalarAsync(cancellationToken) as string;
     }
 

@@ -20,6 +20,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     private readonly List<MessageDeletedPayload> _deleted = [];
     private readonly List<ReactionsChangedPayload> _reactions = [];
     private readonly List<PinChangedPayload> _pins = [];
+    private readonly List<PollChangedPayload> _polls = [];
     private readonly List<ThreadSummaryChangedPayload> _threadSummaries = [];
     private readonly List<ReadStateChangedPayload> _readStates = [];
     private readonly List<ReadStatesResetPayload> _resets = [];
@@ -48,6 +49,8 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
     public void Add(ReactionsChangedPayload payload) => _reactions.Add(payload);
 
     public void Add(PinChangedPayload payload) => _pins.Add(payload);
+
+    public void Add(PollChangedPayload payload) => _polls.Add(payload);
 
     public void Add(ThreadSummaryChangedPayload payload) => _threadSummaries.Add(payload);
 
@@ -84,6 +87,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         var deleted = _deleted.ToArray();
         var reactions = _reactions.ToArray();
         var pins = _pins.ToArray();
+        var polls = _polls.ToArray();
         var threadSummaries = _threadSummaries.ToArray();
         var readStates = _readStates.ToArray();
         var resets = _resets.ToArray();
@@ -101,6 +105,7 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
         _deleted.Clear();
         _reactions.Clear();
         _pins.Clear();
+        _polls.Clear();
         _threadSummaries.Clear();
         _readStates.Clear();
         _resets.Clear();
@@ -234,6 +239,20 @@ internal sealed partial class AfterCommitLiveEvents(ILiveEventPublisher publishe
 #pragma warning restore CA1031
             {
                 LogConversationEventFailed(logger, LiveEventNames.PinChanged, exception.GetType().Name, pin.OrgId, pin.ConversationId);
+            }
+        }
+
+        foreach (var poll in polls)
+        {
+            try
+            {
+                await publisher.PublishAsync(poll, cancellationToken);
+            }
+#pragma warning disable CA1031 // See above.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                LogConversationEventFailed(logger, LiveEventNames.PollChanged, exception.GetType().Name, poll.OrgId, poll.ConversationId);
             }
         }
 
