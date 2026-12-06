@@ -39,6 +39,7 @@ import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './thre
 import { scheduleAllDmsRefresh } from './all-dms/list';
 import { applySavedChanged } from './saved/saved-actions';
 import { refreshSavedLists } from './saved/saved-cache';
+import { clearPollReads, notePollVersion } from './polls/poll-live';
 import { scheduledKey } from './scheduled/scheduled-queries';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
@@ -376,6 +377,12 @@ export function useLiveUpdates({
         // read again if it is open, and marked stale otherwise.
         void queryClient.invalidateQueries({ queryKey: scheduledKey(event.orgId) });
       }),
+      gated('PollChanged', (event) => {
+        if (!config.pollsEnabled || event.orgId !== latest.current.orgId) return;
+        // A poll on screen is read again (debounced, with jitter) when the number is newer than the one held; any other is
+        // marked stale and read when it comes into view. The event carries no counts.
+        notePollVersion(queryClient, event.orgId, event.messageId, event.versionSeq);
+      }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);
       }),
@@ -434,6 +441,7 @@ export function useLiveUpdates({
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       disposed = true;
+      clearPollReads();
       controller?.abort();
       catchUpRef.current = undefined;
       document.removeEventListener('visibilitychange', onVisibility);

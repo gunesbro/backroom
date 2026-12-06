@@ -34,6 +34,7 @@ export type {
   SidebarSectionsChanged,
   SavedChanged,
   ScheduledChanged,
+  PollChanged,
   SeenChanged,
   RealtimeEventName,
   RealtimeEvents,

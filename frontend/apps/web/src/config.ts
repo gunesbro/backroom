@@ -114,6 +114,11 @@ export const config = {
    * `recipient-hours`. On in development.
    */
   scheduledEnabled: import.meta.env.VITE_SCHEDULED_ENABLED === 'true',
+  /**
+   * Polls (Phase 2 step 19): the composer's "+" menu entry, the poll row of a `poll` message and the poll calls. Off: a poll
+   * message shows its question as plain text and no poll route is called. On in development.
+   */
+  pollsEnabled: import.meta.env.VITE_POLLS_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */
