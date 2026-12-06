@@ -36,6 +36,9 @@ public static class MessagingModule
     /// <summary>The flag that turns scheduled messages on (docs/contracts/phase-2.md, "Server details (step 18)"); the worker dispatches them only with it.</summary>
     public const string ScheduledMessagesFlag = ScheduledMessagesFeature.Flag;
 
+    /// <summary>The flag that turns polls on (docs/contracts/phase-2.md, "Server details (step 19, polls)"); the worker announces a poll the closing job closed only with it. The closing job itself runs whatever the flag says.</summary>
+    public const string PollsFlag = PollsFeature.Flag;
+
     /// <summary>The module's organization-scoped schema, for the migrator.</summary>
     public static IServiceCollection AddMessagingDatabase(this IServiceCollection services) =>
         services.AddModuleDbContext<MessagingDbContext>(MessagingDbContext.Schema, organizationScoped: true);
@@ -153,6 +156,16 @@ public static class MessagingModule
         return services.AddIntegrationEventHandler<ScheduledMessageDue, ScheduledMessageDueHandler>(MessagingDbContext.Schema);
     }
 
+    /// <summary>
+    /// Worker role, behind <c>Features:Polls</c> (the host decides): <c>messaging.poll-closed.v1</c> → the live <c>PollChanged</c> of a poll the closing job closed.
+    /// Needs <see cref="AddMessaging"/>.
+    /// </summary>
+    public static IServiceCollection AddMessagingPollConsumers(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return services.AddIntegrationEventHandler<PollClosed, PollClosedHandler>(MessagingDbContext.Schema);
+    }
+
     // One handler for the event in the module's schema, whichever of the two consumer sets is registered first.
     private static void AddMessageEditedHandler(IServiceCollection services)
     {
@@ -184,6 +197,8 @@ public static class MessagingModule
         services.AddMaintenanceJob<ReminderDueJob>();
         // Erases the content of failed scheduled drafts after 7 days, whatever the flag says.
         services.AddMaintenanceJob<ScheduledRetentionJob>();
+        // Closes the polls whose end has passed and erases the votes of anonymous ones (Phase 2 step 19), whatever the flag says.
+        services.AddMaintenanceJob<PollCloseJob>();
         return services;
     }
 }
