@@ -153,7 +153,7 @@ public sealed class ScheduledPrivacyTests(PostgresDatabase database, KeycloakRea
         var (organizationId, _, alice, bob) = await ChannelWithBobAsync();
         var dm = await DmAsync(organizationId, Alice, bob);
         Zones.Set(bob, "Europe/Istanbul");
-        Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 20, 30, 0, TimeSpan.Zero));
+        Time.SetUtcNow(TomorrowAt(20, 30));
 
         using var response = await GetAsync($"/api/v1/orgs/{organizationId}/dms/{dm}/recipient-hours", Alice);
 

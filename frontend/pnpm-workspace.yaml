@@ -26,8 +26,3 @@ patchedDependencies:
 # Remove the override once every dependent asks for ^7.1.0 itself.
 overrides:
   cross-spawn: 7.1.2
-
-# Younger than minimumReleaseAge when added (published 2026-11-29) for the security fix above;
-# remove after 2026-12-06.
-minimumReleaseAgeExclude:
-  - cross-spawn@7.1.2
