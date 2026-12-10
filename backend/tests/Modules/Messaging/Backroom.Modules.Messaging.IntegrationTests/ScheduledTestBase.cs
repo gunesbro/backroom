@@ -22,6 +22,10 @@ public abstract class ScheduledTestBase(PostgresDatabase database, KeycloakRealm
 {
     protected FakeTimeProvider Time { get; } = new(DateTimeOffset.UtcNow);
 
+    /// <summary>The given UTC time of day tomorrow: the fake clock starts at the real time and cannot go back, so tests never set a fixed date.</summary>
+    protected DateTimeOffset TomorrowAt(int hour, int minute = 0) =>
+        new DateTimeOffset(Time.GetUtcNow().UtcDateTime.Date, TimeSpan.Zero).AddDays(1).AddHours(hour).AddMinutes(minute);
+
     internal FakeAccountTimeZones Zones { get; } = new();
 
     protected override TimeProvider? Clock => Time;

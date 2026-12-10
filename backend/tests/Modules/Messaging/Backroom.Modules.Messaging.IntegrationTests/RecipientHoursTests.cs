@@ -23,7 +23,8 @@ public sealed class RecipientHoursTests(PostgresDatabase database, KeycloakRealm
         var (organizationId, _, _, bob) = await ChannelWithBobAsync();
         var dm = await DmAsync(organizationId, Alice, bob);
         Zones.Set(bob, "Europe/Istanbul");
-        Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 20, 30, 0, TimeSpan.Zero)); // 23:30 in Istanbul
+        var now = TomorrowAt(20, 30); // 23:30 in Istanbul
+        Time.SetUtcNow(now);
 
         var items = await HoursAsync(organizationId, dm, Alice);
 
@@ -31,7 +32,7 @@ public sealed class RecipientHoursTests(PostgresDatabase database, KeycloakRealm
         items[0]!["accountId"]!.GetValue<Guid>().Should().Be(bob);
         items[0]!["outsideHours"]!.GetValue<bool>().Should().BeTrue();
         items[0]!["localTime"]!.GetValue<string>().Should().Be("23:30");
-        items[0]!["nextStart"]!.GetValue<DateTimeOffset>().Should().Be(new DateTimeOffset(2026, 12, 11, 4, 0, 0, TimeSpan.Zero));
+        items[0]!["nextStart"]!.GetValue<DateTimeOffset>().Should().Be(now.AddHours(7).AddMinutes(30)); // 07:00 the next day
     }
 
     [Fact]
@@ -40,12 +41,13 @@ public sealed class RecipientHoursTests(PostgresDatabase database, KeycloakRealm
         var (organizationId, _, _, bob) = await ChannelWithBobAsync();
         var dm = await DmAsync(organizationId, Alice, bob);
         Zones.Set(bob, "Europe/Istanbul");
-        Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 2, 0, 0, TimeSpan.Zero)); // 05:00
+        var now = TomorrowAt(2); // 05:00
+        Time.SetUtcNow(now);
 
         var items = await HoursAsync(organizationId, dm, Alice);
 
         items[0]!["outsideHours"]!.GetValue<bool>().Should().BeTrue();
-        items[0]!["nextStart"]!.GetValue<DateTimeOffset>().Should().Be(new DateTimeOffset(2026, 12, 10, 4, 0, 0, TimeSpan.Zero));
+        items[0]!["nextStart"]!.GetValue<DateTimeOffset>().Should().Be(now.AddHours(2)); // 07:00 the same day
     }
 
     [Fact]
@@ -54,7 +56,7 @@ public sealed class RecipientHoursTests(PostgresDatabase database, KeycloakRealm
         var (organizationId, _, _, bob) = await ChannelWithBobAsync();
         var dm = await DmAsync(organizationId, Alice, bob);
         Zones.Set(bob, "Europe/Istanbul");
-        Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero)); // 15:00
+        Time.SetUtcNow(TomorrowAt(12)); // 15:00
 
         var items = await HoursAsync(organizationId, dm, Alice);
 
@@ -68,7 +70,7 @@ public sealed class RecipientHoursTests(PostgresDatabase database, KeycloakRealm
     {
         var (organizationId, _, _, bob) = await ChannelWithBobAsync();
         var dm = await DmAsync(organizationId, Alice, bob);
-        Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 23, 0, 0, TimeSpan.Zero));
+        Time.SetUtcNow(TomorrowAt(23));
 
         var withoutZone = await HoursAsync(organizationId, dm, Alice);
         Zones.Set(bob, "Not/AZone");
@@ -90,7 +92,7 @@ public sealed class RecipientHoursTests(PostgresDatabase database, KeycloakRealm
         var group = await DmAsync(organizationId, Alice, bob, carol);
         Zones.Set(bob, "Europe/Istanbul");
         Zones.Set(carol, "America/New_York");
-        Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 20, 30, 0, TimeSpan.Zero)); // 23:30 Istanbul, 15:30 New York
+        Time.SetUtcNow(TomorrowAt(20, 30)); // 23:30 Istanbul, 15:30 or 16:30 New York
 
         var items = await HoursAsync(organizationId, group, Alice);
 
