@@ -94,6 +94,8 @@ import { cancelListRefresh } from './read-state';
 import { cancelAllDmsRefresh } from './all-dms/list';
 import { useMessageSaving } from './saved/use-message-saving';
 import type { SavedItem } from './saved/types';
+import { PollsContext, PollsOnContext, type PollsContextValue } from './polls/polls-context';
+import { useComposerPolls } from './polls/use-composer-polls';
 import { useComposerSchedule } from './scheduled/use-composer-schedule';
 import { cancelThreadsRefresh, knownThreadPosition, useThreadsMarker } from './threads-list';
 import { turkishSince } from './text';
@@ -1571,7 +1573,8 @@ function ChannelView({
     const newest = confirmed.findLast(
       (message) => !message.deletedAt && message.authorAccountId === ownAccountId,
     );
-    if (newest && editableBlocks(newest.blocks, newest.text) !== null) startEdit(newest.id);
+    if (newest && newest.kind !== 'poll' && editableBlocks(newest.blocks, newest.text) !== null)
+      startEdit(newest.id);
   }, [detached, ownAccountId, confirmed, startEdit]);
 
   // A delete can be learned without a live event (a read, a catch-up, a refused edit): unsent and just-sent replies
@@ -1647,6 +1650,15 @@ function ChannelView({
   const clearReplyTarget = useCallback(() => {
     onReplyTargetChange(channel.id, undefined);
   }, [onReplyTargetChange, channel.id]);
+  // Polls (Phase 2 step 19): the composer's "+" menu entry, and what the poll rows of the list need.
+  const composerPolls = useComposerPolls({ api, orgId, conversationId: channel.id });
+  const pollsValue = useMemo<PollsContextValue | null>(
+    () =>
+      config.pollsEnabled && api.polls
+        ? { api: api.polls, orgId, conversationId: channel.id, ownAccountId, nameOf }
+        : null,
+    [api.polls, orgId, channel.id, ownAccountId, nameOf],
+  );
   const { schedule: composerSchedule, banner: offHoursBanner } = useComposerSchedule({
     api,
     orgId,
@@ -2047,45 +2059,52 @@ function ChannelView({
           {rows.length === 0 && (
             <p className="ph-muted bm-empty">{t(isDirect ? 'emptyDm' : 'emptyChannel')}</p>
           )}
-          <MessageList
-            channelName={name}
-            rows={rows}
-            hasEarlier={query.hasNextPage}
-            loadingEarlier={query.isFetchingNextPage}
-            onLoadEarlier={loadEarlier}
-            hasNewer={query.hasPreviousPage}
-            loadingNewer={query.isFetchingPreviousPage}
-            onLoadNewer={loadNewer}
-            authorName={authorName}
-            mentionName={mentionName}
-            ownAccountId={ownAccountId}
-            ownName={user.name}
-            locale={locale}
-            onRetry={retry}
-            onDiscard={discard}
-            onJoin={join}
-            editing={editing}
-            editingId={activeEditingId}
-            onReply={replyEnabled ? startReply : undefined}
-            reacting={reacting}
-            pinning={pinning}
-            saving={messageSaving}
-            threading={threading}
-            forwarding={forwarding}
-            onViewed={readOn ? viewed : undefined}
-            newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
-            onMarkUnread={readOn ? markUnread : undefined}
-            seenLine={seenLine}
-            detached={detached}
-            onJumpToLatest={jumpToLatest}
-            onJumpUnloaded={
-              config.messageReplyEnabled || config.messagePinsEnabled || config.forwardingEnabled || readOn
-                ? jumpUnloaded
-                : undefined
-            }
-            quotesJumpUnloaded={config.messageReplyEnabled}
-            ref={listRef}
-          />
+          <PollsOnContext.Provider value={pollsValue !== null}>
+            <PollsContext.Provider value={pollsValue}>
+              <MessageList
+                channelName={name}
+                rows={rows}
+                hasEarlier={query.hasNextPage}
+                loadingEarlier={query.isFetchingNextPage}
+                onLoadEarlier={loadEarlier}
+                hasNewer={query.hasPreviousPage}
+                loadingNewer={query.isFetchingPreviousPage}
+                onLoadNewer={loadNewer}
+                authorName={authorName}
+                mentionName={mentionName}
+                ownAccountId={ownAccountId}
+                ownName={user.name}
+                locale={locale}
+                onRetry={retry}
+                onDiscard={discard}
+                onJoin={join}
+                editing={editing}
+                editingId={activeEditingId}
+                onReply={replyEnabled ? startReply : undefined}
+                reacting={reacting}
+                pinning={pinning}
+                saving={messageSaving}
+                threading={threading}
+                forwarding={forwarding}
+                onViewed={readOn ? viewed : undefined}
+                newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
+                onMarkUnread={readOn ? markUnread : undefined}
+                seenLine={seenLine}
+                detached={detached}
+                onJumpToLatest={jumpToLatest}
+                onJumpUnloaded={
+                  config.messageReplyEnabled ||
+                  config.messagePinsEnabled ||
+                  config.forwardingEnabled ||
+                  readOn
+                    ? jumpUnloaded
+                    : undefined
+                }
+                quotesJumpUnloaded={config.messageReplyEnabled}
+                ref={listRef}
+              />
+            </PollsContext.Provider>
+          </PollsOnContext.Provider>
           {/* Always in the page, so a screen reader hears the text when it appears. */}
           <p className="bm-jump-notice" role="status">
             {jumpNotice && (
@@ -2179,6 +2198,7 @@ function ChannelView({
           {offHoursBanner}
           <Composer
             schedule={composerSchedule}
+            polls={composerPolls}
             onTyping={notifyTyping}
             focusOnMount={joinedFromBar}
             channelName={name}

@@ -5,6 +5,8 @@ import { createScheduledApi } from './scheduled/scheduled-api';
 import type { ScheduledApi } from './scheduled/types';
 import { createSidebarApi } from './sidebar/sidebar-api';
 import type { SidebarApi, SidebarPrefs } from './sidebar/types';
+import { createPollsApi } from './polls/polls-api';
+import type { PollsApi } from './polls/types';
 import { createSavedApi } from './saved/saved-api';
 import type { SavedApi, SavedState } from './saved/types';
 import type { DeltaPage, SnapshotPage } from './sync/types';
@@ -312,6 +314,8 @@ export interface MessagingApi {
   saved?: SavedApi;
   /** Scheduled messages and the off-hours read (Phase 2 step 18); present on the real client, used only with the feature on. */
   scheduled?: ScheduledApi;
+  /** Polls (Phase 2 step 19); present on the real client, used only with the feature on. */
+  polls?: PollsApi;
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
   listConversations: (
     orgId: string,
@@ -544,6 +548,7 @@ export function createMessagingApi(
     sidebar: createSidebarApi(org, getAccessToken),
     saved: createSavedApi(org, getAccessToken, readMessage),
     scheduled: createScheduledApi(org, getAccessToken),
+    polls: createPollsApi(org, getAccessToken, readMessage),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');

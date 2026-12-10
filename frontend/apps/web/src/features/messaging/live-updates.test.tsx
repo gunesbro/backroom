@@ -59,6 +59,7 @@ function fakeRealtime() {
     SidebarSectionsChanged: [],
     SavedChanged: [],
     ScheduledChanged: [],
+    PollChanged: [],
   };
   const statusListeners: ((status: ConnectionStatus, reconnected: boolean) => void)[] = [];
   let status: ConnectionStatus = 'stopped';
