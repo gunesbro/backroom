@@ -102,7 +102,7 @@ export type ThreadSummaryChanged = {
 };
 
 /** To the uploader's own account group: the scan of an uploaded file finished clean (`status` `ready`). */
-export type FileReady = { orgId: string; fileId: string; status: string; kind: string };
+export type FileReady = { orgId: string; accountId: string; fileId: string; status: string; kind: string };
 
 /** To the uploader's own account group: the scan found malware or could not be completed (`reason`); never the name. */
 export type FileRejected = { orgId: string; accountId?: string; fileId: string; reason: string };
