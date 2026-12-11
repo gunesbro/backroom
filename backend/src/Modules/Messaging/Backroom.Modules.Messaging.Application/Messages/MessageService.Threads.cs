@@ -243,7 +243,7 @@ internal sealed partial class MessageService
 
         // Thread events go to the parent's group with the thread id; replies are announced as MessagePosted.v2 like every send.
         var liveBlocks = MessageBlocks.ToLive(parsed.Blocks);
-        var liveAttachments = attachedFiles is { Count: > 0 } ? MessageAttachments.ToLive(attachedFiles) : null;
+        var liveAttachments = attachmentLoader.Enabled ? MessageAttachments.ToLive(attachedFiles ?? []) : null;
         liveEvents.Add(new MessagePostedV2Payload(
             organizationId, conversationId,
             new LiveMessageV2(reply.Id, seq, seq, MessageKinds.Text, clientId, authorAccountId, liveBlocks, prepared, now, Attachments: liveAttachments),
@@ -265,7 +265,7 @@ internal sealed partial class MessageService
         LogReplied(logger, reply.Id, threadId, conversationId, organizationId, authorAccountId);
         var entry = new MessageEntry(
             reply.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null,
-            Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Attachments: attachedFiles);
+            Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Attachments: attachmentLoader.Enabled ? attachedFiles ?? [] : null);
         return new SentReply(new SentMessage(entry, Created: true, epoch), threadId);
     }
 

@@ -219,13 +219,13 @@ internal sealed partial class FileService(
         }
 
         var now = StoredTime.Now(timeProvider);
-        if (!await files.MarkDeletedAsync(organizationId, fileId, now, cancellationToken))
+        if (await files.MarkDeletedAsync(organizationId, fileId, now, cancellationToken) is not { Done: true } marked)
         {
             // A concurrent delete, a rejection or a message delete won: the file is gone either way.
             return NotFound;
         }
 
-        await outbox.AddAsync(new FileDeleted(ids.NewId(), organizationId, now, fileId, file.MessageId), cancellationToken);
+        await outbox.AddAsync(new FileDeleted(ids.NewId(), organizationId, now, fileId, marked.MessageId), cancellationToken);
         LogDeleted(logger, fileId, organizationId, accountId);
         return Result.Success;
     }

@@ -24,6 +24,9 @@ internal interface IFileStore
     /// <summary>Marks the message's attached files deleted; returns how many.</summary>
     Task<int> ReleaseAsync(Guid organizationId, Guid messageId, DateTimeOffset at, CancellationToken cancellationToken);
 
-    /// <summary>Marks one file deleted when it is still pending, scanning, ready or attached; <see langword="false"/> if it was not (a concurrent delete, a rejection).</summary>
-    Task<bool> MarkDeletedAsync(Guid organizationId, Guid fileId, DateTimeOffset at, CancellationToken cancellationToken);
+    /// <summary>Marks one file deleted when it is still pending, scanning, ready or attached; the answer says whether it did and, read in the same statement, the message the file was attached to at that moment (a send may have attached it after the caller read it).</summary>
+    Task<MarkedDeleted> MarkDeletedAsync(Guid organizationId, Guid fileId, DateTimeOffset at, CancellationToken cancellationToken);
 }
+
+/// <summary>The outcome of <see cref="IFileStore.MarkDeletedAsync"/>.</summary>
+internal readonly record struct MarkedDeleted(bool Done, Guid? MessageId);

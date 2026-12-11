@@ -311,7 +311,7 @@ internal sealed partial class MessageService(
             conversationId,
             new LiveMessageV2(
                 message.Id, seq, seq, TextKind, clientId, authorAccountId, MessageBlocks.ToLive(parsed.Blocks), prepared, now, ToLive(quote),
-                Attachments: attachedFiles is { Count: > 0 } ? MessageAttachments.ToLive(attachedFiles) : null),
+                Attachments: attachmentLoader.Enabled ? MessageAttachments.ToLive(attachedFiles ?? []) : null),
             seq,
             epoch));
 
@@ -328,7 +328,7 @@ internal sealed partial class MessageService(
         }
 
         LogPosted(logger, message.Id, conversationId, organizationId, authorAccountId);
-        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Kind: threads.Enabled || pollsFeature.Enabled ? MessageKinds.Text : null, Attachments: attachedFiles), Created: true, epoch);
+        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Kind: threads.Enabled || pollsFeature.Enabled ? MessageKinds.Text : null, Attachments: attachmentLoader.Enabled ? attachedFiles ?? [] : null), Created: true, epoch);
     }
 
     /// <summary>

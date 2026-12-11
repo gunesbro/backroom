@@ -37,8 +37,10 @@ internal sealed class AddMessageAttachments : Migration
                 FOREIGN KEY (message_id) REFERENCES messaging.messages (id) ON DELETE CASCADE);
 
             ALTER TABLE messaging.messages DROP CONSTRAINT messages_text_check;
-            ALTER TABLE messaging.messages ADD CONSTRAINT messages_text_check CHECK (char_length(text) <= 4000);
+            ALTER TABLE messaging.messages ADD CONSTRAINT messages_text_check CHECK (char_length(text) <= 4000) NOT VALID;
             """);
+        // Validated on its own: a weaker lock than the check's first add, and new rows are checked from the start.
+        migrationBuilder.Sql("ALTER TABLE messaging.messages VALIDATE CONSTRAINT messages_text_check;");
         migrationBuilder.EnableOrganizationRowLevelSecurity(MessagingDbContext.Schema, "message_attachments");
     }
 

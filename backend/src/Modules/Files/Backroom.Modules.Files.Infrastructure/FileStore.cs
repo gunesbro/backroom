@@ -100,6 +100,7 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
     private const string MarkDeletedSql = """
         UPDATE files.files SET status = 'deleted', deleted_at = $3
         WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'scanning', 'ready', 'attached')
+        RETURNING message_id
         """;
 
     public async Task<IReadOnlyList<FileAttachment>> AttachAsync(
@@ -145,13 +146,19 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<bool> MarkDeletedAsync(Guid organizationId, Guid fileId, DateTimeOffset at, CancellationToken cancellationToken)
+    public async Task<MarkedDeleted> MarkDeletedAsync(Guid organizationId, Guid fileId, DateTimeOffset at, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(MarkDeletedSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = fileId });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = at });
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return new MarkedDeleted(false, null);
+        }
+
+        return new MarkedDeleted(true, await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetGuid(0));
     }
 
     private static FileKind ParseKind(string value) => value switch

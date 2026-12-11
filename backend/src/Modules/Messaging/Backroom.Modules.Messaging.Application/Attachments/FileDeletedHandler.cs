@@ -22,6 +22,7 @@ internal sealed partial class FileDeletedHandler(
     IMessageStore messages,
     IConversationStore conversations,
     MessageAttachments attachments,
+    History.HistoryBoundaries boundaries,
     ForwardedCopyRefresher copies,
     ICellEpoch cellEpoch,
     ILiveEventPublisher live,
@@ -50,17 +51,26 @@ internal sealed partial class FileDeletedHandler(
         var files = MessageAttachments.ToLive(await attachments.OfAsync(messageId, cancellationToken));
         var epoch = await cellEpoch.ConfirmedEpochAsync(cancellationToken) is { } confirmed ? confirmed.ToString(CultureInfo.InvariantCulture) : null;
         var payloads = new List<MessageEditedPayload>();
-        if (entry is { Blocks: not null, Text: not null } && epoch is not null)
+        // A message the plan hides is an unknown message to its readers: its version moves (so the change number stays honest) but no content leaves.
+        var hidden = await boundaries.HidesAsync(head.ConversationId, head.Seq, cancellationToken);
+        if (!hidden && entry is { Blocks: not null, Text: not null } && epoch is not null)
         {
             var blocks = StoredBlocks.ToLive(entry.Blocks);
             var editedAt = entry.EditedAt?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty;
             var (liveConversation, liveThread) = head.ThreadParentId is { } parent ? (parent, head.ConversationId) : (head.ConversationId, (Guid?)null);
             payloads.Add(new MessageEditedPayload(organizationId, liveConversation, messageId, change.ChangeSeq, change.ChangeSeq, blocks, entry.Text, editedAt, epoch, liveThread, Attachments: files));
-            if (head is { BroadcastRowId: { } rowId, ThreadParentId: { } rowParent })
+        }
+
+        if (head is { BroadcastRowId: { } rowId, ThreadParentId: { } rowParent })
+        {
+            var rowChange = await conversations.TouchAsync(organizationId, rowParent, cancellationToken);
+            await messages.SetVersionAsync(rowId, rowChange.ChangeSeq, cancellationToken);
+            var row = await messages.FindInConversationAsync(rowParent, rowId, Guid.Empty, 0, cancellationToken);
+            if (!hidden && row is not null && !await boundaries.HidesAsync(rowParent, row.Seq, cancellationToken)
+                && entry is { Blocks: not null, Text: not null } && epoch is not null)
             {
-                var rowChange = await conversations.TouchAsync(organizationId, rowParent, cancellationToken);
-                await messages.SetVersionAsync(rowId, rowChange.ChangeSeq, cancellationToken);
-                payloads.Add(new MessageEditedPayload(organizationId, rowParent, rowId, rowChange.ChangeSeq, rowChange.ChangeSeq, blocks, entry.Text, editedAt, epoch, Attachments: files));
+                var rowEditedAt = entry.EditedAt?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty;
+                payloads.Add(new MessageEditedPayload(organizationId, rowParent, rowId, rowChange.ChangeSeq, rowChange.ChangeSeq, StoredBlocks.ToLive(entry.Blocks), entry.Text, rowEditedAt, epoch, Attachments: files));
             }
         }
 

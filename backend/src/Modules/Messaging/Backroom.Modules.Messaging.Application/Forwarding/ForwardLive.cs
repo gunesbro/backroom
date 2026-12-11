@@ -20,6 +20,6 @@ internal static class ForwardLive
             view.Blocks is null ? null : StoredBlocks.ToLive(view.Blocks),
             view.Text,
             view.CreatedAt,
-            attachments is { Count: > 0 } ? attachments : null);
+            attachments);
     }
 }

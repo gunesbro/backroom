@@ -33,6 +33,8 @@ internal sealed class AddFileDeletion : Migration
                 ADD COLUMN message_id uuid,
                 ADD COLUMN deleted_at timestamptz,
                 ADD COLUMN object_deleted_at timestamptz,
+                ADD COLUMN purge_attempts smallint NOT NULL DEFAULT 0,
+                ADD COLUMN purge_next_at timestamptz,
                 ADD CONSTRAINT files_attached_check CHECK (status <> 'attached' OR message_id IS NOT NULL),
                 ADD CONSTRAINT files_deleted_check CHECK (status NOT IN ('deleted', 'expired') OR deleted_at IS NOT NULL);
 
@@ -45,14 +47,14 @@ internal sealed class AddFileDeletion : Migration
             -- Deleted and expired files whose object is still in storage, oldest first (the purge job).
             CREATE INDEX files_purge_idx ON files.files (deleted_at) WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL;
             """);
-        migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["deleted_at", "object_deleted_at"], ["deleted_at", "object_deleted_at"]);
+        migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["deleted_at", "object_deleted_at", "purge_attempts", "purge_next_at"], ["deleted_at", "object_deleted_at", "purge_attempts", "purge_next_at"]);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
         migrationBuilder.Sql($"""
-            REVOKE SELECT (deleted_at, object_deleted_at), UPDATE (deleted_at, object_deleted_at) ON files.files FROM {DatabaseRoles.Maintenance};
+            REVOKE SELECT (deleted_at, object_deleted_at, purge_attempts, purge_next_at), UPDATE (deleted_at, object_deleted_at, purge_attempts, purge_next_at) ON files.files FROM {DatabaseRoles.Maintenance};
             SET LOCAL lock_timeout = '5s';
 
             DROP INDEX files.files_purge_idx;
@@ -61,6 +63,8 @@ internal sealed class AddFileDeletion : Migration
             ALTER TABLE files.files
                 DROP CONSTRAINT files_deleted_check,
                 DROP CONSTRAINT files_attached_check,
+                DROP COLUMN purge_next_at,
+                DROP COLUMN purge_attempts,
                 DROP COLUMN object_deleted_at,
                 DROP COLUMN deleted_at,
                 DROP COLUMN message_id;

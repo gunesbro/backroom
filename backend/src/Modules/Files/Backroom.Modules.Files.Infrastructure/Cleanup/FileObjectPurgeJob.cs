@@ -8,8 +8,8 @@ namespace Backroom.Modules.Files.Infrastructure.Cleanup;
 /// <summary>
 /// Removes the objects of deleted and expired files (docs/contracts/phase-2.md, flow 6, step 6: "Objects are deleted by a job within an hour"; docs/adr/0010).
 /// A batch claims files whose object is still stored (<c>files_purge_idx</c>, <c>FOR UPDATE SKIP LOCKED</c>), deletes their objects through <see cref="IFileStorage"/>
-/// (at most <see cref="Concurrency"/> at a time) and then sets <c>object_deleted_at</c>, all in the runner's transaction: when a delete fails the transaction
-/// rolls back and the next run tries again, so no row says an object is gone while it is not (deleting a missing object is not an error). A file whose
+/// (at most <see cref="Concurrency"/> at a time) and then sets <c>object_deleted_at</c> of those that succeeded, in the runner's transaction: a failed delete
+/// is retried after a backoff (<c>purge_attempts</c>, <c>purge_next_at</c>), so no row says an object is gone while it is not (deleting a missing object is not an error). A file whose
 /// upload URL may still be valid (<see cref="UploadUrlGrace"/> after its creation) waits, so a late <c>PUT</c> cannot leave an object behind. Runs every
 /// <see cref="IntervalValue"/>, well inside the hour. The maintenance role reads ids, the status, the times and the storage key (never a name or type) and updates
 /// <c>object_deleted_at</c>. Logs carry counts only. Thumbnails (step 25) add their objects to the same claim.
@@ -24,8 +24,8 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
     /// <summary>Objects removed at once.</summary>
     public const int Concurrency = 8;
 
-    /// <summary>The upload URL lives 15 minutes (<c>FileService.UploadUrlLifetime</c>); a minute more covers clock differences.</summary>
-    public static readonly TimeSpan UploadUrlGrace = TimeSpan.FromMinutes(16);
+    /// <summary>The upload URL lives 15 minutes (<c>FileService.UploadUrlLifetime</c>); the rest covers clock differences and a slow upload that started just before the URL ran out.</summary>
+    public static readonly TimeSpan UploadUrlGrace = TimeSpan.FromMinutes(30);
 
     public static readonly TimeSpan IntervalValue = TimeSpan.FromMinutes(5);
 
@@ -33,7 +33,7 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
     private const string ClaimSql = """
         SELECT org_id, id, storage_key
         FROM files.files
-        WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND deleted_at <= $1 AND created_at <= $2
+        WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND deleted_at <= $1 AND created_at <= $2 AND (purge_next_at IS NULL OR purge_next_at <= $1)
         ORDER BY deleted_at
         LIMIT $3
         FOR UPDATE SKIP LOCKED
@@ -41,11 +41,19 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
 
     private const string MarkSql = "UPDATE files.files SET object_deleted_at = $2 WHERE id = ANY($1)";
 
+    // A file whose object cannot be deleted waits (5 minutes doubling per attempt, at most 6 hours) so it never heads every batch.
+    private const string FailSql = """
+        UPDATE files.files
+        SET purge_attempts = least(purge_attempts + 1, 100),
+            purge_next_at = $2 + least(interval '6 hours', interval '5 minutes' * power(2, least(purge_attempts, 7)))
+        WHERE id = ANY($1)
+        """;
+
     // $1: now, $2: created_at cutoff, $3: the bound.
     private const string BacklogSql = """
         SELECT count(*)::integer, min(deleted_at)
         FROM (SELECT deleted_at FROM files.files
-              WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND deleted_at <= $1 AND created_at <= $2
+              WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND deleted_at <= $1 AND created_at <= $2 AND (purge_next_at IS NULL OR purge_next_at <= $1)
               ORDER BY deleted_at LIMIT $3) due
         """;
 
@@ -77,16 +85,45 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
             return 0;
         }
 
+        var removed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
+        var failed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
         await Parallel.ForEachAsync(
             claimed,
             new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = cancellationToken },
-            async (file, token) => await storageProvider.ForOrganization(file.OrgId).DeleteAsync(file.Key, token));
+            async (file, token) =>
+            {
+                try
+                {
+                    await storageProvider.ForOrganization(file.OrgId).DeleteAsync(file.Key, token);
+                    removed.Add(file.Id);
+                }
+#pragma warning disable CA1031 // One object that cannot be deleted must not stop the others; it is retried later with a backoff.
+                catch (Exception exception) when (exception is not OperationCanceledException)
+#pragma warning restore CA1031
+                {
+                    _ = exception;
+                    failed.Add(file.Id);
+                }
+            });
 
-        await using var mark = new NpgsqlCommand(MarkSql, connection, transaction);
-        mark.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. claimed.Select(file => file.Id)] });
-        mark.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
-        await mark.ExecuteNonQueryAsync(cancellationToken);
-        LogPurged(logger, JobName, claimed.Count);
+        if (!removed.IsEmpty)
+        {
+            await using var mark = new NpgsqlCommand(MarkSql, connection, transaction);
+            mark.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. removed] });
+            mark.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
+            await mark.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (!failed.IsEmpty)
+        {
+            await using var fail = new NpgsqlCommand(FailSql, connection, transaction);
+            fail.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. failed] });
+            fail.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
+            await fail.ExecuteNonQueryAsync(cancellationToken);
+            LogFailed(logger, JobName, failed.Count);
+        }
+
+        LogPurged(logger, JobName, removed.Count);
         return claimed.Count;
     }
 
@@ -103,6 +140,9 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
         var oldest = await reader.IsDBNullAsync(1, cancellationToken) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(1);
         return new MaintenanceBacklog(reader.GetInt32(0), oldest);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Job {Job} could not delete {Count} objects; they are retried later.")]
+    private static partial void LogFailed(ILogger logger, string job, int count);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Job {Job} removed {Count} objects of deleted files.")]
     private static partial void LogPurged(ILogger logger, string job, int count);

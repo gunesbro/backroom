@@ -184,7 +184,7 @@ public sealed class AttachmentLifecycleTests(PostgresDatabase database, Keycloak
         await RunJobAsync(job); // created a moment ago: a late PUT could still land, so it waits
         (await ScalarAsync("SELECT object_deleted_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
 
-        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '20 minutes' WHERE id = $1", file);
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '40 minutes' WHERE id = $1", file);
         await RunJobAsync(job);
 
         (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
