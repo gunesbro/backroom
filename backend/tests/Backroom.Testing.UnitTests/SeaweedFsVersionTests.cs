@@ -13,4 +13,19 @@ public sealed class SeaweedFsVersionTests
 
         appHost.Should().Contain($"SeaweedFsImageTag = \"{SeaweedFsServer.Version}\"");
     }
+
+    [Fact]
+    public void AppHostStore_ComparedWithTheTestContainer_AllowsTheSameExactOrigins()
+    {
+        var services = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "apphost", "DevelopmentServices.cs"));
+        var origins = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "apphost", "WebOrigins.cs"));
+
+        services.Should().Contain("-s3.allowedOrigins={string.Join(',', WebOrigins.All)}");
+        foreach (var origin in SeaweedFsServer.AllowedOrigins)
+        {
+            origins.Should().Contain($"\"{origin}\"");
+        }
+
+        origins.Split('"').Count(part => part.Contains("localhost", StringComparison.Ordinal)).Should().Be(SeaweedFsServer.AllowedOrigins.Length);
+    }
 }

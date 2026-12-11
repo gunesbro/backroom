@@ -136,9 +136,10 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
 
     protected async Task<HttpResponseMessage> PostAsync(string path, string? username, object? body) => await SendAsync(HttpMethod.Post, path, username, body);
 
-    protected async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string? username, object? body)
+    protected async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, string? username, object? body, Action<HttpRequestMessage>? configure = null)
     {
         using var request = new HttpRequestMessage(method, new Uri(path, UriKind.Relative));
+        configure?.Invoke(request);
         if (body is not null)
         {
             request.Content = JsonContent.Create(body);
@@ -356,8 +357,20 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
     {
         private readonly Lock _lock = new();
         private readonly List<FileRejectedPayload> _rejected = [];
+        private readonly List<FileReadyPayload> _ready = [];
         private readonly List<MessagePostedV2Payload> _posted = [];
         private readonly List<MessageEditedPayload> _edited = [];
+
+        public IReadOnlyList<FileReadyPayload> Ready
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _ready];
+                }
+            }
+        }
 
         public IReadOnlyList<FileRejectedPayload> Rejected
         {
@@ -414,6 +427,16 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
             lock (_lock)
             {
                 _rejected.Add(payload);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        public Task PublishAsync(FileReadyPayload payload, CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                _ready.Add(payload);
             }
 
             return Task.CompletedTask;

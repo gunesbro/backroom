@@ -16,6 +16,9 @@ internal static class WebOrigins
         "http://tauri.localhost",
     ];
 
+    /// <summary>The same origins, exact, for the development object storage: the browser PUTs uploads to its presigned URLs.</summary>
+    public static IReadOnlyList<string> All => s_origins;
+
     public static IResourceBuilder<T> WithWebOrigins<T>(this IResourceBuilder<T> resource)
         where T : IResourceWithEnvironment
     {

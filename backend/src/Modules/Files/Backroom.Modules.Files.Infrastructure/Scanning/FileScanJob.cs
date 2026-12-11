@@ -60,7 +60,9 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         RETURNING f.id, f.org_id, f.storage_key, f.size, f.scan_attempts
         """;
 
-    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2 WHERE id = $1 AND status = 'scanning'";
+    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2 WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, kind";
+
+    private const string ReadyKeptSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status IN ('ready', 'attached')";
 
     private const string RejectSql = "UPDATE files.files SET status = 'rejected' WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id";
 
@@ -82,6 +84,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
     private readonly SemaphoreSlim _slots = new(Concurrency, Concurrency);
     private readonly ConcurrentQueue<Outcome> _outcomes = new();
     private readonly ConcurrentQueue<FileRejectedPayload> _staged = new();
+    private readonly ConcurrentQueue<FileReadyPayload> _stagedReady = new();
     private int _publishing;
     private readonly CancellationTokenSource _stop = new();
     private int _inFlight;
@@ -111,7 +114,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
     /// <summary>Finished scans waiting to be applied (for tests).</summary>
     internal int OutcomesReady => _outcomes.Count;
 
-    internal int PendingWork => Volatile.Read(ref _inFlight) + _outcomes.Count + _staged.Count + Volatile.Read(ref _publishing);
+    internal int PendingWork => Volatile.Read(ref _inFlight) + _outcomes.Count + _staged.Count + _stagedReady.Count + Volatile.Read(ref _publishing);
 
     public string Name => JobName;
 
@@ -140,9 +143,26 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
             }
         }
 
+        var dueReady = new List<FileReadyPayload>();
+        while (dueReady.Count < 64 && _stagedReady.TryDequeue(out var readyNotice))
+        {
+            dueReady.Add(readyNotice);
+        }
+
+        if (dueReady.Count > 0)
+        {
+            dueReady = await KeepReadyAsync(connection, transaction, dueReady, cancellationToken);
+            if (dueReady.Count > 0)
+            {
+                Interlocked.Increment(ref _publishing);
+                _ = Task.Run(() => PublishReadyAsync(dueReady), CancellationToken.None);
+            }
+        }
+
         var now = _timeProvider.GetUtcNow();
         var applied = new List<Outcome>();
         var rejected = new List<FileRejectedPayload>();
+        var ready = new List<FileReadyPayload>();
         while (applied.Count < 64 && _outcomes.TryDequeue(out var outcome))
         {
             applied.Add(outcome);
@@ -152,7 +172,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         {
             foreach (var outcome in applied)
             {
-                await ApplyAsync(connection, transaction, outcome, now, rejected, cancellationToken);
+                await ApplyAsync(connection, transaction, outcome, now, rejected, ready, cancellationToken);
             }
         }
         catch
@@ -169,6 +189,11 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         foreach (var notice in rejected)
         {
             _staged.Enqueue(notice);
+        }
+
+        foreach (var notice in ready)
+        {
+            _stagedReady.Enqueue(notice);
         }
 
         var claims = new List<Claim>();
@@ -230,6 +255,42 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         return [.. staged.Where(notice => rejected.Contains(notice.FileId))];
     }
 
+    // Only the files the database says are ready (or attached since): a transaction that rolled back after staging leaves a scanning file.
+    private static async Task<List<FileReadyPayload>> KeepReadyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<FileReadyPayload> staged, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ReadyKeptSql, connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. staged.Select(notice => notice.FileId)] });
+        var kept = new HashSet<Guid>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                kept.Add(reader.GetGuid(0));
+            }
+        }
+
+        return [.. staged.Where(notice => kept.Contains(notice.FileId))];
+    }
+
+    private async Task PublishReadyAsync(List<FileReadyPayload> notices)
+    {
+        try
+        {
+            foreach (var notice in notices)
+            {
+                await _live.PublishAsync(notice, _stop.Token);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LogNoticeFailed(_logger, exception.GetType().Name);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _publishing);
+        }
+    }
+
     private async Task PublishAsync(List<FileRejectedPayload> notices)
     {
         try
@@ -249,7 +310,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         }
     }
 
-    private static async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Outcome outcome, DateTimeOffset now, List<FileRejectedPayload> rejected, CancellationToken cancellationToken)
+    private static async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Outcome outcome, DateTimeOffset now, List<FileRejectedPayload> rejected, List<FileReadyPayload> ready, CancellationToken cancellationToken)
     {
         switch (outcome.Kind)
         {
@@ -258,7 +319,11 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
                 {
                     command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
                     command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
-                    await command.ExecuteNonQueryAsync(cancellationToken);
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    if (await reader.ReadAsync(cancellationToken))
+                    {
+                        ready.Add(new FileReadyPayload(reader.GetGuid(0), reader.GetGuid(1), outcome.Id, FileReadyPayload.Ready, reader.GetString(2)));
+                    }
                 }
 
                 break;
