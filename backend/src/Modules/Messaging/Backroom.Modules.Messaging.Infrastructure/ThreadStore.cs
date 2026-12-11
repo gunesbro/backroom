@@ -35,6 +35,9 @@ internal sealed class ThreadStore(DatabaseSession session) : IThreadStore
     // older than the moment has nothing visible and is left out (a time test on the thread row, no probe); for the rows of the page the thread's boundary
     // (one probe) starts the unread count at GREATEST(position, boundary - 1), and the root's own boundary in its parent (one more probe) says whether the
     // root is hidden (root_hidden: the client shows the placeholder). Without a limit the statement has neither probe.
+    // The time test relies on the thread row's last_message_at being its newest reply's created_at (both set from the same clock reading in the reply's
+    // transaction). A deleted newest reply keeps the time, so such a thread stays listed; its count is then 0 and an unread-only page drops it
+    // (ThreadService.WithoutPhantoms).
     internal static readonly string ListFollowedSql = FollowedSql(limited: false);
 
     internal static readonly string ListFollowedLimitedSql = FollowedSql(limited: true);

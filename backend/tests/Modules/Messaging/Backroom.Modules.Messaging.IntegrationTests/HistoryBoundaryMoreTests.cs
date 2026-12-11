@@ -159,6 +159,67 @@ public sealed class HistoryBoundaryMoreTests(PostgresDatabase database, Keycloak
         pins["items"]!.AsArray().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task FollowedThreads_UnreadOnly_LeaveOutThreadsWhoseOnlyUnreadRepliesAreHidden_InTheListAndTheSnapshotAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var root = await SendIdAsync(organizationId, channelId, Alice, "root");
+        var (phantom, replies) = await ThreadAsync(organizationId, channelId, root, 2);
+        var otherRoot = await SendIdAsync(organizationId, channelId, Alice, "other root");
+        var (hiddenRootThread, otherReplies) = await ThreadAsync(organizationId, channelId, otherRoot, 1);
+        var fullyHiddenRoot = await SendIdAsync(organizationId, channelId, Alice, "third root");
+        var (fullyHidden, hiddenReplies) = await ThreadAsync(organizationId, channelId, fullyHiddenRoot, 1);
+        foreach (var followed in new[] { phantom, hiddenRootThread, fullyHidden })
+        {
+            using var follow = await SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/threads/{followed}/follow", Bob, null);
+            follow.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        }
+
+        // phantom: its only unread visible reply is deleted, the other unread one hidden. hiddenRootThread: the root is hidden, the reply is not.
+        // fullyHidden: every reply is hidden.
+        await AgeAsync(replies[0]);
+        await DeleteAsync(phantom, replies[1]);
+        foreach (var id in new[] { root, otherRoot })
+        {
+            await AgeAsync(id);
+        }
+
+        await AgeAsync(hiddenReplies[0]);
+        await ExecuteAsync("UPDATE messaging.conversations SET last_message_at = now() - interval '30 days' WHERE id = $1", fullyHidden);
+        Limits.Set(organizationId, Days);
+
+        using var unread = await GetAsync($"/api/v1/orgs/{organizationId}/threads?unread=true", Bob);
+        var snapshot = await OkAsync(SnapshotAsync(organizationId, Bob));
+
+        var listed = (await ReadJsonAsync(unread))["items"]!.AsArray();
+        listed.Select(item => item!["threadId"]!.GetValue<Guid>()).Should().Equal(hiddenRootThread);
+        var inSnapshot = snapshot["followedThreads"]!.AsArray().Should().ContainSingle().Subject!;
+        inSnapshot["threadId"]!.GetValue<Guid>().Should().Be(hiddenRootThread);
+        inSnapshot["rootHidden"]!.GetValue<bool>().Should().BeTrue();
+        inSnapshot["readState"]!["unreadCount"]!.GetValue<int>().Should().Be(1);
+        otherReplies.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task SyncDelta_LeavesOutAFeedRowOfAThreadReplyThePlanHidesAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var root = await SendIdAsync(organizationId, channelId, Alice, "root");
+        var bobReply = await ReplyInThreadAsync(organizationId, channelId, root, Bob, Paragraph("bob"));
+        var old = await ReplyInThreadAsync(organizationId, channelId, root, Alice, Paragraph("old reply"));
+        var recent = await ReplyInThreadAsync(organizationId, channelId, root, Alice, Paragraph("new reply"));
+        await PumpAsync<MessagePosted, MessagePostedFeedHandler>(organizationId);
+        await AgeAsync(bobReply["message"]!["id"]!.GetValue<Guid>());
+        await AgeAsync(old["message"]!["id"]!.GetValue<Guid>());
+        Limits.Set(organizationId, Days);
+
+        var page = await OkAsync(SyncAsync(organizationId, Bob));
+
+        var messageIds = page["activity"]!.AsArray().Select(row => row!["messageId"]!.GetValue<Guid>()).ToArray();
+        messageIds.Should().Contain(recent["message"]!["id"]!.GetValue<Guid>(), "the visible reply's row is delivered");
+        messageIds.Should().NotContain(old["message"]!["id"]!.GetValue<Guid>(), "the hidden reply's row is left out");
+    }
+
     private async Task<JsonNode> PageOfAsync(string path, string username)
     {
         using var response = await GetAsync(path, username);

@@ -223,8 +223,8 @@ internal sealed partial class SyncService(
         {
             if (threadsFeature.Enabled)
             {
-                followed = await threads.ListFollowedAsync(
-                    organizationId, accountId, DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), MaxFollowedThreads, unreadOnly: true, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
+                followed = ThreadService.WithoutPhantoms(await threads.ListFollowedAsync(
+                    organizationId, accountId, DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), MaxFollowedThreads, unreadOnly: true, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken), unreadOnly: true);
             }
 
             if (sidebarPrefs.Enabled)
