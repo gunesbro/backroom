@@ -17,11 +17,12 @@ internal static class HistoryBoundarySql
     /// The boundary of the conversation row <paramref name="alias"/> (which must expose <c>id</c> and <c>change_seq</c>) for the visible-from parameter
     /// <c>$<paramref name="parameter"/></c> (a <c>timestamptz</c>; null when nothing is hidden, which gives 0 without running the probe).
     /// </summary>
-    public static string VisibleFromSeq(string alias, int parameter)
+    /// <param name="guard">An optional condition on the row; where it is false the probe does not run and the boundary is 0 (for a count that has nothing to count).</param>
+    public static string VisibleFromSeq(string alias, int parameter, string? guard = null)
     {
         var number = parameter.ToString(CultureInfo.InvariantCulture);
         return string.Concat(
-            "(CASE WHEN $", number, "::timestamptz IS NULL THEN 0::bigint ELSE COALESCE((SELECT min(v.seq) FROM (SELECT vm.seq FROM messaging.messages vm WHERE vm.conversation_id = ",
+            "(CASE WHEN $", number, "::timestamptz IS NULL", guard is null ? string.Empty : " OR NOT (" + guard + ")", " THEN 0::bigint ELSE COALESCE((SELECT min(v.seq) FROM (SELECT vm.seq FROM messaging.messages vm WHERE vm.conversation_id = ",
             alias, ".id AND vm.created_at >= $", number, " ORDER BY vm.created_at LIMIT ", ProbeWindow.ToString(CultureInfo.InvariantCulture), ") AS v), ",
             alias, ".change_seq + 1) END)");
     }
@@ -33,10 +34,12 @@ internal static class HistoryBoundarySql
     /// subquery up, so both are plain columns that row-level security lets into the index condition of a count (as the read position is).
     /// </summary>
     /// <remarks>Without a limit (<paramref name="limited"/> false) the same names come from a trivial subquery the planner folds away: no probe and no extra read.</remarks>
-    public static string BoundLateral(string rowAlias, string readSeq, int parameter, bool limited = true) => !limited
+    /// <remarks>A <paramref name="guard"/> (for example "the newest message is past the read position") skips the probe where the row has nothing to count; only for
+    /// statements that use <c>bnd</c> for the count alone.</remarks>
+    public static string BoundLateral(string rowAlias, string readSeq, int parameter, bool limited = true, string? guard = null) => !limited
         ? string.Concat("\n CROSS JOIN LATERAL (SELECT 0::bigint AS vfs, ", readSeq, " AS count_from) AS bnd")
         : string.Concat(
-        "\n CROSS JOIN LATERAL (SELECT v.vfs, GREATEST(", readSeq, ", v.vfs - 1) AS count_from FROM (SELECT ", VisibleFromSeq("bc", parameter),
+        "\n CROSS JOIN LATERAL (SELECT v.vfs, GREATEST(", readSeq, ", v.vfs - 1) AS count_from FROM (SELECT ", VisibleFromSeq("bc", parameter, guard),
         " AS vfs FROM messaging.conversations bc WHERE bc.id = ", rowAlias, ".id) AS v LIMIT 1) AS bnd");
 
     /// <summary>One conversation (the window written out: <see cref="ProbeWindow"/>): the boundary, the earliest creation time the probe saw and whether any message lies below the boundary.</summary>

@@ -100,9 +100,10 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
     // The person's newest mentions by message id (UUIDv7: time order; message_mentions_account_idx), then each message by primary key, its
     // conversation, the parent of a thread, the read position (the state row; a membership's start; 0 for a reader who never joined) and the
     // read rule (a public channel, or an open membership; a thread by its parent), in that bounded set only. Deleted messages have no mention row.
-    // A mention below its conversation's plan boundary ($5, null when nothing is hidden) is left out: the probe is the costliest condition, so the
-    // planner checks it last, for the rows the others kept.
+    // A mention below its conversation's plan boundary ($5, null when nothing is hidden) is left out: the open mentions are found first (`open`), then the
+    // boundary is probed once per distinct conversation among them (`bounds`; with $5 null a one-time filter skips it, so an unlimited plan pays nothing).
     internal static readonly string OpenMentionsSql = """
+        WITH open AS MATERIALIZED (
         SELECT x.conversation_id, x.id, x.seq
         FROM (
             SELECT mm.message_id FROM messaging.message_mentions mm
@@ -115,16 +116,25 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
         LEFT JOIN messaging.conversation_members own ON own.org_id = c.org_id AND own.conversation_id = c.id AND own.account_id = $2
         LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = c.id
         WHERE x.seq > COALESCE(r.last_read_seq, own.joined_seq, 0)
-          AND x.seq >=
-        """ + HistoryBoundarySql.VisibleFromSeq("c", 5) + """
-
           AND (c.kind <> 'thread' OR par.id IS NOT NULL)
           AND (COALESCE(par.kind, c.kind) = 'public_channel'
             OR (par.id IS NULL AND own.account_id IS NOT NULL AND own.left_at IS NULL)
             OR (par.id IS NOT NULL AND EXISTS (
                 SELECT 1 FROM messaging.conversation_members pm
                 WHERE pm.org_id = $1 AND pm.conversation_id = par.id AND pm.account_id = $2 AND pm.left_at IS NULL)))
-        ORDER BY x.id DESC
+        ),
+        bounds AS MATERIALIZED (
+            SELECT bc.id,
+        """ + HistoryBoundarySql.VisibleFromSeq("bc", 5) + """
+         AS vfs
+            FROM messaging.conversations bc
+            WHERE $5::timestamptz IS NOT NULL AND bc.id IN (SELECT DISTINCT o.conversation_id FROM open o)
+        )
+        SELECT o.conversation_id, o.id, o.seq
+        FROM open o
+        LEFT JOIN bounds b ON b.id = o.conversation_id
+        WHERE o.seq >= COALESCE(b.vfs, 0)
+        ORDER BY o.id DESC
         LIMIT $4
         """;
 

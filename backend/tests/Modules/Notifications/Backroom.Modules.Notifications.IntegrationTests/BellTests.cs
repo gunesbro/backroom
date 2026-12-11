@@ -25,6 +25,20 @@ public sealed class BellTests(PostgresDatabase database) : NotificationsTestBase
     }
 
     [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task List_WhenThePlanHidesTheMessage_LeavesTheWholeEntryOutAsync()
+    {
+        var hidden = await NotifyAsync(_org, _bob, ActivityKinds.Mention, "old");
+        var visible = await NotifyAsync(_org, _bob, ActivityKinds.Mention, "new");
+        Previews.Hidden.Add(hidden);
+
+        var page = await ListAsync(_org, _bob);
+
+        page.Entries.Select(entry => entry.Item.MessageId).Should().Equal(visible);
+        page.Entries.Select(entry => entry.Preview).Should().Equal("new");
+    }
+
+    [Fact]
     public async Task List_PagesNewestFirstByKeysetWithoutRepeatsAsync()
     {
         for (var i = 0; i < 5; i++)

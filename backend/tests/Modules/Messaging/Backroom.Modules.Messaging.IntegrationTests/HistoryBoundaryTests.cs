@@ -153,7 +153,9 @@ public sealed class HistoryBoundaryTests(PostgresDatabase database, KeycloakReal
             (HttpMethod.Patch, "/api/v1/orgs/{0}/messages/{1}", new { blocks = JsonNode.Parse(Paragraph("rewritten")) }),
             (HttpMethod.Delete, "/api/v1/orgs/{0}/messages/{1}", null),
             (HttpMethod.Put, "/api/v1/orgs/{0}/messages/{1}/reactions/" + ThumbsUp, null),
+            (HttpMethod.Delete, "/api/v1/orgs/{0}/messages/{1}/reactions/" + ThumbsUp, null),
             (HttpMethod.Put, "/api/v1/orgs/{0}/messages/{1}/pin", null),
+            (HttpMethod.Delete, "/api/v1/orgs/{0}/messages/{1}/pin", null),
             (HttpMethod.Put, "/api/v1/orgs/{0}/saved/{1}", null),
             (HttpMethod.Get, "/api/v1/orgs/{0}/messages/{1}/seen", null),
             (HttpMethod.Post, "/api/v1/orgs/{0}/messages/{1}/forward", new { targets = new[] { new { conversationId = setup.ChannelId } }, clientRequestId = Guid.NewGuid() }),
@@ -261,12 +263,14 @@ public sealed class HistoryBoundaryTests(PostgresDatabase database, KeycloakReal
 
         using var read = await GetAsync($"/api/v1/orgs/{organizationId}/polls/{poll}", Bob);
         using var vote = await SendAsync(HttpMethod.Put, $"/api/v1/orgs/{organizationId}/polls/{poll}/vote", Bob, new { optionIds = s_first });
+        using var unvote = await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{organizationId}/polls/{poll}/vote", Bob, null);
         using var voters = await GetAsync($"/api/v1/orgs/{organizationId}/polls/{poll}/options/1/voters", Bob);
         using var unknown = await GetAsync($"/api/v1/orgs/{organizationId}/polls/{Guid.CreateVersion7()}", Bob);
 
         using var unknownVoters = await GetAsync($"/api/v1/orgs/{organizationId}/polls/{Guid.CreateVersion7()}/options/1/voters", Bob);
         await ShouldBeNotFoundAsync(read, "messaging.poll_not_found");
         await ShouldBeNotFoundAsync(vote, "messaging.poll_not_found");
+        await ShouldBeNotFoundAsync(unvote, "messaging.poll_not_found");
         (await ProblemAsync(read)).Should().Be(await ProblemAsync(unknown));
         (await ProblemAsync(voters)).Should().Be(await ProblemAsync(unknownVoters));
         voters.StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -310,10 +314,21 @@ public sealed class HistoryBoundaryTests(PostgresDatabase database, KeycloakReal
         var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
         var only = await SendIdAsync(organizationId, channelId, Alice, "long ago");
         await AgeAsync(only);
-        await ExecuteAsync("UPDATE messaging.conversations SET last_message_at = now() - interval '30 days' WHERE id = $1", channelId);
+        await ExecuteAsync("UPDATE messaging.conversations SET last_message_at = now() - interval '30 days', created_at = now() - interval '60 minutes' WHERE id = $1", channelId);
+        // A conversation whose newest (visible) message is older than the hidden one's creation: by creation the hidden one sorts above it.
+        var other = await CreateChannelAsync(organizationId, Alice, "Other");
+        using (await PostAsync($"/api/v1/orgs/{organizationId}/conversations/{other}/join", Bob, new { }))
+        {
+        }
+
+        await SendIdAsync(organizationId, other, Alice, "recent");
+        await ExecuteAsync("UPDATE messaging.conversations SET last_message_at = now() - interval '90 minutes' WHERE id = $1", other);
         Limits.Set(organizationId, Days);
 
         var entry = await ConversationInListAsync(organizationId, channelId, Bob);
+        using var list = await GetAsync($"/api/v1/orgs/{organizationId}/conversations?limit=100", Bob);
+        var order = Ids(await ReadJsonAsync(list));
+        Array.IndexOf(order, channelId).Should().BeLessThan(Array.IndexOf(order, other), "the conversation sorts by its creation, not by its hidden newest message");
 
         entry["preview"].Should().BeNull();
         entry["lastMessageAt"].Should().BeNull();
@@ -343,6 +358,21 @@ public sealed class HistoryBoundaryTests(PostgresDatabase database, KeycloakReal
             previews = await services.GetRequiredService<IMessagePreviews>().ReadAsync(setup.OrganizationId, bob, [setup.Old1, setup.New1], 100, CancellationToken));
 
         previews!.Keys.Should().Equal(setup.New1);
+    }
+
+    [Fact]
+    public async Task MessagePreviewPage_NamesHiddenMessages_DeletedOnesIncluded_SoTheBellLeavesThemOutAsync()
+    {
+        var setup = await ChannelWithHiddenHistoryAsync();
+        await DeleteAsync(setup.ChannelId, setup.Old2);
+        var bob = await AccountAsync(Bob);
+        MessagePreviewPage? page = null;
+
+        await InOrganizationAsync(setup.OrganizationId, async services =>
+            page = await services.GetRequiredService<IMessagePreviews>().ReadPageAsync(setup.OrganizationId, bob, [setup.Old1, setup.Old2, setup.New1], 100, CancellationToken));
+
+        page!.Texts.Keys.Should().Equal(setup.New1);
+        page.Hidden.Should().BeEquivalentTo([setup.Old1, setup.Old2]);
     }
 
     [Fact]

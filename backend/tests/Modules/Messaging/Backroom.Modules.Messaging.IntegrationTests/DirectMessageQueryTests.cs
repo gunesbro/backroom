@@ -53,10 +53,11 @@ public sealed class DirectMessageQueryTests(PostgresDatabase database, KeycloakR
                 CultureInfo.InvariantCulture,
                 $"Conversation {name} page ({PageSize - 1} items of {Conversations} memberships, a third of them group DMs of nine), 30 runs: p50 {timings[14]:F2} ms, p95 {timings[28]:F2} ms, max {timings[29]:F2} ms"));
 
-            // One probe of the primary key (conversation_id, account_id) per row of the page that is a DM kind, never one per membership.
-            var loops = Regex.Matches(plan, @"(?:Index (?:Only )?Scan using|Bitmap Index Scan on) conversation_members_pkey[^\n]*loops=(\d+)")
+            // One index probe (the primary key (conversation_id, account_id), or under load a skip scan of the account index: the planner may pick either) per row
+            // of the page that is a DM kind, never one per membership. Whatever the index, the participants lookup (alias pm) runs at most for half the page.
+            var loops = Regex.Matches(plan, @"on conversation_members pm \([^\n]*loops=(\d+)")
                 .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
-            loops.Should().NotBeEmpty($"{name}: the participants use the primary key of conversation_members");
+            loops.Should().NotBeEmpty($"{name}: the participants are looked up through conversation_members");
             loops.Should().OnlyContain(count => count <= PageSize / 2, $"{name}: the participants run for the group DMs of the page only (a third of its rows), never for the other rows");
             plan.Should().NotContain("Seq Scan on conversation_members pm", $"{name}: no participants lookup reads the whole table");
         }

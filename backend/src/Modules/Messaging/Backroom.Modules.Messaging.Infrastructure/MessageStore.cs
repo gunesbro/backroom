@@ -286,10 +286,10 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
 
     // A thread_broadcast row previews its reply's text.
     private const string PreviewSql = """
-        SELECT m.id, m.conversation_id, COALESCE(b.text, m.text), m.seq
+        SELECT m.id, m.conversation_id, CASE WHEN m.deleted_at IS NULL THEN COALESCE(b.text, m.text) END, m.seq
         FROM messaging.messages m
         LEFT JOIN messaging.messages b ON b.id = m.broadcast_of_message_id
-        WHERE m.id = ANY($1) AND m.deleted_at IS NULL AND COALESCE(b.text, m.text) IS NOT NULL
+        WHERE m.id = ANY($1)
         """;
 
     // A forwarded copy (Phase 2 step 16): no content of the original, only the note (text and blocks) and the link to the original. The number
@@ -848,7 +848,7 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
         var found = new List<MessagePreviewSource>(messageIds.Count);
         while (await reader.ReadAsync(cancellationToken))
         {
-            found.Add(new MessagePreviewSource(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3)));
+            found.Add(new MessagePreviewSource(reader.GetGuid(0), reader.GetGuid(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt64(3)));
         }
 
         return found;

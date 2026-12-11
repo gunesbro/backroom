@@ -16,4 +16,11 @@ public interface IMessagePreviews
     /// </summary>
     Task<IReadOnlyDictionary<Guid, string>> ReadAsync(
         Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> messageIds, int maxLength, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Like <see cref="ReadAsync"/>, and also names the messages of readable conversations that the plan hides (deleted ones included), so a list of
+    /// entries can leave them out. One query for the messages, as <see cref="ReadAsync"/>.
+    /// </summary>
+    Task<MessagePreviewPage> ReadPageAsync(
+        Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> messageIds, int maxLength, CancellationToken cancellationToken);
 }

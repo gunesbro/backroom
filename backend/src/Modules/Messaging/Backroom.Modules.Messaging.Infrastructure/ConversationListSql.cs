@@ -59,7 +59,7 @@ internal static class ConversationListSql
             inner.Append(CultureInfoless(", pr.section_id, COALESCE(pr.starred, false) AS starred, COALESCE(pr.muted_until > $", now, ", false) AS muted, "
                 + "CASE WHEN isfinite(pr.muted_until) AND pr.muted_until > $", now, " THEN pr.muted_until END AS muted_until, "
                 + "COALESCE(pr.muted_until = 'infinity'::timestamptz, false) AS muted_forever, "
-                + "COALESCE(pr.hidden_until_seq IS NOT NULL AND c.last_message_seq <= pr.hidden_until_seq, false) AS hidden, " + LastMessageAt + " AS last_message_at"));
+                + "COALESCE(pr.hidden_until_seq IS NOT NULL AND c.last_message_seq <= pr.hidden_until_seq, false) AS hidden, c.last_message_at"));
         }
 
         if (unreadFilter)
@@ -103,6 +103,9 @@ internal static class ConversationListSql
                 ConversationFilters.Muted => CultureInfoless(" AND pr.muted_until > $", now, string.Empty),
                 ConversationFilters.Groups => " AND c.kind = 'group_dm'",
                 ConversationFilters.People => " AND c.kind = 'dm'",
+                // Under a plan limit a conversation whose newest message is older than the visible-from moment has nothing visible to count, so it is no
+                // candidate (no probe for it).
+                ConversationFilters.Unread when shape.Limited => " AND c.last_message_seq > COALESCE(r.last_read_seq, m.joined_seq) AND c.last_message_at >= $6",
                 ConversationFilters.Unread => " AND c.last_message_seq > COALESCE(r.last_read_seq, m.joined_seq)",
                 _ => string.Empty,
             });
@@ -118,18 +121,21 @@ internal static class ConversationListSql
 
         inner.Append("\n ORDER BY sort_at DESC, c.id DESC");
 
+        // With prefs, the page rows also carry last_message_seq and the boundary (vfs) for the preview layer, which decides lastMessageAt by seq.
+        var extra = shape.Prefs ? (shape.ReadState ? ", p.last_message_seq, bnd.vfs" : ", p.last_message_seq") : string.Empty;
+
         const string PrefsColumns = ", {0}.section_id, {0}.starred, {0}.muted, {0}.muted_until, {0}.muted_forever, {0}.hidden, {0}.last_message_at";
         var prefsOf = (string alias) => shape.Prefs ? string.Format(System.Globalization.CultureInfo.InvariantCulture, PrefsColumns, alias) : string.Empty;
 
         string core;
         if (!shape.ReadState)
         {
-            core = $"SELECT p.id, p.kind, p.name, p.created_at, p.sort_at{prefsOf("p")} FROM ({inner}\n LIMIT $5) AS p ORDER BY p.sort_at DESC, p.id DESC";
+            core = $"SELECT p.id, p.kind, p.name, p.created_at, p.sort_at{prefsOf("p")}{extra} FROM ({inner}\n LIMIT $5) AS p ORDER BY p.sort_at DESC, p.id DESC";
         }
         else if (unreadFilter)
         {
             core = $"""
-                SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n{prefsOf("p")}
+                SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n{prefsOf("p")}{extra}
                 FROM ({inner}
                  LIMIT {MaxMemberships}) AS p{HistoryBoundarySql.BoundLateral("p", "p.last_read_seq", 6, shape.Limited)}
                 CROSS JOIN LATERAL ({UnreadCount}) AS unread
@@ -141,7 +147,7 @@ internal static class ConversationListSql
         else
         {
             core = $"""
-                SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n{prefsOf("p")}
+                SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n{prefsOf("p")}{extra}
                 FROM (
                     SELECT page.id, page.kind, page.name, page.created_at, page.sort_at, page.last_message_seq{prefsOf("page")},
                         COALESCE(r.last_read_seq, page.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version
@@ -149,7 +155,7 @@ internal static class ConversationListSql
                      LIMIT $5) AS page
                     LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = page.id
                     ORDER BY page.sort_at DESC, page.id DESC
-                    LIMIT $5) AS p{HistoryBoundarySql.BoundLateral("p", "p.last_read_seq", 6, shape.Limited)}
+                    LIMIT $5) AS p{HistoryBoundarySql.BoundLateral("p", "p.last_read_seq", 6, shape.Limited, shape.Prefs ? null : "p.last_message_seq > p.last_read_seq")}
                 CROSS JOIN LATERAL ({UnreadCount}) AS unread
                 ORDER BY p.sort_at DESC, p.id DESC
                 """;
@@ -159,7 +165,12 @@ internal static class ConversationListSql
         // messages_unread_idx) per page row, inside the same statement.
         if (shape.Prefs)
         {
-            core = $"SELECT w.*, pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{HistoryBoundarySql.BoundLateral("w", "0", 6, shape.Limited)}{PreviewLateral} ORDER BY w.sort_at DESC, w.id DESC";
+            var vfs = shape.ReadState ? "w.vfs" : "bnd.vfs";
+            var own = shape.ReadState ? string.Empty : HistoryBoundarySql.BoundLateral("w", "0", 6, shape.Limited);
+            var readColumns = shape.ReadState ? ", w.last_read_seq, w.version, w.n" : string.Empty;
+            core = $"SELECT w.id, w.kind, w.name, w.created_at, w.sort_at{readColumns}, w.section_id, w.starred, w.muted, w.muted_until, w.muted_forever, w.hidden, "
+                + $"CASE WHEN w.last_message_seq < {vfs} THEN NULL ELSE w.last_message_at END AS last_message_at, "
+                + $"pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{own}{PreviewLateral(vfs)} ORDER BY w.sort_at DESC, w.id DESC";
         }
 
         var sql = shape.Participants
@@ -172,14 +183,16 @@ internal static class ConversationListSql
     // to 125 characters here (more than the 120 shown, so that the cut back to a text element boundary happens in the application) to keep the page small.
     // The look-back is bounded: the newest 50 live messages are read first (a backward scan of the partial index messages_unread_idx, which holds live rows only),
     // then the first of them with text is taken, so rows without text (forwards without a note, polls) cannot make the probe walk a long history.
-    private const string PreviewLateral = """
+    private static string PreviewLateral(string vfs) => """
 
          LEFT JOIN LATERAL (
             SELECT x.id, COALESCE(b.author_account_id, x.author_account_id) AS author_account_id, left(COALESCE(b.text, x.text), 125) AS text
             FROM (
                 SELECT m.id, m.seq, m.author_account_id, m.text, m.broadcast_of_message_id
                 FROM messaging.messages m
-                WHERE m.conversation_id = w.id AND m.deleted_at IS NULL AND m.seq >= bnd.vfs
+                WHERE m.conversation_id = w.id AND m.deleted_at IS NULL AND m.seq >=
+        """ + " " + vfs + """
+
                 ORDER BY m.seq DESC
                 LIMIT 50) AS x
             LEFT JOIN messaging.messages b ON b.id = x.broadcast_of_message_id
@@ -199,11 +212,12 @@ internal static class ConversationListSql
         WHERE p.last_message_seq > bnd.count_from
         """;
 
-    // The sort key and lastMessageAt come from the newest visible message (docs/contracts/phase-2.md, flow 12): when the newest message is older than the
-    // visible-from moment ($6) every message is hidden, so the row sorts by its creation and has no lastMessageAt. With $6 null both are as before.
+    // The sort key comes from the newest visible message (docs/contracts/phase-2.md, flow 12): when the newest message is older than the visible-from moment ($6)
+    // every message is hidden, so the row sorts by its creation. It is decided by time because it filters and orders every membership before the page (a probe per
+    // membership would not be bounded); the page rows decide lastMessageAt and the preview by seq. As time passes a key can only move down (created_at is never after
+    // last_message_at), so a keyset walk never skips a conversation; at worst one shown on an earlier page shows again on a later one (clients merge by id, as they
+    // do when a new message moves a conversation up). With $6 null the key is as before.
     private const string SortAt = "CASE WHEN c.last_message_at < $6 THEN c.created_at ELSE COALESCE(c.last_message_at, c.created_at) END";
-
-    private const string LastMessageAt = "CASE WHEN c.last_message_at < $6 THEN NULL ELSE c.last_message_at END";
 
     // Text with parameter numbers written in: "head" + $number + "tail" (+ number + tail ...), never a value from a request.
     private static string CultureInfoless(string head, int number, string tail) =>

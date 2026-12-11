@@ -21,8 +21,9 @@ internal sealed class HistoryBoundaries(
     IOrganizationContext context,
     TimeProvider timeProvider)
 {
-    // One limits read and one clock reading per request (a scoped service), so every read of a request uses the same moment.
-    private (bool Known, int Days, DateTimeOffset VisibleFrom) _current;
+    // One limits read and one clock reading per request and organization (a scoped service), so every read of a request uses the same moment; keyed by the
+    // entered organization, so a scope that enters another one never reuses the first one's limit.
+    private (Guid? OrganizationId, int Days, DateTimeOffset VisibleFrom) _current;
 
     /// <summary>The organization's visible-from moment, or <see langword="null"/> when nothing is hidden (flag off or no limit).</summary>
     public async ValueTask<DateTimeOffset?> VisibleFromAsync(CancellationToken cancellationToken)
@@ -70,12 +71,13 @@ internal sealed class HistoryBoundaries(
             return null;
         }
 
-        if (!_current.Known)
+        var organizationId = context.OrganizationId ?? throw new InvalidOperationException("The request has not entered an organization.");
+        if (_current.OrganizationId != organizationId)
         {
             var found = await limits.GetAsync(cancellationToken);
             _current = found.VisibleHistoryDays is { } days
-                ? (true, days, StoredTime.Now(timeProvider) - TimeSpan.FromDays(days))
-                : (true, 0, default);
+                ? (organizationId, days, StoredTime.Now(timeProvider) - TimeSpan.FromDays(days))
+                : (organizationId, 0, default);
         }
 
         return _current.Days > 0 ? (_current.Days, _current.VisibleFrom) : null;
