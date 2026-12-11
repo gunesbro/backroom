@@ -33,6 +33,7 @@ internal sealed partial class ReadStateService(
     ICellEpoch cellEpoch,
     ReadStateFeature feature,
     TimeProvider timeProvider,
+    Backroom.Modules.Messaging.Application.History.HistoryBoundaries boundaries,
     ILogger<ReadStateService> logger)
 {
     /// <summary>"Mark all read" writes the person's conversations in statements of at most this many (contract: batches of 1,000).</summary>
@@ -241,8 +242,10 @@ internal sealed partial class ReadStateService(
             return ReadStateUnavailable;
         }
 
+        // A message the plan hides is unknown here too (docs/contracts/phase-2.md, flow 12).
         if (await readStates.FindSeenTargetAsync(messageId, cancellationToken) is not { Deleted: false } target
-            || await conversations.FindAsync(OrganizationId, target.ConversationId, accountId, cancellationToken) is not { CanRead: true } access)
+            || await conversations.FindAsync(OrganizationId, target.ConversationId, accountId, cancellationToken) is not { CanRead: true } access
+            || await boundaries.HidesAsync(target.ConversationId, target.Seq, cancellationToken))
         {
             return MessageService.MessageNotFound;
         }

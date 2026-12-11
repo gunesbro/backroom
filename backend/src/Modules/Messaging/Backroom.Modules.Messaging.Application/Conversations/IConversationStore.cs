@@ -118,7 +118,7 @@ internal interface IConversationStore
     /// The open DM or group DM with this <paramref name="pairKey"/> as the account's list shows it, in one statement that also requires the account's open
     /// membership; <see langword="null"/> if there is none (or a leave or a conversion took the key meanwhile).
     /// </summary>
-    Task<ConversationEntry?> GetEntryByPairKeyAsync(Guid organizationId, string pairKey, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken);
+    Task<ConversationEntry?> GetEntryByPairKeyAsync(Guid organizationId, string pairKey, Guid accountId, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 
     /// <summary>
     /// Inserts the DM or group DM; <see langword="false"/>, with nothing written, if one with the same pair key exists. A request that races
@@ -133,7 +133,7 @@ internal interface IConversationStore
     Task OpenDirectMembershipsAsync(Guid organizationId, Guid conversationId, IReadOnlyCollection<Guid> accountIds, DateTimeOffset joinedAt, CancellationToken cancellationToken);
 
     /// <summary>The conversation as the account's list shows it (the account must hold an open membership), in one statement; <see langword="null"/> if it does not.</summary>
-    Task<ConversationEntry?> GetEntryAsync(Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken);
+    Task<ConversationEntry?> GetEntryAsync(Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 
     /// <summary>The other open members of the conversation, at most 8, sorted by account id.</summary>
     Task<IReadOnlyList<Guid>> ListParticipantsAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken);

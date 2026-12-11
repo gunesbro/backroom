@@ -4,7 +4,7 @@ namespace Backroom.Modules.Messaging.Application.Messages;
 
 /// <summary>
 /// What a forwarded copy shows of its original (docs/contracts/phase-2.md, "Server details (step 16)"): the original's current content, or
-/// <paramref name="Deleted"/> and nothing else of it; where it lives (<paramref name="SourceKind"/>, the name only of a public channel); and the
+/// <paramref name="Deleted"/> and nothing else of it (or <paramref name="Hidden"/> when the plan hides the original, likewise without content); where it lives (<paramref name="SourceKind"/>, the name only of a public channel); and the
 /// link to it (<paramref name="OriginalMessageId"/> and the conversation, for a thread reply also the thread and its root) only when the reader may
 /// follow it. A private channel says only <c>private_channel</c>, a DM or group DM only <c>dm</c>, never a name or a participant.
 /// </summary>
@@ -19,7 +19,8 @@ internal sealed record ForwardView(
     Guid? AuthorAccountId = null,
     string? Blocks = null,
     string? Text = null,
-    DateTimeOffset? CreatedAt = null)
+    DateTimeOffset? CreatedAt = null,
+    bool Hidden = false)
 {
     public const string DirectKind = "dm";
 
@@ -47,6 +48,12 @@ internal sealed record ForwardView(
         if (origin.Deleted)
         {
             return new ForwardView(kind, name, Deleted: true);
+        }
+
+        // An original the plan hides (docs/contracts/phase-2.md, flow 12): the copy shows the placeholder, never the content, the author or a link.
+        if (origin.Hidden)
+        {
+            return new ForwardView(kind, name, Deleted: false, Hidden: true);
         }
 
         return new ForwardView(

@@ -95,7 +95,7 @@ internal sealed partial class MessageService
         }
 
         // The root must be a message of this conversation: an unknown one and one of another conversation answer the same.
-        if (await messages.FindHeadAsync(rootMessageId, cancellationToken) is not { } root || root.ConversationId != conversationId)
+        if (await messages.FindHeadAsync(rootMessageId, cancellationToken) is not { } root || root.ConversationId != conversationId || await IsHiddenAsync(root, cancellationToken))
         {
             return MessageNotFound;
         }
@@ -246,12 +246,20 @@ internal sealed partial class MessageService
         return new SentReply(new SentMessage(entry, Created: true, epoch), threadId);
     }
 
-    /// <summary>The message a write names: a <c>thread_broadcast</c> row stands for its reply (the row lives and dies with it).</summary>
+    /// <summary>
+    /// The message a write names: a <c>thread_broadcast</c> row stands for its reply (the row lives and dies with it). A message the plan hides is not
+    /// found (docs/contracts/phase-2.md, flow 12: edit, delete, react, pin and save answer <c>404 messaging.message_not_found</c> as for an unknown one).
+    /// </summary>
     private async Task<MessageHead?> FindTargetAsync(Guid messageId, CancellationToken cancellationToken)
     {
         var head = await messages.FindHeadAsync(messageId, cancellationToken);
-        return head?.BroadcastOf is { } reply ? await messages.FindHeadAsync(reply, cancellationToken) : head;
+        head = head?.BroadcastOf is { } reply ? await messages.FindHeadAsync(reply, cancellationToken) : head;
+        return head is null || await IsHiddenAsync(head, cancellationToken) ? null : head;
     }
+
+    /// <summary>Whether the plan hides the message (its number is below its conversation's boundary).</summary>
+    private ValueTask<bool> IsHiddenAsync(MessageHead head, CancellationToken cancellationToken) =>
+        boundaries.HidesAsync(head.ConversationId, head.Seq, cancellationToken);
 
     /// <summary>
     /// Locks the conversation of the message for a change under a check (reactions, pins) and reads its access again. For a reply the thread's

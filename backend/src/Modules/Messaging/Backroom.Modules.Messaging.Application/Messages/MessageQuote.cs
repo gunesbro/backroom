@@ -10,6 +10,9 @@ namespace Backroom.Modules.Messaging.Application.Messages;
 /// </summary>
 internal sealed record MessageQuote(Guid MessageId, Guid? AuthorAccountId, string? Text, bool Deleted)
 {
+    /// <summary>The original's number in the conversation, when the read knows it: a quote of a message the plan hides shows as deleted (Phase 2 step 20).</summary>
+    public long? Seq { get; init; }
+
     /// <summary>The longest quoted text, in UTF-16 characters.</summary>
     public const int MaxTextLength = 200;
 

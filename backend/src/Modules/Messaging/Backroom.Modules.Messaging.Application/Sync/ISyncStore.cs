@@ -16,13 +16,13 @@ internal interface ISyncStore
     Task<IReadOnlySet<Guid>> OpenMembershipsAmongAsync(
         Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> conversationIds, CancellationToken cancellationToken);
 
-    /// <summary>The conversations of the account's open memberships (threads aside, archived ones included) with an id above <paramref name="afterId"/>, by id.</summary>
+    /// <summary>The conversations of the account's open memberships (threads aside, archived ones included) with an id above <paramref name="afterId"/>, by id. With <paramref name="visibleFrom"/> (the plan's visible-from moment, <see langword="null"/> when nothing is hidden) each carries its boundary and its unread count starts there.</summary>
     Task<IReadOnlyList<SyncConversation>> ListConversationsAsync(
-        Guid organizationId, Guid accountId, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken);
+        Guid organizationId, Guid accountId, Guid afterId, int count, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 
-    /// <summary>The account's open mentions (see <see cref="OpenMention"/>), newest first, looking at its newest <paramref name="scanLimit"/> mentions.</summary>
+    /// <summary>The account's open mentions (see <see cref="OpenMention"/>), newest first, looking at its newest <paramref name="scanLimit"/> mentions. Mentions in messages the plan hides are left out.</summary>
     Task<IReadOnlyList<OpenMention>> ListOpenMentionsAsync(
-        Guid organizationId, Guid accountId, int scanLimit, int count, CancellationToken cancellationToken);
+        Guid organizationId, Guid accountId, int scanLimit, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 
     /// <summary>Whether the organization has a recent (<c>pending</c>) or a stuck (<c>degraded</c>) <c>feed_pending</c> row, judged at <paramref name="now"/>.</summary>
     Task<SyncFlags> GetFlagsAsync(Guid organizationId, DateTimeOffset now, CancellationToken cancellationToken);

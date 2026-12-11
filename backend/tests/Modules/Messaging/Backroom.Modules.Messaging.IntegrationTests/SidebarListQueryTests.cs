@@ -163,6 +163,7 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MaxValue });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
+        command.Parameters.Add(SyncStore.VisibleFromParameter(null));
         if (shape.Prefs)
         {
             command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });

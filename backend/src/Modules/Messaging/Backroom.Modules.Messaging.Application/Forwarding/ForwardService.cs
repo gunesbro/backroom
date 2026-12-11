@@ -46,6 +46,7 @@ internal sealed partial class ForwardService(
     FeedPending feedPending,
     IMemberNames memberNames,
     TimeProvider timeProvider,
+    Backroom.Modules.Messaging.Application.History.HistoryBoundaries boundaries,
     ILogger<ForwardService> logger)
 {
     private static readonly Dictionary<Guid, string> s_noNames = [];
@@ -174,7 +175,7 @@ internal sealed partial class ForwardService(
             return ForwardResult.Refuse(LimitReached, remaining: Math.Max(0, ForwardingFeature.MaxCopiesPerOriginal - live));
         }
 
-        var origin = FirstOrNull(await messages.ListForwardOriginsAsync([originalId], accountId, cancellationToken));
+        var origin = FirstOrNull(await messages.ListForwardOriginsAsync([originalId], accountId, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken));
         var liveForward = ForwardLive.Of(ForwardView.ForLive(origin));
         var liveNote = noteJson is null ? null : StoredBlocks.ToLive(noteJson);
         var now = StoredTime.Now(timeProvider);
@@ -297,7 +298,9 @@ internal sealed partial class ForwardService(
             head = await messages.FindHeadAsync(reply, cancellationToken);
         }
 
-        if (head is null || head.Deleted || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true })
+        // A message the plan hides, or a copy whose original it hides, answers like an unknown one (docs/contracts/phase-2.md, flow 12).
+        if (head is null || head.Deleted || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true }
+            || await boundaries.HidesAsync(head.ConversationId, head.Seq, cancellationToken))
         {
             return (MessageService.MessageNotFound, null);
         }
@@ -305,7 +308,8 @@ internal sealed partial class ForwardService(
         if (head.ForwardOfMessageId is { } originalId)
         {
             head = await messages.FindHeadAsync(originalId, cancellationToken);
-            if (head is null || head.Deleted || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true })
+            if (head is null || head.Deleted || await conversations.FindAsync(organizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true }
+                || await boundaries.HidesAsync(head.ConversationId, head.Seq, cancellationToken))
             {
                 return (MessageService.MessageNotFound, null);
             }

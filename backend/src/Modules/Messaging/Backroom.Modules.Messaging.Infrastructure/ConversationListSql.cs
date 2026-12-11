@@ -6,9 +6,9 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 
 /// <summary>What changes the list statement: everything else is a parameter. A finite set (the filters are fixed strings), so the statements are cached.</summary>
 internal readonly record struct ListShape(
-    bool Archived, bool ReadState, bool Participants, bool Prefs, string? Filter, bool HasKind, bool DirectKind, bool HasParticipantFilter);
+    bool Archived, bool ReadState, bool Participants, bool Prefs, string? Filter, bool HasKind, bool DirectKind, bool HasParticipantFilter, bool Limited = false);
 
-/// <summary>A list statement and the numbers of its optional parameters (0 = the statement has none); $1 to $5 are always the account's organization, the account, the keyset and the count.</summary>
+/// <summary>A list statement and the numbers of its optional parameters (0 = the statement has none); $1 to $6 are always the account's organization, the account, the keyset, the count and the plan's visible-from moment (null when nothing is hidden).</summary>
 internal sealed record BuiltList(string Sql, int NowParameter, int KindParameter, int ParticipantsParameter);
 
 /// <summary>
@@ -41,25 +41,25 @@ internal static class ConversationListSql
         return new ListShape(
             query.Archived, query.WithReadState, query.WithParticipants, query.WithPrefs, query.WithPrefs ? query.Filter : null,
             query.WithPrefs && query.Kind is not null and not ConversationFilters.DirectKind, query.WithPrefs && query.Kind is ConversationFilters.DirectKind,
-            query.WithPrefs && query.ParticipantIds is not null);
+            query.WithPrefs && query.ParticipantIds is not null, query.VisibleFrom is not null);
     }
 
     private static BuiltList Build(ListShape shape)
     {
-        var next = 6;
+        var next = 7;
         var now = shape.Prefs ? next++ : 0;
         var kind = shape.HasKind ? next++ : 0;
         var participants = shape.HasParticipantFilter ? next++ : 0;
         var unreadFilter = string.Equals(shape.Filter, ConversationFilters.Unread, StringComparison.Ordinal);
 
         // The page's own query: memberships, conversations, prefs; the read state too for the unread filter.
-        var inner = new StringBuilder("SELECT c.id, c.kind, c.name, c.created_at, COALESCE(c.last_message_at, c.created_at) AS sort_at, c.last_message_seq, m.joined_seq");
+        var inner = new StringBuilder("SELECT c.id, c.kind, c.name, c.created_at, " + SortAt + " AS sort_at, c.last_message_seq, m.joined_seq");
         if (shape.Prefs)
         {
             inner.Append(CultureInfoless(", pr.section_id, COALESCE(pr.starred, false) AS starred, COALESCE(pr.muted_until > $", now, ", false) AS muted, "
                 + "CASE WHEN isfinite(pr.muted_until) AND pr.muted_until > $", now, " THEN pr.muted_until END AS muted_until, "
                 + "COALESCE(pr.muted_until = 'infinity'::timestamptz, false) AS muted_forever, "
-                + "COALESCE(pr.hidden_until_seq IS NOT NULL AND c.last_message_seq <= pr.hidden_until_seq, false) AS hidden, c.last_message_at"));
+                + "COALESCE(pr.hidden_until_seq IS NOT NULL AND c.last_message_seq <= pr.hidden_until_seq, false) AS hidden, " + LastMessageAt + " AS last_message_at"));
         }
 
         if (unreadFilter)
@@ -84,7 +84,7 @@ internal static class ConversationListSql
 
         inner.Append("\n WHERE m.org_id = $1 AND m.account_id = $2 AND m.left_at IS NULL AND c.kind <> 'thread' AND ");
         inner.Append(shape.Archived ? "c.archived_at IS NOT NULL" : "c.archived_at IS NULL");
-        inner.Append(" AND (COALESCE(c.last_message_at, c.created_at), c.id) < ($3, $4)");
+        inner.Append(" AND (" + SortAt + ", c.id) < ($3, $4)");
         if (shape.HasKind)
         {
             inner.Append(CultureInfoless(" AND c.kind = $", kind, string.Empty));
@@ -131,7 +131,7 @@ internal static class ConversationListSql
             core = $"""
                 SELECT p.id, p.kind, p.name, p.created_at, p.sort_at, p.last_read_seq, p.version, unread.n{prefsOf("p")}
                 FROM ({inner}
-                 LIMIT {MaxMemberships}) AS p
+                 LIMIT {MaxMemberships}) AS p{HistoryBoundarySql.BoundLateral("p", "p.last_read_seq", 6, shape.Limited)}
                 CROSS JOIN LATERAL ({UnreadCount}) AS unread
                 WHERE unread.n > 0
                 ORDER BY p.sort_at DESC, p.id DESC
@@ -149,7 +149,7 @@ internal static class ConversationListSql
                      LIMIT $5) AS page
                     LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = page.id
                     ORDER BY page.sort_at DESC, page.id DESC
-                    LIMIT $5) AS p
+                    LIMIT $5) AS p{HistoryBoundarySql.BoundLateral("p", "p.last_read_seq", 6, shape.Limited)}
                 CROSS JOIN LATERAL ({UnreadCount}) AS unread
                 ORDER BY p.sort_at DESC, p.id DESC
                 """;
@@ -159,7 +159,7 @@ internal static class ConversationListSql
         // messages_unread_idx) per page row, inside the same statement.
         if (shape.Prefs)
         {
-            core = $"SELECT w.*, pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{PreviewLateral} ORDER BY w.sort_at DESC, w.id DESC";
+            core = $"SELECT w.*, pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{HistoryBoundarySql.BoundLateral("w", "0", 6, shape.Limited)}{PreviewLateral} ORDER BY w.sort_at DESC, w.id DESC";
         }
 
         var sql = shape.Participants
@@ -179,7 +179,7 @@ internal static class ConversationListSql
             FROM (
                 SELECT m.id, m.seq, m.author_account_id, m.text, m.broadcast_of_message_id
                 FROM messaging.messages m
-                WHERE m.conversation_id = w.id AND m.deleted_at IS NULL
+                WHERE m.conversation_id = w.id AND m.deleted_at IS NULL AND m.seq >= bnd.vfs
                 ORDER BY m.seq DESC
                 LIMIT 50) AS x
             LEFT JOIN messaging.messages b ON b.id = x.broadcast_of_message_id
@@ -188,15 +188,22 @@ internal static class ConversationListSql
             LIMIT 1) AS pv ON true
         """;
 
-    // The unread count, capped at 100 (docs/adr/0011): runs only when the newest message is after the read position, on messages_unread_idx.
+    // The unread count, capped at 100 (docs/adr/0011): runs only when the newest message is after the read position, on messages_unread_idx. It starts after
+    // bnd.count_from, GREATEST(read position, plan boundary - 1) (docs/contracts/phase-2.md, flow 12, "Unread counts").
     private const string UnreadCount = """
         SELECT count(*)::integer AS n FROM (
             SELECT 1 FROM messaging.messages x
-            WHERE x.conversation_id = p.id AND x.seq > p.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2
+            WHERE x.conversation_id = p.id AND x.seq > bnd.count_from AND x.deleted_at IS NULL AND x.author_account_id <> $2
             ORDER BY x.seq
             LIMIT 100) AS capped
-        WHERE p.last_message_seq > p.last_read_seq
+        WHERE p.last_message_seq > bnd.count_from
         """;
+
+    // The sort key and lastMessageAt come from the newest visible message (docs/contracts/phase-2.md, flow 12): when the newest message is older than the
+    // visible-from moment ($6) every message is hidden, so the row sorts by its creation and has no lastMessageAt. With $6 null both are as before.
+    private const string SortAt = "CASE WHEN c.last_message_at < $6 THEN c.created_at ELSE COALESCE(c.last_message_at, c.created_at) END";
+
+    private const string LastMessageAt = "CASE WHEN c.last_message_at < $6 THEN NULL ELSE c.last_message_at END";
 
     // Text with parameter numbers written in: "head" + $number + "tail" (+ number + tail ...), never a value from a request.
     private static string CultureInfoless(string head, int number, string tail) =>

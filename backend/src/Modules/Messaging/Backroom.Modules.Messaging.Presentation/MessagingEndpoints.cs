@@ -367,7 +367,7 @@ public static partial class MessagingEndpoints
             : result.ToHttpResult(page => TypedResults.Ok(new SyncDeltaResponse(
                 page.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 [.. page.Activity.Select(row => new SyncActivityResponse(row.FeedSeq, row.Kind, row.ConversationId, row.MessageId, row.ActorAccountId, row.CreatedAt))],
-                [.. page.Conversations.Select(item => new SyncConversationResponse(item.Id, item.Kind, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState), ToResponse(item.Prefs)))],
+                [.. page.Conversations.Select(item => new SyncConversationResponse(item.Id, item.Kind, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState), ToResponse(item.Prefs), ToBoundary(item.Boundary)))],
                 page.Next,
                 page.Cursor,
                 page.Flags.Pending,
@@ -386,7 +386,7 @@ public static partial class MessagingEndpoints
                 page.Cursor,
                 [.. page.Conversations.Select(item => new SnapshotConversationResponse(
                     item.Id, item.Kind, item.Name, item.CreatedAt, item.ChangeSeq, item.LastMessageSeq, item.Archived, ToResponse(item.ReadState), item.ParticipantAccountIds,
-                    ToResponse(item.Prefs)))],
+                    ToResponse(item.Prefs), ToBoundary(item.Boundary)))],
                 page.Next,
                 page.FollowedThreads is null
                     ? null
@@ -462,14 +462,18 @@ public static partial class MessagingEndpoints
             return IsEpochUnconfirmed(aroundResult)
                 ? EpochUnconfirmed(httpContext)
                 : aroundResult.ToHttpResult(page => TypedResults.Ok(new MessagesAroundResponse(
-                    [.. page.Messages.Select(ToResponse)], page.Before, page.After, new MessageAnchorResponse(page.Anchor.Id, page.Anchor.Seq), page.Epoch)));
+                    [.. page.Messages.Select(ToResponse)], page.Before, page.After, new MessageAnchorResponse(page.Anchor.Id, page.Anchor.Seq), page.Epoch, ToBoundary(page.Boundary))));
         }
 
         var result = await messages.ListAsync(account.AccountId, conversationId, epoch, before, after, changedAfter, limit, cancellationToken);
         return IsEpochUnconfirmed(result)
             ? EpochUnconfirmed(httpContext)
-            : result.ToHttpResult(page => TypedResults.Ok(new MessagesResponse([.. page.Messages.Select(ToResponse)], page.Next, page.Epoch)));
+            : result.ToHttpResult(page => TypedResults.Ok(new MessagesResponse(
+                [.. page.Messages.Select(ToResponse)], page.Next, page.Epoch, ToBoundary(page.Boundary), page.BoundaryReached ? true : null)));
     }
+
+    private static HistoryBoundaryResponse? ToBoundary(Backroom.Modules.Messaging.Application.History.HistoryBoundary? boundary) =>
+        boundary is null ? null : new HistoryBoundaryResponse(boundary.VisibleFrom, boundary.VisibleFromSeq, Backroom.Modules.Messaging.Application.History.HistoryBoundary.PlanReason);
 
     private static async Task<IResult> SendMessageAsync(
         Guid conversationId, SendMessageRequest request, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken)
@@ -644,7 +648,7 @@ public static partial class MessagingEndpoints
 
     private static ForwardResponse? ToForward(ForwardView? view) => view is null
         ? null
-        : new(new ForwardSourceResponse(view.SourceKind, view.SourceName), view.Deleted, view.OriginalMessageId, view.OriginalConversationId, view.ThreadId, view.RootMessageId, view.AuthorAccountId, view.Blocks, view.Text, view.CreatedAt);
+        : new(new ForwardSourceResponse(view.SourceKind, view.SourceName), view.Deleted, view.OriginalMessageId, view.OriginalConversationId, view.ThreadId, view.RootMessageId, view.AuthorAccountId, view.Blocks, view.Text, view.CreatedAt, view.Hidden ? true : null);
 
     private static BroadcastOfResponse? ToBroadcast(BroadcastReference? reference) =>
         reference is null ? null : new(reference.MessageId, reference.ThreadId, reference.RootMessageId);

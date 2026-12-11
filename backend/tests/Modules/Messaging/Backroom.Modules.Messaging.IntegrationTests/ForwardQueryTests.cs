@@ -11,7 +11,7 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 [Collection(CellCollection.Name)]
 public sealed class ForwardQueryTests(PostgresDatabase database, KeycloakRealm keycloak) : ForwardingTestBase(database, keycloak)
 {
-    private const string OriginsSqlName = "ForwardOriginsSql";
+    private const string OriginsSqlName = "s_forwardOriginsSql";
 
     [Fact]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The statement is a constant of the store under test, never user input.")]
@@ -54,12 +54,13 @@ public sealed class ForwardQueryTests(PostgresDatabase database, KeycloakRealm k
             var sql = (string)typeof(Backroom.Modules.Messaging.Infrastructure.MessagingModule).Assembly
                 .GetType("Backroom.Modules.Messaging.Infrastructure.MessageStore")!
                 .GetField(OriginsSqlName, BindingFlags.NonPublic | BindingFlags.Static)!
-                .GetRawConstantValue()!;
+                .GetValue(null)!;
             var plan = new List<string>();
             await using (var command = new NpgsqlCommand("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) " + sql, connection))
             {
                 command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. ids] });
                 command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = bob });
+                command.Parameters.Add(Backroom.Modules.Messaging.Infrastructure.SyncStore.VisibleFromParameter(DateTimeOffset.UtcNow.AddDays(-14)));
                 await using var reader = await command.ExecuteReaderAsync(CancellationToken);
                 while (await reader.ReadAsync(CancellationToken))
                 {

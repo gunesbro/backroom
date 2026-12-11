@@ -425,7 +425,8 @@ internal sealed partial class MessageService
     {
         if (await messages.FindHeadAsync(messageId, cancellationToken) is not { Deleted: false } head
             || !string.Equals(head.Kind, MessageKinds.Poll, StringComparison.Ordinal)
-            || await conversations.FindAsync(OrganizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } access)
+            || await conversations.FindAsync(OrganizationId, head.ConversationId, accountId, cancellationToken) is not { CanRead: true } access
+            || await IsHiddenAsync(head, cancellationToken))
         {
             return null;
         }

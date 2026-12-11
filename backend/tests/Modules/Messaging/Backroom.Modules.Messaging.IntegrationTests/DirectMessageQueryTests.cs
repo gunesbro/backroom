@@ -81,6 +81,7 @@ public sealed class DirectMessageQueryTests(PostgresDatabase database, KeycloakR
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MaxValue });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
+        command.Parameters.Add(SyncStore.VisibleFromParameter(null));
         var output = new StringBuilder();
         var rows = 0;
         var withParticipants = 0;

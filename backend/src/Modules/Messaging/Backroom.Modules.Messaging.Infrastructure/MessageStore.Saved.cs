@@ -166,11 +166,11 @@ internal sealed partial class MessageStore : ISavedStore
         while (await reader.ReadAsync(cancellationToken))
         {
             var entry = Read(reader);
-            var savedAt = reader.GetFieldValue<DateTimeOffset>(28);
-            DateTimeOffset? remindAt = reader.IsDBNull(29) ? null : reader.GetFieldValue<DateTimeOffset>(29);
-            Guid? threadId = reader.IsDBNull(31) ? null : reader.GetGuid(31);
+            var savedAt = reader.GetFieldValue<DateTimeOffset>(29);
+            DateTimeOffset? remindAt = reader.IsDBNull(30) ? null : reader.GetFieldValue<DateTimeOffset>(30);
+            Guid? threadId = reader.IsDBNull(32) ? null : reader.GetGuid(32);
             // A message of the list carries its own saved state: the page needs no second statement for it.
-            items.Add(new SavedItem(entry with { Saved = new SavedState(remindAt) }, reader.GetGuid(30), threadId, savedAt, remindAt));
+            items.Add(new SavedItem(entry with { Saved = new SavedState(remindAt) }, reader.GetGuid(31), threadId, savedAt, remindAt));
         }
 
         return items;

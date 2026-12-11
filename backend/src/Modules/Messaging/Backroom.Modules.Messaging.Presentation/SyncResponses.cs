@@ -14,7 +14,7 @@ public sealed record SyncActivityResponse(
 /// <summary>The person's read state in sync: the position, the version, the highest position their automatic reads reported and the unread count (capped at 100).</summary>
 public sealed record SyncReadStateResponse(long LastReadSeq, long Version, long SeenSeq, int UnreadCount);
 
-/// <summary>The compact state of a conversation the person is in (the delta's second phase).</summary>
+/// <summary>The compact state of a conversation the person is in (the delta's second phase); <c>HistoryBoundary</c> when the plan hides older messages.</summary>
 public sealed record SyncConversationResponse(
     Guid ConversationId,
     string Kind,
@@ -22,7 +22,8 @@ public sealed record SyncConversationResponse(
     long LastMessageSeq,
     bool Archived,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SyncReadStateResponse? ReadState = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PrefsResponse? Prefs = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PrefsResponse? Prefs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HistoryBoundaryResponse? HistoryBoundary = null);
 
 /// <summary>A page of the delta; <paramref name="Cursor"/> is set on the last page only.</summary>
 public sealed record SyncDeltaResponse(
@@ -35,7 +36,7 @@ public sealed record SyncDeltaResponse(
     bool Degraded,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SectionResponse>? Sections = null);
 
-/// <summary>A conversation in the snapshot: the item of the conversation list plus its counters and the archive flag.</summary>
+/// <summary>A conversation in the snapshot: the item of the conversation list plus its counters, the archive flag and, when the plan hides older messages, the boundary.</summary>
 public sealed record SnapshotConversationResponse(
     Guid Id,
     string Kind,
@@ -46,7 +47,8 @@ public sealed record SnapshotConversationResponse(
     bool Archived,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SyncReadStateResponse? ReadState = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<Guid>? ParticipantAccountIds = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PrefsResponse? Prefs = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PrefsResponse? Prefs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HistoryBoundaryResponse? HistoryBoundary = null);
 
 /// <summary>A mention of the person after their read position.</summary>
 public sealed record OpenMentionResponse(Guid ConversationId, Guid MessageId, long Seq);

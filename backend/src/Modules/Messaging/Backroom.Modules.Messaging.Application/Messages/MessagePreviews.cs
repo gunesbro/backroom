@@ -3,8 +3,11 @@ using Backroom.Modules.Messaging.Contracts;
 
 namespace Backroom.Modules.Messaging.Application.Messages;
 
-/// <summary>Previews for other modules: one query for the messages, one read check per distinct conversation.</summary>
-internal sealed class MessagePreviews(IMessageStore messages, IConversationStore conversations) : IMessagePreviews
+/// <summary>
+/// Previews for other modules: one query for the messages, one read check per distinct conversation. A message the plan hides has no preview (docs/contracts/phase-2.md,
+/// flow 12: no notification shows hidden content); its conversation's boundary comes from the node's cache (at most one probe per distinct conversation).
+/// </summary>
+internal sealed class MessagePreviews(IMessageStore messages, IConversationStore conversations, History.HistoryBoundaries boundaries) : IMessagePreviews
 {
     public async Task<IReadOnlyDictionary<Guid, string>> ReadAsync(
         Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> messageIds, int maxLength, CancellationToken cancellationToken)
@@ -28,7 +31,7 @@ internal sealed class MessagePreviews(IMessageStore messages, IConversationStore
                 canRead[message.ConversationId] = allowed;
             }
 
-            if (allowed)
+            if (allowed && !await boundaries.HidesAsync(message.ConversationId, message.Seq, cancellationToken))
             {
                 result[message.Id] = MessageQuote.Truncate(message.Text, maxLength);
             }

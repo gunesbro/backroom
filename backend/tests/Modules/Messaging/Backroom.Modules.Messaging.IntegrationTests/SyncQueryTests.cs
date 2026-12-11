@@ -67,11 +67,13 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
         {
             command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Empty });
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 501 });
+            command.Parameters.Add(SyncStore.VisibleFromParameter(null));
         });
         var mentionsPlan = await PlanAsync(organizationId, reader, SyncStore.OpenMentionsSql, command =>
         {
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 5000 });
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 500 });
+            command.Parameters.Add(SyncStore.VisibleFromParameter(null));
         });
         var flagsPlan = await PlanAsync(organizationId, reader, SyncStore.FlagsSql, command =>
         {
@@ -86,6 +88,26 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
         conversationsPlan.Should().Contain("messages_unread_idx").And.NotContain("Seq Scan on messages");
         mentionsPlan.Should().Contain("message_mentions_account_idx").And.NotContain("Seq Scan on messages");
         flagsPlan.Should().Contain("feed_pending_created_idx").And.NotContain("Seq Scan");
+
+        // Under a 14-day plan limit (about half of each history hidden; docs/contracts/phase-2.md, "Server details (step 20, history boundary)"):
+        // the boundary is one probe of messages_conversation_created_idx per conversation, the counts and mentions keep their indexes.
+        var visibleFrom = DateTimeOffset.UtcNow.AddDays(-14);
+        var limitedConversationsPlan = await PlanAsync(organizationId, reader, SyncStore.ReadStateOrdered, command =>
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Empty });
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 501 });
+            command.Parameters.Add(SyncStore.VisibleFromParameter(visibleFrom));
+        });
+        var limitedMentionsPlan = await PlanAsync(organizationId, reader, SyncStore.OpenMentionsSql, command =>
+        {
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 5000 });
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 500 });
+            command.Parameters.Add(SyncStore.VisibleFromParameter(visibleFrom));
+        });
+        output?.WriteLine(limitedConversationsPlan);
+        output?.WriteLine(limitedMentionsPlan);
+        limitedConversationsPlan.Should().Contain("messages_conversation_created_idx").And.Contain("messages_unread_idx").And.NotContain("Seq Scan on messages");
+        limitedMentionsPlan.Should().Contain("message_mentions_account_idx").And.NotContain("Seq Scan on messages");
 
         // The budgets (p95): delta 150 ms, snapshot page 400 ms; doubled here so a busy machine does not make the test flaky.
         delta.P95.Should().BeLessThan(300, "the contract's p95 for a delta of 500 changes is 150 ms");
@@ -221,7 +243,7 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
             """
             INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
             SELECT gen_random_uuid(), $1, c.id, n, n, CASE WHEN n % 3 = 0 THEN $3 ELSE $2 END, gen_random_uuid(), 'seeded',
-                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - interval '1 day'
+                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - make_interval(hours => ($4 - n) * 24)
             FROM messaging.conversations c CROSS JOIN generate_series(1, $4) AS n
             WHERE c.org_id = $1 AND c.name LIKE 'c%'
             """,

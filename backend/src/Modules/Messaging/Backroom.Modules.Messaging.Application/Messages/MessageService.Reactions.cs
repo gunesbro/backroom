@@ -184,7 +184,7 @@ internal sealed partial class MessageService
             return entries;
         }
 
-        var origins = (await messages.ListForwardOriginsAsync(originals, accountId, cancellationToken)).ToDictionary(origin => origin.Id);
+        var origins = (await messages.ListForwardOriginsAsync(originals, accountId, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken)).ToDictionary(origin => origin.Id);
         return
         [
             .. entries.Select(entry => entry.ForwardOfMessageId is { } original

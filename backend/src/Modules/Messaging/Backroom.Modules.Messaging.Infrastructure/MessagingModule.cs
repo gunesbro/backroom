@@ -5,6 +5,7 @@ using Backroom.BuildingBlocks.Application.Identifiers;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Forwarding;
+using Backroom.Modules.Messaging.Application.History;
 using Backroom.Modules.Notifications.Contracts;
 using Backroom.Modules.Organization.Contracts;
 using Backroom.Modules.Presence.Contracts;
@@ -77,6 +78,10 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new SavedItemsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[SavedItemsFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new PollsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[PollsFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ScheduledMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ScheduledMessagesFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new PlanLimitsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[PlanLimitsFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton<HistoryBoundaryCache>();
+        services.TryAddScoped<IHistoryBoundaryStore, HistoryBoundaryStore>();
+        services.TryAddScoped<HistoryBoundaries>();
         services.TryAddScoped<IFeedStore, FeedStore>();
         services.TryAddScoped<IScheduledStore, ScheduledStore>();
         services.TryAddScoped<IAccountTimeZones, NoAccountTimeZones>();
@@ -96,6 +101,7 @@ public static class MessagingModule
         services.TryAddScoped<IReadStateStore, ReadStateStore>();
         services.TryAddScoped<IMessageFileAccess, MessageFileAccess>();
         services.TryAddScoped<IMessagePreviews, MessagePreviews>();
+        services.TryAddScoped<IPersonalDataSource, PersonalDataSource>();
         services.TryAddScoped<AfterCommitLiveEvents>();
         services.TryAddScoped<MembershipService>();
         services.TryAddScoped<ChannelService>();

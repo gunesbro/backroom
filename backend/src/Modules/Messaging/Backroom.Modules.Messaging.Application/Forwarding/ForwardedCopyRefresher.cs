@@ -47,7 +47,7 @@ internal sealed partial class ForwardedCopyRefresher(
         }
 
         // No reader: the live shape is the same for everyone, the link only for a public source.
-        var origin = await messages.ListForwardOriginsAsync([originalId], Guid.Empty, cancellationToken) is { Count: > 0 } origins ? origins[0] : null;
+        var origin = await messages.ListForwardOriginsAsync([originalId], Guid.Empty, visibleFrom: null, cancellationToken) is { Count: > 0 } origins ? origins[0] : null;
         var forward = ForwardLive.Of(ForwardView.ForLive(origin));
         var epoch = await cellEpoch.ConfirmedEpochAsync(cancellationToken) is { } confirmed ? confirmed.ToString(CultureInfo.InvariantCulture) : null;
         var at = timeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);

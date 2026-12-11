@@ -17,11 +17,11 @@ internal sealed record SyncReadState(long LastReadSeq, long Version, long SeenSe
 
 /// <summary>
 /// One open membership's conversation: the compact state of the delta and, with the name, the creation time and the participants, the item
-/// of the snapshot. <see cref="ReadState"/> is present only with <c>Features:ReadState</c>, <see cref="Prefs"/> only with <c>Features:SidebarPrefs</c>.
+/// of the snapshot. <see cref="ReadState"/> is present only with <c>Features:ReadState</c>, <see cref="Prefs"/> only with <c>Features:SidebarPrefs</c>. <see cref="Boundary"/> is the plan's history boundary (docs/contracts/phase-2.md, flow 12), <see langword="null"/> when nothing is hidden.
 /// </summary>
 internal sealed record SyncConversation(
     Guid Id, string Kind, string? Name, DateTimeOffset CreatedAt, long ChangeSeq, long LastMessageSeq, bool Archived,
-    SyncReadState? ReadState, IReadOnlyList<Guid>? ParticipantAccountIds, ConversationPrefs? Prefs = null);
+    SyncReadState? ReadState, IReadOnlyList<Guid>? ParticipantAccountIds, ConversationPrefs? Prefs = null, History.HistoryBoundary? Boundary = null);
 
 /// <summary>A mention of the person that is still after their read position, read from the source tables.</summary>
 internal sealed record OpenMention(Guid ConversationId, Guid MessageId, long Seq);

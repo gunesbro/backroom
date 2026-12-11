@@ -1,5 +1,6 @@
 using Npgsql;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
+using Backroom.Modules.Messaging.Application.History;
 using Backroom.Modules.Messaging.Application.Sync;
 
 namespace Backroom.Modules.Messaging.Infrastructure;
@@ -43,13 +44,16 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
         LIMIT $4
         """;
 
-    private const string PlainTail = ") AS q ORDER BY q.id";
+    // The plan's boundary of each row ($5, null when nothing is hidden): HistoryBoundarySql.BoundLateral, one probe per row of the page, and only in the
+    // statements for a limited organization (the unlimited ones fold the lateral away).
+    private static string PlainTail(bool limited) => ") AS q" + HistoryBoundarySql.BoundLateral("q", "0", 5, limited) + " ORDER BY q.id";
 
     // The same walk, then for the rows of the page only the read state (no row: the position where the membership started) and the unread count,
     // capped at 100, exactly as the conversation list does (ConversationStore.ListWithReadStateSql): the read position is an output column of a
     // limited subquery so that it goes into the index condition under row-level security.
-    private const string ReadStateSql = """
-        SELECT p.id, p.kind, p.name, p.created_at, p.change_seq, p.last_message_seq, p.archived, p.last_read_seq, p.version, p.seen_seq, unread.n
+    // The count starts after GREATEST(read position, boundary - 1) (docs/contracts/phase-2.md, flow 12, "Unread counts").
+    private static string ReadStateSql(bool limited) => """
+        SELECT p.id, p.kind, p.name, p.created_at, p.change_seq, p.last_message_seq, p.archived, p.last_read_seq, p.version, p.seen_seq, unread.n, bnd.vfs
         FROM (
             SELECT page.id, page.kind, page.name, page.created_at, page.change_seq, page.last_message_seq, page.archived,
                 COALESCE(r.last_read_seq, page.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version, COALESCE(r.seen_seq, 0) AS seen_seq
@@ -60,30 +64,45 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
             LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = page.id
             ORDER BY page.id
             LIMIT $4) AS p
+        """ + HistoryBoundarySql.BoundLateral("p", "p.last_read_seq", 5, limited) + """
+
         CROSS JOIN LATERAL (
             SELECT count(*)::integer AS n FROM (
                 SELECT 1 FROM messaging.messages x
-                WHERE x.conversation_id = p.id AND x.seq > p.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2
+                WHERE x.conversation_id = p.id AND x.seq > bnd.count_from AND x.deleted_at IS NULL AND x.author_account_id <> $2
                 ORDER BY x.seq
                 LIMIT 100) AS capped
-            WHERE p.last_message_seq > p.last_read_seq) AS unread
+            WHERE p.last_message_seq > bnd.count_from) AS unread
         """;
 
-    private const string PlainSql = "SELECT q.id, q.kind, q.name, q.created_at, q.change_seq, q.last_message_seq, q.archived FROM (" + PageSql + PlainTail;
+    private static string PlainSql(bool limited) =>
+        "SELECT q.id, q.kind, q.name, q.created_at, q.change_seq, q.last_message_seq, q.archived, bnd.vfs FROM (" + PageSql + PlainTail(limited);
 
-    private const string ReadStateWithParticipantsSql =
-        "SELECT q.*, parts.ids FROM (" + ReadStateSql + ") AS q" + ConversationStore.ParticipantsLateral + " ORDER BY q.id";
+    private static string ReadStateWithParticipantsSql(bool limited) =>
+        "SELECT q.*, parts.ids FROM (" + ReadStateSql(limited) + ") AS q" + ConversationStore.ParticipantsLateral + " ORDER BY q.id";
 
-    private const string PlainWithParticipantsSql =
-        "SELECT q.id, q.kind, q.name, q.created_at, q.change_seq, q.last_message_seq, q.archived, parts.ids FROM (" + PageSql + ") AS q"
-        + ConversationStore.ParticipantsLateral + " ORDER BY q.id";
+    private static string PlainWithParticipantsSql(bool limited) =>
+        "SELECT q.id, q.kind, q.name, q.created_at, q.change_seq, q.last_message_seq, q.archived, bnd.vfs, parts.ids FROM (" + PageSql + ") AS q"
+        + HistoryBoundarySql.BoundLateral("q", "0", 5, limited) + ConversationStore.ParticipantsLateral + " ORDER BY q.id";
 
-    internal const string ReadStateOrdered = ReadStateSql + " ORDER BY p.id";
+    /// <summary>The read-state statement for a limited organization (the probe included) and for an unlimited one.</summary>
+    internal static readonly string ReadStateOrdered = ReadStateSql(limited: true) + " ORDER BY p.id";
+
+    internal static readonly string ReadStateOrderedUnlimited = ReadStateSql(limited: false) + " ORDER BY p.id";
+
+    // The eight statements of ListConversationsAsync, by (read state, participants, limited).
+    private static readonly string[] s_conversationStatements =
+    [
+        PlainSql(false), PlainSql(true), PlainWithParticipantsSql(false), PlainWithParticipantsSql(true),
+        ReadStateOrderedUnlimited, ReadStateOrdered, ReadStateWithParticipantsSql(false), ReadStateWithParticipantsSql(true),
+    ];
 
     // The person's newest mentions by message id (UUIDv7: time order; message_mentions_account_idx), then each message by primary key, its
     // conversation, the parent of a thread, the read position (the state row; a membership's start; 0 for a reader who never joined) and the
     // read rule (a public channel, or an open membership; a thread by its parent), in that bounded set only. Deleted messages have no mention row.
-    internal const string OpenMentionsSql = """
+    // A mention below its conversation's plan boundary ($5, null when nothing is hidden) is left out: the probe is the costliest condition, so the
+    // planner checks it last, for the rows the others kept.
+    internal static readonly string OpenMentionsSql = """
         SELECT x.conversation_id, x.id, x.seq
         FROM (
             SELECT mm.message_id FROM messaging.message_mentions mm
@@ -96,6 +115,9 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
         LEFT JOIN messaging.conversation_members own ON own.org_id = c.org_id AND own.conversation_id = c.id AND own.account_id = $2
         LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = c.id
         WHERE x.seq > COALESCE(r.last_read_seq, own.joined_seq, 0)
+          AND x.seq >=
+        """ + HistoryBoundarySql.VisibleFromSeq("c", 5) + """
+
           AND (c.kind <> 'thread' OR par.id IS NOT NULL)
           AND (COALESCE(par.kind, c.kind) = 'public_channel'
             OR (par.id IS NULL AND own.account_id IS NOT NULL AND own.left_at IS NULL)
@@ -160,21 +182,17 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
         return found;
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "One of the class's fixed statements; every value is a parameter.")]
     public async Task<IReadOnlyList<SyncConversation>> ListConversationsAsync(
-        Guid organizationId, Guid accountId, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+        Guid organizationId, Guid accountId, Guid afterId, int count, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken)
     {
-        var sql = (withReadState, withParticipants) switch
-        {
-            (true, true) => ReadStateWithParticipantsSql,
-            (true, false) => ReadStateOrdered,
-            (false, true) => PlainWithParticipantsSql,
-            (false, false) => PlainSql,
-        };
+        var sql = s_conversationStatements[(withReadState ? 4 : 0) + (withParticipants ? 2 : 0) + (visibleFrom is null ? 0 : 1)];
         await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = afterId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        command.Parameters.Add(VisibleFromParameter(visibleFrom));
         var found = new List<SyncConversation>(Math.Min(count, 501));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -194,20 +212,23 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
                 reader.GetGuid(0), kind, reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetFieldValue<DateTimeOffset>(3),
                 reader.GetInt64(4), reader.GetInt64(5), reader.GetBoolean(6),
                 withReadState ? new SyncReadState(reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetInt32(10)) : null,
-                participants));
+                participants,
+                Boundary: visibleFrom is { } at ? new HistoryBoundary(at, reader.GetInt64(withReadState ? 11 : 7), HiddenExist: false) : null));
         }
 
         return found;
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The class's fixed statement; every value is a parameter.")]
     public async Task<IReadOnlyList<OpenMention>> ListOpenMentionsAsync(
-        Guid organizationId, Guid accountId, int scanLimit, int count, CancellationToken cancellationToken)
+        Guid organizationId, Guid accountId, int scanLimit, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(OpenMentionsSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = scanLimit });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        command.Parameters.Add(VisibleFromParameter(visibleFrom));
         var found = new List<OpenMention>(Math.Min(count, 501));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -217,6 +238,10 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
 
         return found;
     }
+
+    /// <summary>The visible-from moment as a <c>timestamptz</c> parameter; null when nothing is hidden (the probe then does not run).</summary>
+    internal static NpgsqlParameter VisibleFromParameter(DateTimeOffset? visibleFrom) =>
+        new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz, Value = visibleFrom is { } at ? at : DBNull.Value };
 
     public async Task<SyncFlags> GetFlagsAsync(Guid organizationId, DateTimeOffset now, CancellationToken cancellationToken)
     {
