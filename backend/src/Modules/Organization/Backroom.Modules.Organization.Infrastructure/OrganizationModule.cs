@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.BuildingBlocks.Infrastructure.Messaging;
@@ -63,6 +64,7 @@ public static class OrganizationModule
         services.TryAddSingleton<InvitationKeyRing>();
         services.TryAddSingleton<IInvitationCodeIssuer, InvitationCodeIssuer>();
         services.TryAddScoped<IInvitationStore, InvitationStore>();
+        services.TryAddScoped<AfterCommitActions>();
         services.TryAddScoped<InvitationSendLimits>();
         services.TryAddScoped<InvitationCreation>();
         services.TryAddScoped<InvitationManagement>();

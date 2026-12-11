@@ -160,6 +160,10 @@ public sealed class OpsOrganizationLimitsTests(PostgresDatabase database, Keyclo
     [InlineData("null")]
     [InlineData("""{"visibleHistoryDays":"many","fileQuotaBytes":null}""")]
     [InlineData("""{"visibleHistoryDays":1.5,"fileQuotaBytes":null}""")]
+    [InlineData("""{"visibleHistoryDays":99999999999,"fileQuotaBytes":null}""")]
+    [InlineData("""{"visibleHistoryDays":null,"fileQuotaBytes":"big"}""")]
+    [InlineData("not json")]
+    [InlineData("[]")]
     public async Task SetLimits_WithAMissingOrMalformedBody_IsBadRequestAndChangesNothingAsync(string body)
     {
         var (organizationId, _) = await AddOrganizationAsync("active");
@@ -167,6 +171,7 @@ public sealed class OpsOrganizationLimitsTests(PostgresDatabase database, Keyclo
         using var response = await PutAsync(organizationId, body, Token(opsRole: true, otp: true, Guid.CreateVersion7()));
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadFromJsonAsync<JsonElement>(CancellationToken)).GetProperty("code").GetString().Should().Be("directory.limits_invalid");
         (await StoredAsync(organizationId)).Version.Should().Be(0L);
     }
 
@@ -207,6 +212,7 @@ public sealed class OpsOrganizationLimitsTests(PostgresDatabase database, Keyclo
         using var response = await client.SendAsync(request, CancellationToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await response.Content.ReadFromJsonAsync<JsonElement>(CancellationToken)).GetProperty("code").GetString().Should().Be("directory.organization_not_found");
     }
 
     [Fact]

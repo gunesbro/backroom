@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
@@ -50,6 +51,7 @@ internal sealed partial class FullSyncLimits(IServiceScopeFactory scopes, ILogge
                 if (result.IsSuccess)
                 {
                     await session.CommitAsync(cancellationToken);
+                    await (scope.ServiceProvider.GetService<AfterCommitActions>()?.RunAsync(cancellationToken) ?? Task.CompletedTask);
                     applied++;
                 }
                 else if (result.Error.Kind != ErrorKind.NotFound)

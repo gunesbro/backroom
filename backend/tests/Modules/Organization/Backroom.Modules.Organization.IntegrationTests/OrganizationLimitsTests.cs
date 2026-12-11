@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
+using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Application.Persistence;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
@@ -102,13 +103,51 @@ public sealed class OrganizationLimitsTests(PostgresDatabase database, KeycloakR
         events.Should().ContainSingle();
         var payload = events[0].Payload.AsObject();
         payload.Select(property => property.Key).Should().BeEquivalentTo(
-            ["event_id", "org_id", "occurred_at", "visible_history_days", "file_quota_bytes", "version", "actor"],
+            ["event_id", "org_id", "occurred_at", "visible_history_days", "file_quota_bytes", "version", "history_changed", "actor"],
             "the event carries the limits and no visible-from moment (it is computed) and no operator identity");
         payload["org_id"]!.GetValue<Guid>().Should().Be(organizationId);
         payload["visible_history_days"]!.GetValue<int>().Should().Be(30);
         payload["file_quota_bytes"].Should().BeNull();
         payload["version"]!.GetValue<long>().Should().Be(3);
         payload["actor"]!.GetValue<string>().Should().Be("operations");
+    }
+
+    [Theory]
+    [InlineData(null, null, 14, null, true)]
+    [InlineData(14, 1000L, 14, 5000L, false)]
+    [InlineData(14, null, 30, null, true)]
+    [InlineData(14, null, null, null, true)]
+    [InlineData(null, 1000L, null, null, false)]
+    public async Task Apply_Event_SaysWhetherTheVisibleHistoryChangedAsync(int? oldDays, long? oldBytes, int? newDays, long? newBytes, bool historyChanged)
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        (await ApplyAsync(organizationId, new PlanLimits(oldDays, oldBytes), version: 1)).IsSuccess.Should().BeTrue();
+
+        (await ApplyAsync(organizationId, new PlanLimits(newDays, newBytes), version: 2)).IsSuccess.Should().BeTrue();
+
+        var events = (await OutboxAsync(organizationId)).Where(entry => entry.Type == OrganizationLimitsChangedEvent.EventType).ToList();
+        events.Should().HaveCount(2);
+        events[1].Payload["history_changed"]!.GetValue<bool>().Should().Be(historyChanged, "only a change of the visible days moves the boundary clients must resync for");
+    }
+
+    [Fact]
+    public async Task Apply_TheCachedCopy_IsDroppedOnlyAfterTheCommitAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        (await GetLimitsAsync(organizationId, Alice)).Dispose();
+        var cache = _cell.Services.GetRequiredService<OrganizationLimitsCache>();
+        cache.TryGet(organizationId, out _).Should().BeTrue();
+
+        await using var scope = _cell.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<OrganizationContext>().Enter(organizationId);
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+        await unitOfWork.BeginAsync(CancellationToken);
+        (await scope.ServiceProvider.GetRequiredService<IOrganizationLimitsApplication>().ApplyAsync(new PlanLimits(7, null), 1, CancellationToken)).IsSuccess.Should().BeTrue();
+        cache.TryGet(organizationId, out _).Should().BeTrue("the change is not committed yet");
+        await unitOfWork.CommitAsync(CancellationToken);
+        await scope.ServiceProvider.GetRequiredService<AfterCommitActions>().RunAsync(CancellationToken);
+
+        cache.TryGet(organizationId, out _).Should().BeFalse();
     }
 
     [Theory]
@@ -332,6 +371,7 @@ public sealed class OrganizationLimitsTests(PostgresDatabase database, KeycloakR
         if (result.IsSuccess)
         {
             await unitOfWork.CommitAsync(CancellationToken);
+            await scope.ServiceProvider.GetRequiredService<AfterCommitActions>().RunAsync(CancellationToken);
         }
         else
         {

@@ -18,6 +18,11 @@ internal sealed partial class OrganizationLimitsChangedConsumer(
     public Task HandleAsync(OrganizationLimitsChangedEvent integrationEvent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(integrationEvent);
+        if (!integrationEvent.HistoryChanged)
+        {
+            return Task.CompletedTask;
+        }
+
         var visibleFrom = integrationEvent.VisibleHistoryDays is { } days ? timeProvider.GetUtcNow().AddDays(-days) : (DateTimeOffset?)null;
         var payload = new HistoryBoundaryChangedPayload(integrationEvent.OrgId, visibleFrom);
         afterCommit.Add(token => PublishAsync(payload, token));

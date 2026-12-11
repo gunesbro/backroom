@@ -5,6 +5,7 @@ using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.ControlPlane.Contracts.V1;
@@ -73,6 +74,7 @@ internal sealed partial class DownstreamReceiver(IServiceScopeFactory scopes, Ti
             }
 
             await session.CommitAsync(cancellationToken);
+            await (services.GetService<AfterCommitActions>()?.RunAsync(cancellationToken) ?? Task.CompletedTask);
             return (null, false);
         }
         catch (LinkMessageRejectedException rejection)

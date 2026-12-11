@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -123,7 +124,8 @@ public static class CellManagementEndpoints
 
     private const string SetLimitsAction = "ops.organizations.limits.set";
 
-    private static readonly Error s_limitsMissing = Error.Validation("directory.limits_invalid", "The limits are missing.");
+    private static readonly Error s_limitsMissing = Error.Validation("directory.limits_invalid", "The visible history (1 to 3,650 days) or the file quota (above 0 bytes) is missing or not valid.");
+    private static readonly Error s_organizationNotFound = Error.NotFound("directory.organization_not_found", "The organization was not found.");
 
     private const string ListAction = "ops.cells.list";
 
@@ -167,7 +169,6 @@ public static class CellManagementEndpoints
 
     private static async Task<IResult> SetOrganizationLimitsAsync(
         string id,
-        OrganizationLimitsRequest? request,
         IOrganizationLimitsAdmin limits,
         ICurrentAccount account,
         OpsAudit audit,
@@ -179,10 +180,12 @@ public static class CellManagementEndpoints
         if (!Guid.TryParse(id, out var organizationId) || organizationId == Guid.Empty)
         {
             audit.Record(accountId, SetLimitsAction, OpsAudit.Invalid);
-            return TypedResults.NotFound();
+            return Result<OrganizationLimits>.Failure(s_organizationNotFound).ToHttpResult(_ => TypedResults.NoContent());
         }
 
-        // A missing body is as invalid as a limit out of range.
+        // Read here, not bound by the framework, so a body that is missing, not JSON or has a wrong type or an out of range number answers the
+        // contract code like a limit out of range does (the framework would send a bare 400).
+        var request = await ReadLimitsAsync(httpContext.Request, cancellationToken);
         var visibleHistoryDays = request?.VisibleHistoryDays;
         var fileQuotaBytes = request?.FileQuotaBytes;
         try
@@ -209,6 +212,18 @@ public static class CellManagementEndpoints
         {
             audit.RecordLimits(accountId, SetLimitsAction, OpsAudit.Failed, organizationId, visibleHistoryDays, fileQuotaBytes);
             throw;
+        }
+    }
+
+    private static async Task<OrganizationLimitsRequest?> ReadLimitsAsync(HttpRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonSerializer.DeserializeAsync<OrganizationLimitsRequest>(request.Body, JsonSerializerOptions.Web, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

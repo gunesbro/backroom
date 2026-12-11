@@ -51,7 +51,7 @@ public sealed class HistoryBoundaryTests(PostgresDatabase database, KeycloakReal
         var afterCommit = new AfterCommitActions();
         var consumer = Consumer(now, afterCommit);
 
-        await consumer.HandleAsync(new OrganizationLimitsChangedEvent(Guid.CreateVersion7(), organizationId, now, 14, 1000, 1), CancellationToken);
+        await consumer.HandleAsync(new OrganizationLimitsChangedEvent(Guid.CreateVersion7(), organizationId, now, 14, 1000, 1, true), CancellationToken);
         alice.HasUnreadHistoryBoundary.Should().BeFalse("nothing is sent before the unit of work has committed");
         await afterCommit.RunAsync(CancellationToken);
 
@@ -69,10 +69,28 @@ public sealed class HistoryBoundaryTests(PostgresDatabase database, KeycloakReal
         var afterCommit = new AfterCommitActions();
         var consumer = Consumer(DateTimeOffset.UtcNow, afterCommit);
 
-        await consumer.HandleAsync(new OrganizationLimitsChangedEvent(Guid.CreateVersion7(), organizationId, DateTimeOffset.UtcNow, null, 5, 2), CancellationToken);
+        await consumer.HandleAsync(new OrganizationLimitsChangedEvent(Guid.CreateVersion7(), organizationId, DateTimeOffset.UtcNow, null, 5, 2, true), CancellationToken);
         await afterCommit.RunAsync(CancellationToken);
 
         (await alice.NextHistoryBoundaryAsync()).VisibleFrom.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Consumer_ForAChangeThatLeavesTheVisibleHistoryAlone_PublishesNothingAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var alice = await ConnectAsync(NodeA, Alice);
+        await alice.SubscribeOrganizationAsync(organizationId);
+        var afterCommit = new AfterCommitActions();
+        var consumer = Consumer(DateTimeOffset.UtcNow, afterCommit);
+
+        await consumer.HandleAsync(new OrganizationLimitsChangedEvent(Guid.CreateVersion7(), organizationId, DateTimeOffset.UtcNow, 14, 5000, 3, false), CancellationToken);
+        await afterCommit.RunAsync(CancellationToken);
+        await consumer.HandleAsync(new OrganizationLimitsChangedEvent(Guid.CreateVersion7(), organizationId, DateTimeOffset.UtcNow, 14, 5000, 4, true), CancellationToken);
+        await afterCommit.RunAsync(CancellationToken);
+
+        (await alice.NextHistoryBoundaryAsync()).VisibleFrom.Should().NotBeNull("the first boundary message to arrive is the one of the change that moved it");
+        alice.HasUnreadHistoryBoundary.Should().BeFalse("a quota-only change sent nothing, so the one message is the only one");
     }
 
     [Fact]

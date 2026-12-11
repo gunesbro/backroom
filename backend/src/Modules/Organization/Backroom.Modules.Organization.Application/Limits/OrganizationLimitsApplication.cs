@@ -15,6 +15,7 @@ internal sealed partial class OrganizationLimitsApplication(
     IOrganizationLimitsStore store,
     OrganizationLimitsCache cache,
     IOutbox outbox,
+    AfterCommitActions afterCommit,
     IOrganizationContext context,
     TimeProvider timeProvider,
     ILogger<OrganizationLimitsApplication> logger) : IOrganizationLimitsApplication
@@ -37,7 +38,8 @@ internal sealed partial class OrganizationLimitsApplication(
             return Invalid;
         }
 
-        switch (await store.ApplyAsync(organizationId, limits, version, cancellationToken))
+        var applied = await store.ApplyAsync(organizationId, limits, version, cancellationToken);
+        switch (applied.Outcome)
         {
             case LimitsApplyOutcome.UnknownOrganization:
                 return NotFound;
@@ -48,10 +50,15 @@ internal sealed partial class OrganizationLimitsApplication(
 
         var now = timeProvider.GetUtcNow();
         await outbox.AddAsync(
-            new OrganizationLimitsChangedEvent(Guid.CreateVersion7(now), organizationId, now, limits.VisibleHistoryDays, limits.FileQuotaBytes, version),
+            new OrganizationLimitsChangedEvent(Guid.CreateVersion7(now), organizationId, now, limits.VisibleHistoryDays, limits.FileQuotaBytes, version, applied.HistoryChanged),
             cancellationToken);
-        // This node drops its copy; other nodes follow when theirs expires.
-        cache.Invalidate(organizationId);
+        // After the commit (a rolled-back change must not clear a copy that is still right, and a reader between the clear and the commit
+        // would cache the old values again). This node drops its copy; other nodes follow when theirs expires.
+        afterCommit.Add(_ =>
+        {
+            cache.Invalidate(organizationId);
+            return Task.CompletedTask;
+        });
         LogApplied(logger, organizationId, version);
         return Result.Success;
     }
