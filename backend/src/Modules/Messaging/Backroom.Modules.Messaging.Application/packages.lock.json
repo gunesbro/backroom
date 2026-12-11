@@ -25,6 +25,12 @@
       "backroom.buildingblocks.domain": {
         "type": "Project"
       },
+      "backroom.modules.files.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
+        }
+      },
       "backroom.modules.messaging.contracts": {
         "type": "Project",
         "dependencies": {

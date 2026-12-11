@@ -25,6 +25,9 @@ internal sealed class FakeConversationAccess : IConversationReadAccess
     public Task<bool> CanReadAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken) =>
         Task.FromResult(_allowed.Contains((conversationId, accountId)));
 
+    public Task<bool> IsPublicChannelAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
+
     public Task<bool> CanPostAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken) =>
         Task.FromResult(_allowed.Contains((conversationId, accountId)));
 

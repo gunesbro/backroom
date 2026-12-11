@@ -47,6 +47,7 @@ internal sealed partial class ForwardService(
     IMemberNames memberNames,
     TimeProvider timeProvider,
     Backroom.Modules.Messaging.Application.History.HistoryBoundaries boundaries,
+    Attachments.MessageAttachments attachmentLoader,
     ILogger<ForwardService> logger)
 {
     private static readonly Dictionary<Guid, string> s_noNames = [];
@@ -176,7 +177,8 @@ internal sealed partial class ForwardService(
         }
 
         var origin = FirstOrNull(await messages.ListForwardOriginsAsync([originalId], accountId, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken));
-        var liveForward = ForwardLive.Of(ForwardView.ForLive(origin));
+        var originalFiles = origin is { Deleted: false, Hidden: false } ? Attachments.MessageAttachments.ToLive(await attachmentLoader.OfAsync(originalId, cancellationToken)) : null;
+        var liveForward = ForwardLive.Of(ForwardView.ForLive(origin), originalFiles);
         var liveNote = noteJson is null ? null : StoredBlocks.ToLive(noteJson);
         var now = StoredTime.Now(timeProvider);
         var written = new Dictionary<Guid, ForwardedCopyRef>(fresh.Count);

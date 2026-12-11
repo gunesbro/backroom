@@ -22,7 +22,7 @@ Contracts: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (f
 - `ICellEpoch` (BuildingBlocks.Application): the cell's confirmed epoch, registered by `AddCellEpochFence` (control plane connector).
 - Integration events `messaging.conversation-created.v1`, `messaging.conversation-changed.v1`, `messaging.conversation-member-added.v1`, `messaging.conversation-member-removed.v1` (ids, the kind and a member count only; never a name).
 - Publishes `IConversationReadAccess` (Contracts): whether an account may read a conversation (an open public channel, or an open conversation it is a member of), used by Realtime's subscription check, `CanPostAsync` (read access, an open membership, not archived), used by Files' upload start, and `IsMemberAsync` (an open membership), used by Realtime's late-removal check.
-- Publishes `IMessageFileAccess` (Contracts): whether an account may read a message that carries a file, asked by Files on every download of an attached file. Until attachments (Phase 2 step 22) no message carries files, so it answers false.
+- Publishes `IMessageFileAccess` (Contracts): whether an account may read a message, or a live forwarded copy, that carries a file, asked by Files on every download of an attached file (step 22; a file whose message the plan boundary hides is refused). Also `IConversationReadAccess.IsPublicChannelAsync` (moderation of others' files in public channels only).
 
 ## Rules
 
@@ -117,7 +117,7 @@ Contracts: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (f
 - Rate limits (`MessageChangeRateLimitPolicy`): 30 edits and, separately, 30 deletes per account, organization and minute, `429 messaging.rate_limited` with `Retry-After`; in memory per instance, refused requests count. The host registers them with `AddMessagingEndpoints`.
 - Reads and the send answer carry `editedAt` (null for a message never edited and for tombstones).
 - New permission `messages.remove-others-public` (Owner, Admin) lives in Permissions (migration `AddMessagePermissions`).
-- Not done here: the web UI, the Notifications consumer that must drop inbox items of a deleted message (`message-deleted.v1` is not consumed yet; previews already skip deleted messages), Files' consumer for attachments.
+- Not done here: the web UI, the Notifications consumer that must drop inbox items of a deleted message (`message-deleted.v1` is not consumed yet; previews already skip deleted messages). Attachments: see "Attachments (step 22)" below.
 - Delete details: moderators may delete in archived public channels too (moderation must work in archives). A non-member author can delete only while they can read the conversation (a public channel); after leaving a private channel or a DM they get `404`. Follow-up for the personal data erasure work (account deletion and export phase): an erasure path that does not depend on current membership.
 
 ## Phase 2 step 9: reply with quote (server)
@@ -180,7 +180,7 @@ Contracts: [docs/contracts/phase-1.md](../../../../docs/contracts/phase-1.md) (f
 - **Followed threads** (`ThreadService`, `ThreadStore.ListFollowedSql`): one statement per page; the account's follower rows, each thread and its parent by primary key with the parent's read rule, top rows by `(last_message_at, id)`, then for the page only the root (reply count), the read state and the unread count capped at 100 (the read position is an output column of the limited subquery, as in the conversation list, so it bounds the index range under RLS). Scaling note: like the conversation list, it walks every followed thread of the account before the top-N; to watch in the phase-end k6 run.
 - **Seen**: `GET .../seen` of a reply is `404 messaging.message_not_found`; thread read states send no `SeenChanged` (a thread is not a DM kind).
 - Tests: `ThreadTests` (creation, summary and numbers, repeat, concurrent first replies, root refusals, archive and membership, deleted root keeping its thread, thread reads and catch-up, reference row through edit, reaction, pin and delete, followers and unfollow rules, followed list paging and unread, thread read state, seen, logs; privacy: Owner and Admin outside a private channel get the same 404 as unknown on reply, read, follow and read state and see nothing in the list, a person who left stops seeing the thread and nobody's follow is named, other organization), `ThreadFlagTests`, `ThreadQueryTests` (timings of reply send and thread page, plan of the followed list), Realtime `TypingTests` (threads).
-- Not done: the web UI and TypeScript types, feed rows for replies (step 13), hidden roots (step 20), attachments (step 22).
+- Not done: the web UI and TypeScript types, feed rows for replies (step 13), hidden roots (step 20).
 
 ## Send rate limit (after step 12)
 
@@ -220,7 +220,7 @@ Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md), "S
 - Schema (migration `20261206100000_AddForwardedCopies`): `messages.forward_of_message_id`, `forward_note_blocks`, `messages_forward_idx` (partial, live copies), the tombstone check now allows a live copy without `blocks`. No new table. A copy stores only its note (`text` null without one); its content is read from the original, per reader, in `WithForwardsAsync` (one `ForwardOriginsSql` statement per page, none without a copy). `MessageEntry.ForwardOfMessageId`, `NoteBlocks`, `Forward` (`ForwardView`).
 - Worker: `MessageEditedHandler` (one handler for the feed writer's part and `ForwardedCopyRefresher`, because an event has one queue per module schema) and `MessageDeletedHandler`; `AddMessagingForwardConsumers` is registered behind the flag. The refresher bumps each live copy's `version_seq` and its conversation's `change_seq` in batches of 100 and announces `MessageEdited` with `forward` after the commit.
 - A copy cannot be edited (`409 messaging.message_not_editable`); a forward of a copy forwards its original (the forwarder must read it). Rate limit `ForwardRateLimitPolicy` (10 calls a minute).
-- Not done: attachments of the original (step 22), the plan history boundary (step 20), search (step 26), the web client.
+- Not done: the plan history boundary (step 20), search (step 26), the web client.
 
 ## Phase 2 step 17: sidebar prefs, sections and list filters (server; human review: privacy)
 
@@ -274,3 +274,10 @@ Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md), "S
 - Publishes `IPersonalDataSource` (Contracts): a person's own messages for data rights, ignoring plan visibility.
 - Threads (followed list: fully hidden threads left out, `rootHidden`, unread from the thread's boundary), the saved list and reminders (a reminder on a hidden message is dropped by `ReminderDueFeedHandler`), sync's feed rows (`ListActivityLimitedSql`, hidden rows dropped after the gap check) and the pins answer apply the boundary too. Files (step 24) and Search (step 26) apply their own filters.
 - Tests: `HistoryBoundaryTests` and `HistoryBoundaryClockTests` (tagged `Privacy`), `HistoryBoundaryMoreTests` (tagged `Privacy`), `HistoryBoundaryFlagTests`, `HistoryBoundaryCacheTests`; plans under a limit in `UnreadCountQueryTests` and `SyncQueryTests`.
+
+## Attachments (step 22, flag `Features:Attachments`, needs `Features:Files`)
+
+- Contract: "Server details (step 22)" in flow 6. `message_attachments (org_id, message_id, file_id, position)` is all Messaging stores; name, size, kind come from Files' `IFileAttachments` (Files.Contracts): `AttachAsync` in the send transaction (a refusal rolls the message back, `400 messaging.attachment_invalid`), `DescribeAsync` once per page (`MessageService.WithAttachmentsAsync`, after reactions, pins, forwards and saved: two statements at most per page, no N+1), `ReleaseAsync` when a message is deleted (synchronous, same transaction). `AddMessaging` registers a throwing `UnavailableFileAttachments`; `AddFiles` replaces it with the real one.
+- A message may carry files and no text (empty text, empty blocks). Reads carry `attachments` (`[]` when none) only with the flag on; copies show the original's unless it is deleted or hidden; live `MessagePosted.v2`, `ForwardLive` and `MessageEdited` carry them as `LiveAttachment`.
+- Worker consumer `FileDeletedHandler` (`files.file-deleted.v1`, registered by `AddMessagingAttachmentConsumers` behind the flag): removes the row, bumps the message's version, publishes `MessageEdited` with the remaining files after commit, refreshes copies; idempotent.
+- Scheduled messages carry no attachments: a create or edit naming them is `400 messaging.scheduled_attachments_unsupported` until the owner decides. Tests live in `Files.IntegrationTests` (`AttachmentSendTests`, `AttachmentLifecycleTests`, `AttachmentPerformanceTests`), because they need real storage.

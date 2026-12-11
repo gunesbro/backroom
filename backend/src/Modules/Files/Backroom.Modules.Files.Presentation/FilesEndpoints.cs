@@ -32,6 +32,8 @@ public static class FilesEndpoints
             .WithMetadata(new RequestSizeLimitAttribute(1024));
         // Access is checked again on every request; the signed URL is valid for 60 seconds.
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/files/{fileId:guid}/download", DownloadAsync).InOrganization();
+        // The uploader, or a moderator for an attached file of a public channel (the service decides); refused and unknown both answer 404.
+        endpoints.MapDelete("/api/v1/orgs/{orgId:guid}/files/{fileId:guid}", DeleteAsync).InOrganization();
 
         return endpoints;
     }
@@ -50,6 +52,9 @@ public static class FilesEndpoints
         return result.ToHttpResult(file => TypedResults.Ok(new FileResponse(
             file.Id, file.ConversationId, file.Name, file.Size, file.DetectedType ?? file.DeclaredType, FileKindNames.Of(file.Kind), file.Status == Application.Uploads.FileStatus.Ready ? "ready" : "scanning", file.CreatedAt)));
     }
+
+    private static async Task<IResult> DeleteAsync(Guid fileId, ICurrentAccount account, FileService files, CancellationToken cancellationToken) =>
+        (await files.DeleteAsync(account.AccountId, fileId, cancellationToken)).ToHttpResult();
 
     private static async Task<IResult> DownloadAsync(Guid fileId, ICurrentAccount account, FileService files, CancellationToken cancellationToken)
     {

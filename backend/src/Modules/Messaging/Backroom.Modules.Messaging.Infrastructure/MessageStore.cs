@@ -184,7 +184,8 @@ internal sealed partial class MessageStore(DatabaseSession session) : IMessageSt
              erased_saved AS (DELETE FROM messaging.saved_items WHERE message_id = $1),
              erased_votes AS (DELETE FROM messaging.poll_votes WHERE message_id = $1),
              erased_options AS (DELETE FROM messaging.poll_options WHERE message_id = $1),
-             erased_polls AS (DELETE FROM messaging.polls WHERE message_id = $1)
+             erased_polls AS (DELETE FROM messaging.polls WHERE message_id = $1),
+             erased_attachments AS (DELETE FROM messaging.message_attachments WHERE message_id = $1)
         UPDATE messaging.messages
         SET text = NULL, blocks = NULL, forward_note_blocks = NULL, forward_of_message_id = NULL, edited_at = NULL, reply_to_message_id = NULL, reaction_summary = NULL, version_seq = $2, deleted_at = $3
         WHERE id = $1 AND deleted_at IS NULL

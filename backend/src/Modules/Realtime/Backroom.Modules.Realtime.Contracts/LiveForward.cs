@@ -21,7 +21,8 @@ public sealed record LiveForward(
     [property: Key("authorAccountId")] Guid? AuthorAccountId = null,
     [property: Key("blocks")] IReadOnlyList<object>? Blocks = null,
     [property: Key("text")] string? Text = null,
-    [property: Key("createdAt")] DateTimeOffset? CreatedAt = null);
+    [property: Key("createdAt")] DateTimeOffset? CreatedAt = null,
+    [property: Key("attachments")] IReadOnlyList<LiveAttachment>? Attachments = null);
 
 /// <summary>
 /// Where the original lives: <paramref name="Kind"/> is <c>public_channel</c>, <c>private_channel</c> or <c>dm</c> (a DM and a group DM); the

@@ -6,6 +6,8 @@ using Backroom.BuildingBlocks.Application.Identifiers;
 using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Domain.Errors;
+using Backroom.Modules.Files.Contracts;
+using Backroom.Modules.Messaging.Application.Attachments;
 using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Feed;
@@ -61,6 +63,9 @@ internal sealed partial class MessageService(
     IMemberNames memberNames,
     TimeProvider timeProvider,
     HistoryBoundaries boundaries,
+    MessageAttachments attachmentLoader,
+    AttachmentsFeature attachmentsFeature,
+    IFileAttachments fileAttachments,
     ILogger<MessageService> logger)
 {
     public const int DefaultPageSize = 50;
@@ -104,7 +109,7 @@ internal sealed partial class MessageService(
     /// plain <paramref name="text"/> (the blocks are derived: one paragraph).
     /// </summary>
     public async Task<Result<SentMessage>> SendAsync(
-        Guid authorAccountId, Guid conversationId, Guid? clientMessageId, string? text, JsonElement? blocks, Guid? replyToMessageId, CancellationToken cancellationToken)
+        Guid authorAccountId, Guid conversationId, Guid? clientMessageId, string? text, JsonElement? blocks, Guid? replyToMessageId, IReadOnlyList<Guid>? attachments, CancellationToken cancellationToken)
     {
         var organizationId = OrganizationId;
         if (clientMessageId is not { } clientId || clientId == Guid.Empty)
@@ -123,10 +128,22 @@ internal sealed partial class MessageService(
             return ReplyInvalid.WithReason("reply.id");
         }
 
+        if (CheckAttachments(attachments, out var fileIds) is { } attachmentRefusal)
+        {
+            return attachmentRefusal;
+        }
+
         // Everything that needs no data is checked first. Blocks are a closed schema: nothing is dropped silently.
         ParsedBlocks? parsed = null;
         string? prepared = null;
-        if (blocks is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } received)
+        var filesOnly = fileIds.Count > 0 && IsEmptyBody(text, blocks);
+        if (filesOnly)
+        {
+            // A message of files only: no text, empty blocks (a send with files needs no words).
+            parsed = new ParsedBlocks([], [], []);
+            prepared = string.Empty;
+        }
+        else if (blocks is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } received)
         {
             if (!richText.Enabled)
             {
@@ -206,7 +223,7 @@ internal sealed partial class MessageService(
             prepared = prepared ?? throw new InvalidOperationException("A send without blocks has a prepared text.");
             parsed = MessageBlocks.FromPlainText(prepared);
         }
-        else
+        else if (!filesOnly)
         {
             var (refusal, derivedText, readers) = await ResolveContentAsync(organizationId, conversationId, parsed, cancellationToken);
             if (refusal is not null)
@@ -217,6 +234,8 @@ internal sealed partial class MessageService(
             prepared = derivedText;
             mentionedReaders = readers;
         }
+
+        prepared = prepared ?? throw new InvalidOperationException("The body has its text by now.");
 
         var now = StoredTime.Now(timeProvider);
 
@@ -255,6 +274,13 @@ internal sealed partial class MessageService(
             return new SentMessage(await WithReactionsAsync(authorAccountId, await HideQuoteAsync(conversationId, existing, cancellationToken), cancellationToken), Created: false, epoch);
         }
 
+        // The files, in the same transaction and under the same row lock: a refusal rolls the whole request back (the message, its number, everything).
+        var (attachRefusal, attachedFiles) = await AttachAsync(organizationId, authorAccountId, [conversationId], message.Id, fileIds, cancellationToken);
+        if (attachRefusal is not null)
+        {
+            return attachRefusal;
+        }
+
         if (mentionedReaders.Count > 0)
         {
             await messages.AddMentionsAsync(organizationId, conversationId, message.Id, mentionedReaders, cancellationToken);
@@ -283,7 +309,9 @@ internal sealed partial class MessageService(
         liveEvents.Add(new MessagePostedV2Payload(
             organizationId,
             conversationId,
-            new LiveMessageV2(message.Id, seq, seq, TextKind, clientId, authorAccountId, MessageBlocks.ToLive(parsed.Blocks), prepared, now, ToLive(quote)),
+            new LiveMessageV2(
+                message.Id, seq, seq, TextKind, clientId, authorAccountId, MessageBlocks.ToLive(parsed.Blocks), prepared, now, ToLive(quote),
+                Attachments: attachmentLoader.Enabled ? MessageAttachments.ToLive(attachedFiles ?? []) : null),
             seq,
             epoch));
 
@@ -300,7 +328,7 @@ internal sealed partial class MessageService(
         }
 
         LogPosted(logger, message.Id, conversationId, organizationId, authorAccountId);
-        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Kind: threads.Enabled || pollsFeature.Enabled ? MessageKinds.Text : null), Created: true, epoch);
+        return new SentMessage(new MessageEntry(message.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null, ReplyTo: quote, Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Kind: threads.Enabled || pollsFeature.Enabled ? MessageKinds.Text : null, Attachments: attachmentLoader.Enabled ? attachedFiles ?? [] : null), Created: true, epoch);
     }
 
     /// <summary>
