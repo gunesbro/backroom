@@ -61,6 +61,7 @@ message ConnectResponse {
     InvitationAccepted invitation_accepted = 15;
     MembershipSnapshotRequested membership_snapshot_requested = 16;
     AccountStatusChanged account_status_changed = 17;
+    OrganizationLimitsChanged organization_limits_changed = 18;
   }
 }
 
@@ -244,6 +245,18 @@ message AccountStatusChanged {
   bool away = 8;
 }
 
+// The plan limits of one organization (docs/contracts/phase-2.md, flow 12), set by operations. The cell applies them only when version is
+// newer than the copy it holds, so a resend or an older message changes nothing. 0 means unlimited; a set limit is at least 1.
+message OrganizationLimitsChanged {
+  string organization_id = 1;
+  // How many days of messages are visible (1 to 3,650); 0 when unlimited.
+  uint32 visible_history_days = 2;
+  // The file quota of the organization in bytes; 0 when unlimited.
+  uint64 file_quota_bytes = 3;
+  // Monotonic per organization; the control plane increments it on every change.
+  uint64 version = 4;
+}
+
 message FullSyncRequest {}
 
 message FullSyncResponse {
@@ -269,4 +282,6 @@ message SyncAccountStatusesResponse {
 message OrganizationAssignment {
   string organization_id = 1;
   string name = 2;
+  // The organization's limits once operations have set them (version at least 1); unset before. Repairs a lost OrganizationLimitsChanged.
+  OrganizationLimitsChanged limits = 3;
 }

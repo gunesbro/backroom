@@ -48,6 +48,8 @@ var controlPlane = builder.AddDotnetProject("control-plane", ControlPlaneHostPat
     .WithEnvironment("Features__OrganizationCreation", "true")
     .WithWebOrigins()
     .WithEnvironment("Features__Invitations", "true")
+    // Plan limits (docs/contracts/phase-2.md, flow 12): operations set them through the ops endpoint; behind a flag, on in development.
+    .WithEnvironment("Features__PlanLimits", "true")
     // Presence and status (docs/contracts/phase-2.md, flow 9) are behind a flag; on in development, as in the cells.
     .WithEnvironment("Features__Presence", "true")
     .WithEnvironment("Directory__Invitations__EmailHmacKey", emailHmacKey)
@@ -139,6 +141,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Features__ScheduledMessages", "true")
         // Polls (docs/contracts/phase-2.md, flow 4; step 19): behind a flag; on in development.
         .WithEnvironment("Features__Polls", "true")
+        // Plan limits (docs/contracts/phase-2.md, flow 12; step 20): the read endpoint; behind a flag, on in development (the worker needs it too).
+        .WithEnvironment("Features__PlanLimits", "true")
         // Typing indicator (docs/contracts/phase-2.md, flow 2; step 10): the hub method is behind a flag; on in development.
         .WithEnvironment("Features__Typing", "true")
         .WithWebOrigins()
@@ -185,6 +189,8 @@ for (var i = 0; i < cells.Count; i++)
         .WithEnvironment("Features__ScheduledMessages", "true")
         // The worker announces a poll the closing job closed (docs/contracts/phase-2.md, flow 4; step 19), behind a flag; on in development.
         .WithEnvironment("Features__Polls", "true")
+        // The worker applies the limits the control plane sends and announces the new boundary (docs/contracts/phase-2.md, flow 12; step 20), behind a flag; on in development.
+        .WithEnvironment("Features__PlanLimits", "true")
         // The worker decides notifications on messaging.activity-added.v1 (flag as on the app role).
         .WithEnvironment("Features__Notifications", "true")
         .WithEnvironment("Authentication__Authority", authority)

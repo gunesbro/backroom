@@ -39,7 +39,10 @@
         }
       },
       "backroom.modules.directory.contracts": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
+        }
       },
       "backroom.modules.identity.contracts": {
         "type": "Project"

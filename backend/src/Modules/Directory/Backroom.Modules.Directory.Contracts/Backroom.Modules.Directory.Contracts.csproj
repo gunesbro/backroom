@@ -2,4 +2,8 @@
 
   <!-- What other control plane modules and the link may ask Directory (docs/contracts/phase-1.md, "Modules"). -->
 
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\BuildingBlocks\Backroom.BuildingBlocks.Domain\Backroom.BuildingBlocks.Domain.csproj" />
+  </ItemGroup>
+
 </Project>

@@ -1,8 +1,10 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Backroom.BuildingBlocks.Presentation.RateLimiting;
@@ -16,6 +18,7 @@ using Backroom.Modules.CellManagement.Application.Epoch;
 using Backroom.Modules.CellManagement.Application.Listing;
 using Backroom.Modules.CellManagement.Application.Provisioning;
 using Backroom.Modules.CellManagement.Application.Registration;
+using Backroom.Modules.Directory.Contracts;
 
 namespace Backroom.Modules.CellManagement.Presentation;
 
@@ -88,6 +91,15 @@ public static class CellManagementEndpoints
             .WithMetadata(new OpsAction(IncrementEpochAction))
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(MaxRequestBytes));
 
+        // Plan limits (docs/contracts/phase-2.md, flow 12): behind a flag until the whole feature exists. Off, the route is not mapped (404).
+        if (endpoints.ServiceProvider.GetRequiredService<IConfiguration>().GetValue<bool>(PlanLimitsFlag))
+        {
+            endpoints.MapPut("/api/v1/ops/organizations/{id}/limits", SetOrganizationLimitsAsync)
+                .RequireAuthorization(AuthorizationPolicies.Operations)
+                .WithMetadata(new OpsAction(SetLimitsAction))
+                .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(MaxRequestBytes));
+        }
+
         endpoints.MapGrpcService<CellLinkEndpoint>().RequireAuthorization(AuthorizationPolicies.Cell);
 
         return endpoints;
@@ -106,6 +118,14 @@ public static class CellManagementEndpoints
         httpContext.Response.Headers.CacheControl = "public, max-age=300";
         return TypedResults.Ok(new SharedCellsResponse([.. ids.Select(id => new SharedCell(id))]));
     }
+
+    /// <summary>The feature flag of the plan limits (the cell's flag has the same name).</summary>
+    public const string PlanLimitsFlag = "Features:PlanLimits";
+
+    private const string SetLimitsAction = "ops.organizations.limits.set";
+
+    private static readonly Error s_limitsMissing = Error.Validation("directory.limits_invalid", "The visible history (1 to 3,650 days) or the file quota (above 0 bytes) is missing or not valid.");
+    private static readonly Error s_organizationNotFound = Error.NotFound("directory.organization_not_found", "The organization was not found.");
 
     private const string ListAction = "ops.cells.list";
 
@@ -144,6 +164,66 @@ public static class CellManagementEndpoints
         {
             audit.Record(accountId, ListAction, OpsAudit.Failed);
             throw;
+        }
+    }
+
+    private static async Task<IResult> SetOrganizationLimitsAsync(
+        string id,
+        IOrganizationLimitsAdmin limits,
+        ICurrentAccount account,
+        OpsAudit audit,
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
+    {
+        httpContext.Response.Headers.CacheControl = "no-store";
+        var accountId = account.AccountId;
+        if (!Guid.TryParse(id, out var organizationId) || organizationId == Guid.Empty)
+        {
+            audit.Record(accountId, SetLimitsAction, OpsAudit.Invalid);
+            return Result<OrganizationLimits>.Failure(s_organizationNotFound).ToHttpResult(_ => TypedResults.NoContent());
+        }
+
+        // Read here, not bound by the framework, so a body that is missing, not JSON or has a wrong type or an out of range number answers the
+        // contract code like a limit out of range does (the framework would send a bare 400).
+        var request = await ReadLimitsAsync(httpContext.Request, cancellationToken);
+        var visibleHistoryDays = request?.VisibleHistoryDays;
+        var fileQuotaBytes = request?.FileQuotaBytes;
+        try
+        {
+            var result = request is null
+                ? Result<OrganizationLimits>.Failure(s_limitsMissing)
+                : await limits.SetAsync(organizationId, visibleHistoryDays, fileQuotaBytes, cancellationToken);
+            audit.RecordLimits(
+                accountId,
+                SetLimitsAction,
+                result.IsSuccess ? OpsAudit.Success : result.Error.Kind == ErrorKind.Validation ? OpsAudit.Invalid : OpsAudit.Rejected,
+                organizationId,
+                visibleHistoryDays,
+                fileQuotaBytes);
+            return result.ToHttpResult(stored => TypedResults.Ok(new OrganizationLimitsResponse(
+                organizationId, stored.VisibleHistoryDays, stored.FileQuotaBytes, stored.Version.ToString(CultureInfo.InvariantCulture))));
+        }
+        catch (OperationCanceledException)
+        {
+            audit.RecordLimits(accountId, SetLimitsAction, OpsAudit.Cancelled, organizationId, visibleHistoryDays, fileQuotaBytes);
+            throw;
+        }
+        catch (Exception)
+        {
+            audit.RecordLimits(accountId, SetLimitsAction, OpsAudit.Failed, organizationId, visibleHistoryDays, fileQuotaBytes);
+            throw;
+        }
+    }
+
+    private static async Task<OrganizationLimitsRequest?> ReadLimitsAsync(HttpRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonSerializer.DeserializeAsync<OrganizationLimitsRequest>(request.Body, JsonSerializerOptions.Web, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

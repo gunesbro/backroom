@@ -36,7 +36,7 @@ internal sealed class DirectoryQueries(NpgsqlDataSource dataSource) : IDirectory
         """;
 
     private const string OrganizationsOfCellSql = """
-        SELECT id, name
+        SELECT id, name, visible_history_days, file_quota_bytes, limits_version
         FROM directory.organizations
         WHERE cell_id = $1 AND status <> 'failed'
         ORDER BY created_at, id
@@ -111,7 +111,16 @@ internal sealed class DirectoryQueries(NpgsqlDataSource dataSource) : IDirectory
         var organizations = new List<CellOrganization>();
         while (await reader.ReadAsync(cancellationToken))
         {
-            organizations.Add(new CellOrganization(reader.GetGuid(0), reader.GetString(1)));
+            var version = reader.GetInt64(4);
+            organizations.Add(new CellOrganization(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                version == 0
+                    ? null
+                    : new OrganizationLimits(
+                        await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetInt32(2),
+                        await reader.IsDBNullAsync(3, cancellationToken) ? null : reader.GetInt64(3),
+                        version)));
         }
 
         return organizations;

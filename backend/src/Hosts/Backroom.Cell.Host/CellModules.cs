@@ -120,6 +120,13 @@ internal static class CellModules
                 builder.Services.AddMessagingPollConsumers();
             }
 
+            // The live HistoryBoundaryChanged for a change of the plan limits (Phase 2 step 20), behind a flag; the connector adds the handler of the link
+            // message under the same flag.
+            if (builder.Configuration.GetValue<bool>(RealtimeModule.PlanLimitsFlag))
+            {
+                builder.Services.AddRealtimePlanLimitConsumers();
+            }
+
             builder.Services.AddMessagingErasure();
             builder.Services.AddMessagingJobs();
 

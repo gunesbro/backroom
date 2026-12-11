@@ -4,11 +4,13 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.BuildingBlocks.Infrastructure.Messaging;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Organization.Application.Invitations;
+using Backroom.Modules.Organization.Application.Limits;
 using Backroom.Modules.Organization.Application.Members;
 using Backroom.Modules.Organization.Application.Provisioning;
 using Backroom.Modules.Organization.Application.Queries;
@@ -34,6 +36,9 @@ public static class OrganizationModule
         services.TryAddScoped<IOrganizationReadStore>(provider => provider.GetRequiredService<OrganizationReadStore>());
         services.TryAddScoped<IOrganizationMembershipCheck>(provider => provider.GetRequiredService<OrganizationReadStore>());
         services.TryAddScoped<IMemberNames>(provider => provider.GetRequiredService<OrganizationReadStore>());
+        services.TryAddSingleton<OrganizationLimitsCache>();
+        services.TryAddScoped<IOrganizationLimitsStore, OrganizationLimitsStore>();
+        services.TryAddScoped<IOrganizationLimits, OrganizationLimitsReader>();
         services.TryAddScoped<OrganizationQueries>();
         return services;
     }
@@ -59,6 +64,7 @@ public static class OrganizationModule
         services.TryAddSingleton<InvitationKeyRing>();
         services.TryAddSingleton<IInvitationCodeIssuer, InvitationCodeIssuer>();
         services.TryAddScoped<IInvitationStore, InvitationStore>();
+        services.TryAddScoped<AfterCommitActions>();
         services.TryAddScoped<InvitationSendLimits>();
         services.TryAddScoped<InvitationCreation>();
         services.TryAddScoped<InvitationManagement>();
@@ -69,6 +75,8 @@ public static class OrganizationModule
         services.TryAddScoped<IInvitationRegistration, InvitationRegistration>();
         services.TryAddScoped<IMemberStore, MemberStore>();
         services.TryAddScoped<IInvitationAcceptance, InvitationAcceptance>();
+        // The plan limits the control plane sends (flow 12) write their event to the outbox this method adds, so they are registered with it.
+        services.TryAddScoped<IOrganizationLimitsApplication, OrganizationLimitsApplication>();
         return services.AddOptions<InvitationKeyOptions>().ValidateOnStart();
     }
 

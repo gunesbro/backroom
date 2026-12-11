@@ -73,6 +73,9 @@ public interface ILiveEventPublisher
     /// <summary>Sends <c>MembershipChanged</c> to the account group of the payload's account and to nobody else.</summary>
     Task PublishAsync(MembershipChangedPayload payload, CancellationToken cancellationToken);
 
+    /// <summary>Sends <c>HistoryBoundaryChanged</c> to the organization's group (no message content).</summary>
+    Task PublishAsync(HistoryBoundaryChangedPayload payload, CancellationToken cancellationToken);
+
     /// <summary>
     /// Sends <c>FileRejected</c> to the uploader's own account group in the payload's organization and to nobody else (ids and a
     /// reason code only; the group is joined only by connections whose token names the account).

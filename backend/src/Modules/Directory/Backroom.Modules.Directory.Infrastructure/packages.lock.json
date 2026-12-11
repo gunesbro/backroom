@@ -136,11 +136,15 @@
         "dependencies": {
           "Backroom.BuildingBlocks.Application": "[1.0.0, )",
           "Backroom.Modules.CellManagement.Contracts": "[1.0.0, )",
+          "Backroom.Modules.Directory.Contracts": "[1.0.0, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.16, )"
         }
       },
       "backroom.modules.directory.contracts": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
+        }
       },
       "Google.Protobuf": {
         "type": "CentralTransitive",

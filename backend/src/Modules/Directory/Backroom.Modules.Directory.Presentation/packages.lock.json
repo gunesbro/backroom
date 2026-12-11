@@ -84,7 +84,14 @@
         "type": "Project",
         "dependencies": {
           "Backroom.BuildingBlocks.Application": "[1.0.0, )",
-          "Backroom.Modules.CellManagement.Contracts": "[1.0.0, )"
+          "Backroom.Modules.CellManagement.Contracts": "[1.0.0, )",
+          "Backroom.Modules.Directory.Contracts": "[1.0.0, )"
+        }
+      },
+      "backroom.modules.directory.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
         }
       },
       "Google.Protobuf": {

@@ -364,6 +364,8 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
 
         public Task PublishAsync(PresenceChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
+        public Task PublishAsync(HistoryBoundaryChangedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
+
         public Task PublishAsync(FileRejectedPayload payload, CancellationToken cancellationToken)
         {
             lock (_lock)

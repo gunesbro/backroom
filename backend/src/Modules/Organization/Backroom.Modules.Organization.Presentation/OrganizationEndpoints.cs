@@ -8,6 +8,7 @@ using Backroom.BuildingBlocks.Presentation.Errors;
 using Backroom.BuildingBlocks.Presentation.Organizations;
 using Backroom.Modules.Organization.Application.Invitations;
 using Backroom.Modules.Organization.Application.Queries;
+using Backroom.Modules.Organization.Contracts;
 using Backroom.Modules.Permissions.Contracts;
 
 namespace Backroom.Modules.Organization.Presentation;
@@ -16,6 +17,9 @@ public static class OrganizationEndpoints
 {
     /// <summary>The feature flag that turns on the invitation endpoints.</summary>
     public const string InvitationsFlag = "Features:Invitations";
+
+    /// <summary>The feature flag that turns on the plan limits (the control plane and the other roles use the same name).</summary>
+    public const string PlanLimitsFlag = "Features:PlanLimits";
 
     /// <summary>An email and a role; anything larger is refused before it is read.</summary>
     private const long MaxInvitationRequestBytes = 4 * 1024;
@@ -49,6 +53,12 @@ public static class OrganizationEndpoints
                 .RequireRateLimiting(InvitationAttemptRateLimitPolicy.Name);
         }
 
+        // Plan limits (docs/contracts/phase-2.md, flow 12): members only read them; operations set them through the control plane.
+        if (endpoints.ServiceProvider.GetRequiredService<IConfiguration>().GetValue<bool>(PlanLimitsFlag))
+        {
+            endpoints.MapGet("/api/v1/orgs/{orgId:guid}/settings/limits", GetLimitsAsync).InOrganization();
+        }
+
         return endpoints;
     }
 
@@ -56,6 +66,14 @@ public static class OrganizationEndpoints
     {
         var result = await queries.GetAsync(cancellationToken);
         return result.ToHttpResult(organization => TypedResults.Ok(new OrganizationResponse(organization.Id, organization.Name)));
+    }
+
+    private static async Task<IResult> GetLimitsAsync(IOrganizationLimits limits, HttpResponse response, CancellationToken cancellationToken)
+    {
+        var current = await limits.GetAsync(cancellationToken);
+        // Per member and organization; a shared cache must not keep it.
+        response.Headers.CacheControl = "private, no-store";
+        return TypedResults.Ok(new OrganizationLimitsResponse(current.VisibleHistoryDays, current.FileQuotaBytes));
     }
 
     private static async Task<IResult> ListMembersAsync(Guid? after, int? limit, ICurrentAccount account, OrganizationQueries queries, CancellationToken cancellationToken)

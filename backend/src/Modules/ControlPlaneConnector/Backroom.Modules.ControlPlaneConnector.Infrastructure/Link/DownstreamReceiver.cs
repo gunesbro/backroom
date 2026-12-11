@@ -5,6 +5,7 @@ using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.ControlPlane.Contracts.V1;
@@ -73,6 +74,7 @@ internal sealed partial class DownstreamReceiver(IServiceScopeFactory scopes, Ti
             }
 
             await session.CommitAsync(cancellationToken);
+            await (services.GetService<AfterCommitActions>()?.RunAsync(cancellationToken) ?? Task.CompletedTask);
             return (null, false);
         }
         catch (LinkMessageRejectedException rejection)
@@ -110,6 +112,7 @@ internal sealed partial class DownstreamReceiver(IServiceScopeFactory scopes, Ti
             ConnectResponse.PayloadOneofCase.OrganizationProvisioned => message.OrganizationProvisioned.OrganizationId,
             ConnectResponse.PayloadOneofCase.InvitationAccepted => message.InvitationAccepted.OrganizationId,
             ConnectResponse.PayloadOneofCase.MembershipSnapshotRequested => message.MembershipSnapshotRequested.OrganizationId,
+            ConnectResponse.PayloadOneofCase.OrganizationLimitsChanged => message.OrganizationLimitsChanged.OrganizationId,
             _ => null,
         };
 
@@ -136,6 +139,7 @@ internal sealed partial class DownstreamReceiver(IServiceScopeFactory scopes, Ti
             ConnectResponse.PayloadOneofCase.InvitationAccepted => HasHandler<InvitationAccepted>(services),
             ConnectResponse.PayloadOneofCase.MembershipSnapshotRequested => HasHandler<MembershipSnapshotRequested>(services),
             ConnectResponse.PayloadOneofCase.AccountStatusChanged => HasHandler<AccountStatusChanged>(services),
+            ConnectResponse.PayloadOneofCase.OrganizationLimitsChanged => HasHandler<OrganizationLimitsChanged>(services),
             _ => false,
         };
 
@@ -150,6 +154,7 @@ internal sealed partial class DownstreamReceiver(IServiceScopeFactory scopes, Ti
             ConnectResponse.PayloadOneofCase.InvitationAccepted => DispatchAsync(services, messageId, message.InvitationAccepted, cancellationToken),
             ConnectResponse.PayloadOneofCase.MembershipSnapshotRequested => DispatchAsync(services, messageId, message.MembershipSnapshotRequested, cancellationToken),
             ConnectResponse.PayloadOneofCase.AccountStatusChanged => DispatchAsync(services, messageId, message.AccountStatusChanged, cancellationToken),
+            ConnectResponse.PayloadOneofCase.OrganizationLimitsChanged => DispatchAsync(services, messageId, message.OrganizationLimitsChanged, cancellationToken),
             _ => throw new InvalidOperationException($"{message.PayloadCase} is not a durable downstream message."),
         };
 

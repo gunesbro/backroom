@@ -204,6 +204,8 @@ internal sealed partial class DownstreamDelivery(IServiceScopeFactory scopes, Ti
                 DispatchAsync(services, new CellMessage<MembershipSnapshotRequested>(messageId, cellId, message.MembershipSnapshotRequested), rejectedCode, cancellationToken),
             ConnectResponse.PayloadOneofCase.AccountStatusChanged =>
                 DispatchAsync(services, new CellMessage<AccountStatusChanged>(messageId, cellId, message.AccountStatusChanged), rejectedCode, cancellationToken),
+            ConnectResponse.PayloadOneofCase.OrganizationLimitsChanged =>
+                DispatchAsync(services, new CellMessage<OrganizationLimitsChanged>(messageId, cellId, message.OrganizationLimitsChanged), rejectedCode, cancellationToken),
             _ => throw new InvalidOperationException($"{message.PayloadCase} is not a durable downstream message."),
         };
 

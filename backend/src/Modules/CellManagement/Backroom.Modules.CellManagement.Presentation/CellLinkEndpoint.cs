@@ -312,7 +312,19 @@ internal sealed partial class CellLinkEndpoint(
         var response = new FullSyncResponse();
         foreach (var organization in await directory.ListOrganizationsOfCellAsync(cellId, MaxSyncedOrganizations, context.CancellationToken))
         {
-            response.Organizations.Add(new OrganizationAssignment { OrganizationId = organization.OrganizationId.ToString("D"), Name = organization.Name });
+            var assignment = new OrganizationAssignment { OrganizationId = organization.OrganizationId.ToString("D"), Name = organization.Name };
+            if (organization.Limits is { } limits)
+            {
+                assignment.Limits = new OrganizationLimitsChanged
+                {
+                    OrganizationId = assignment.OrganizationId,
+                    VisibleHistoryDays = (uint)(limits.VisibleHistoryDays ?? 0),
+                    FileQuotaBytes = (ulong)(limits.FileQuotaBytes ?? 0),
+                    Version = (ulong)limits.Version,
+                };
+            }
+
+            response.Organizations.Add(assignment);
         }
 
         foreach (var revoked in await revocations.ListForCellAsync(cellId, context.CancellationToken))

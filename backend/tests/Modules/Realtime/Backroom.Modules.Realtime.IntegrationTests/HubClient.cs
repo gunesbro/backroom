@@ -23,6 +23,7 @@ internal sealed class HubClient : IAsyncDisposable
     private readonly Channel<ConversationUpdatedPayload> _conversations = Channel.CreateUnbounded<ConversationUpdatedPayload>();
     private readonly Channel<MembershipChangedPayload> _memberships = Channel.CreateUnbounded<MembershipChangedPayload>();
     private readonly Channel<FileRejectedPayload> _fileRejected = Channel.CreateUnbounded<FileRejectedPayload>();
+    private readonly Channel<HistoryBoundaryChangedPayload> _boundaries = Channel.CreateUnbounded<HistoryBoundaryChangedPayload>();
     private readonly Channel<ReadStateChangedPayload> _readStates = Channel.CreateUnbounded<ReadStateChangedPayload>();
     private readonly Channel<SeenChangedPayload> _seen = Channel.CreateUnbounded<SeenChangedPayload>();
     private readonly Channel<ReadStatesResetPayload> _resets = Channel.CreateUnbounded<ReadStatesResetPayload>();
@@ -40,6 +41,7 @@ internal sealed class HubClient : IAsyncDisposable
         connection.On<ConversationUpdatedPayload>(LiveEventNames.ConversationUpdated, payload => _conversations.Writer.TryWrite(payload));
         connection.On<MembershipChangedPayload>(LiveEventNames.MembershipChanged, payload => _memberships.Writer.TryWrite(payload));
         connection.On<FileRejectedPayload>(LiveEventNames.FileRejected, payload => _fileRejected.Writer.TryWrite(payload));
+        connection.On<HistoryBoundaryChangedPayload>(LiveEventNames.HistoryBoundaryChanged, payload => _boundaries.Writer.TryWrite(payload));
         connection.On<ReadStateChangedPayload>(LiveEventNames.ReadStateChanged, payload => _readStates.Writer.TryWrite(payload));
         connection.On<SeenChangedPayload>(LiveEventNames.SeenChanged, payload => _seen.Writer.TryWrite(payload));
         connection.On<ReadStatesResetPayload>(LiveEventNames.ReadStatesReset, payload => _resets.Writer.TryWrite(payload));
@@ -131,6 +133,10 @@ internal sealed class HubClient : IAsyncDisposable
     public Task<FileRejectedPayload> NextFileRejectedAsync() => ReadAsync(_fileRejected.Reader);
 
     public bool HasUnreadFileRejected => _fileRejected.Reader.TryPeek(out _);
+
+    public Task<HistoryBoundaryChangedPayload> NextHistoryBoundaryAsync() => ReadAsync(_boundaries.Reader);
+
+    public bool HasUnreadHistoryBoundary => _boundaries.Reader.TryPeek(out _);
 
     public Task<ReadStateChangedPayload> NextReadStateAsync() => ReadAsync(_readStates.Reader);
 

@@ -128,6 +128,20 @@ public static class RealtimeModule
         return services;
     }
 
+    /// <summary>The feature flag of the plan limits (docs/contracts/phase-2.md, flow 12); the host adds the consumer only when it is on.</summary>
+    public const string PlanLimitsFlag = "Features:PlanLimits";
+
+    /// <summary>
+    /// Worker role, after <see cref="AddRealtime"/>, behind <see cref="PlanLimitsFlag"/> (the host decides): <c>organization.limits-changed.v1</c> → the live
+    /// <c>HistoryBoundaryChanged</c> to the organization's group (the inbox is in the module's schema).
+    /// </summary>
+    public static IServiceCollection AddRealtimePlanLimitConsumers(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddRealtimeDatabase();
+        return services.AddIntegrationEventHandler<OrganizationLimitsChangedEvent, OrganizationLimitsChangedConsumer>(RealtimeDbContext.Schema);
+    }
+
     /// <summary>
     /// Worker role, after <see cref="AddRealtime"/>: consumes <c>organization.member-removed.v1</c> and
     /// <c>messaging.conversation-member-removed.v1</c> and tells the app nodes to remove the account from the
