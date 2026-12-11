@@ -25,15 +25,8 @@ import { createSyncEngine, type SyncEngine } from '../sync/engine';
 import { seedMessages, watchAndPersist } from '../sync/view-cache';
 import type { DeltaPage, SyncConversation } from '../sync/types';
 import { applyBoundaries } from './boundary-sync';
-import {
-  cutAtFloor,
-  floorOf,
-  forgetFloors,
-  hasNoVisibleMessages,
-  hideBelow,
-  setFloor,
-  withoutHiddenBelow,
-} from './boundary';
+import { hasNoVisibleMessages, withoutHiddenBelow } from './boundary';
+import { cutAtFloor, floorOf, forgetFloors, hideBelow, setFloor } from './floors';
 
 // The client side of the plan's history boundary: what is dropped from the screen and the device cache when a sync
 // carries a boundary, what is read again when it moves back, and the states of a conversation list row.
@@ -281,9 +274,22 @@ describe('Quotes and copies', () => {
     expect(unresolved).toBe(false);
   });
 
+  it('HideBelow_CopyOfAnOriginalInAConversationThatDidNotMove_IsResolved', () => {
+    const elsewhere = {
+      ...message(3),
+      forward: { source: { kind: 'dm' as const }, deleted: false, originalConversationId: 'zzz' },
+    };
+
+    expect(hideBelow([elsewhere], 2, { moved: new Set(['a']), own: 'a' }).unresolved).toBe(false);
+    expect(hideBelow([elsewhere], 2, { moved: new Set(['zzz']), own: 'a' }).unresolved).toBe(true);
+    // A quote of a message that is not held is no risk where the conversation did not move.
+    expect(hideBelow([quoting(3, 1)], 2, { moved: new Set(['b']), own: 'a' }).unresolved).toBe(false);
+  });
+
   it('HideBelow_QuoteOfAMessageNotHeldOrACopy_IsUnresolved', () => {
-    expect(hideBelow([quoting(3, 1)], 2).unresolved).toBe(true);
-    expect(hideBelow([copy(3)], 2).unresolved).toBe(true);
+    const scope = { moved: new Set(['a']), own: 'a' };
+    expect(hideBelow([quoting(3, 1)], 2, scope).unresolved).toBe(true);
+    expect(hideBelow([copy(3)], 2, scope).unresolved).toBe(true);
   });
 
   it('Run_VisibleMessageQuotesAHiddenOne_ShowsItDeletedOnScreenAndOnTheDevice', async () => {
@@ -349,6 +355,8 @@ describe('Quotes and copies', () => {
       roots: ['orgs', ORG, 'thread-roots', 'r1'],
     };
     for (const key of Object.values(keys)) queryClient.setQueryData(key, { x: 1 });
+    // A pin from below the new floor makes the views that may show hidden content read again.
+    queryClient.setQueryData(keys.pins, { pages: [{ messages: [message(1)] }] });
     syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(3) }), conv('b')]));
     await start().run('start');
 
@@ -481,5 +489,175 @@ describe('Reads and writes that finish late', () => {
     persist.stop();
 
     expect(put).not.toHaveBeenCalled();
+  });
+});
+
+describe('A move that is only time passing', () => {
+  const linked = (seq: number): Message => ({
+    ...message(seq),
+    forward: { source: { kind: 'dm' }, deleted: false, originalConversationId: 'zzz', text: 'original' },
+  });
+
+  it('Run_CopiesOfOriginalsInUntouchedConversations_KeepTheirPagesOnDiskAndInMemory', async () => {
+    await prime();
+    const held = [1, 2, 3].map(message).concat(linked(4));
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'b'), {
+      pages: [{ messages: held.toReversed(), next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await store.putPage(SCOPE, 'b', held);
+    await writeMeta(store, SCOPE, {
+      a: { changeSeq: 4, lastMessageSeq: 4, synced: 4 },
+      b: { changeSeq: 4, lastMessageSeq: 4, synced: 4, links: true },
+    });
+    const pins = ['orgs', ORG, 'conversations', 'a', 'pins'];
+    queryClient.setQueryData(pins, {
+      pages: [{ messages: [message(4)], next: null }],
+      pageParams: [undefined],
+    });
+    syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(2) }), conv('b')]));
+    await start().run('start');
+
+    expect((await store.getMessages(SCOPE, 'b'))?.map((item) => item.seq)).toEqual([1, 2, 3, 4]);
+    expect(queryClient.getQueryData(messagesKey(ORG, 'b'))).toBeDefined();
+    expect((await readMeta(store, SCOPE)).b?.synced).toBe(4);
+    // No pin, saved item or root lies below the new floor: those views are left alone.
+    expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(false);
+  });
+
+  it('Run_APinLiesBelowTheNewFloor_RefreshesThePins', async () => {
+    await prime();
+    const pins = ['orgs', ORG, 'conversations', 'a', 'pins'];
+    queryClient.setQueryData(pins, {
+      pages: [{ messages: [message(1)], next: null }],
+      pageParams: [undefined],
+    });
+    syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(3) }), conv('b')]));
+    await start().run('start');
+
+    expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
+  });
+
+  it('Run_PageCachedBeforeTheLinksFlagExisted_IsLookedAtOnceAndTheAnswerIsKept', async () => {
+    await prime();
+    await store.putPage(SCOPE, 'b', [1, 2, 3, 4].map(message));
+    syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(2) }), conv('b')]));
+    await start().run('start');
+
+    // The page of 'b' has no links: it stays, and the bookkeeping now knows.
+    expect((await store.getMessages(SCOPE, 'b'))?.map((item) => item.seq)).toEqual([1, 2, 3, 4]);
+    expect((await readMeta(store, SCOPE)).b?.links).toBe(false);
+  });
+
+  it('Run_UnresolvedCopyInAnOpenConversation_IsBlankedAtOnceBeforeTheRead', async () => {
+    await prime();
+    const held = [1, 2, 3].map(message).concat({
+      ...message(4),
+      forward: { source: { kind: 'dm' }, deleted: false, text: 'secret', authorAccountId: 'x' },
+    });
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'a'), {
+      pages: [{ messages: held.toReversed(), next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    const watcher = new QueryObserver(queryClient, {
+      queryKey: messagesKey(ORG, 'a'),
+      queryFn: () => new Promise(() => undefined),
+      enabled: false,
+    });
+    const unsubscribe = watcher.subscribe(() => undefined);
+    syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(2) }), conv('b')]));
+    await start().run('start');
+    unsubscribe();
+
+    const shown = queryClient.getQueryData<MessagePages>(messagesKey(ORG, 'a'))?.pages[0]?.messages[0];
+    expect(shown?.forward).toEqual({ source: { kind: 'dm' }, deleted: false, hidden: true });
+    expect(JSON.stringify(shown)).not.toContain('secret');
+  });
+});
+
+describe('The persister after a page was emptied', () => {
+  it('Forget_AfterTheDevicePageWasEmptied_TheNextWriteIsAWholeOne', async () => {
+    await prime();
+    await store.setCursors(SCOPE, { epoch: 'e1' });
+    setFloor(ORG, 'a', 0);
+    const persist = watchAndPersist({ queryClient, store, scope: SCOPE, orgId: ORG });
+    const view = [4, 3, 2, 1].map(message);
+    persist.seeded('a', view);
+    await store.putPage(SCOPE, 'a', []);
+    persist.forget('a');
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'a'), {
+      pages: [{ messages: [message(5), ...view], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+
+    await waitFor(async () => {
+      expect((await store.getMessages(SCOPE, 'a'))?.map((item) => item.seq)).toEqual([1, 2, 3, 4, 5]);
+    });
+    persist.stop();
+  });
+
+  it('Run_CopyFoundInAConversation_TellsTheHolderWhichPagesWereEmptied', async () => {
+    await prime();
+    const copyOf = { ...message(4), forward: { source: { kind: 'dm' as const }, deleted: false } };
+    await store.putPage(SCOPE, 'a', [1, 2, 3].map(message).concat(copyOf));
+    const cleared = vi.fn();
+    engine = createSyncEngine({
+      api: { syncDelta, syncSnapshot: vi.fn() } as unknown as MessagingApi,
+      queryClient,
+      store,
+      scope: SCOPE,
+      orgId: ORG,
+      wait: () => Promise.resolve(),
+      onCleared: cleared,
+    });
+    syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(2) }), conv('b')]));
+    await engine.run('start');
+
+    expect(cleared).toHaveBeenCalledWith(new Set(['a']));
+  });
+
+  it('Persist_FirstWriteRacesAMoveThatFoundNoEntry_IsCutAfterTheEntryExists', async () => {
+    await prime();
+    await store.setCursors(SCOPE, { epoch: 'e1' });
+    await writeMeta(store, SCOPE, {});
+    await store.putPage(SCOPE, 'a', []);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = false;
+    const slow: SyncStore = {
+      ...store,
+      putPage: async (...args) => {
+        if (!started) {
+          started = true;
+          await gate;
+        }
+
+        return store.putPage(...args);
+      },
+    };
+    setFloor(ORG, 'a', 0);
+    const persist = watchAndPersist({ queryClient, store: slow, scope: SCOPE, orgId: ORG });
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'a'), {
+      pages: [{ messages: [4, 3, 2, 1].map(message), next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await waitFor(() => {
+      expect(started).toBe(true);
+    });
+
+    // The sync finds no entry for the conversation, so it reads no device page.
+    await applyBoundaries(
+      { queryClient, store, scope: SCOPE, orgId: ORG },
+      [{ id: 'a', lastMessageSeq: 4, historyBoundary: boundary(3) }],
+      {},
+    );
+    release();
+
+    await waitFor(async () => {
+      expect((await store.getMessages(SCOPE, 'a'))?.map((item) => item.seq)).toEqual([3, 4]);
+    });
+    persist.stop();
   });
 });

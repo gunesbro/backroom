@@ -2,6 +2,7 @@ import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { config } from '@/config';
 import type { Channel, Message, MessageCursor, MessagePage } from '../api';
 import { messagesKey } from '../queries';
+import { hideBelow, showsPossiblyHidden, type MovedScope } from './floors';
 import type { HistoryBoundary } from './types';
 
 // The client side of the plan's history boundary (docs/contracts/phase-2.md, "Sequence numbers", "History boundary"):
@@ -23,42 +24,6 @@ export function hasNoVisibleMessages(conversation: Channel): boolean {
   return boundary !== undefined && newest !== undefined && newest > 0 && newest < boundary.visibleFromSeq;
 }
 
-/** A message that points at another one: a reply's quote, or a forwarded copy of an original that may be elsewhere. */
-export const hasLink = (message: Message): boolean =>
-  (message.replyTo !== undefined && message.replyTo !== null && !message.replyTo.deleted) ||
-  (message.forward !== undefined && message.forward !== null && !message.forward.deleted);
-
-/**
- * The messages with what lies below `seq` taken out, and the quotes of what was taken out shown as deleted (nothing of
- * the author or the text stays, in memory or on disk). `unresolved`: a kept message still quotes a message that is not
- * among those held (it may be hidden now) or is a copy of an original in another conversation (it may be hidden now);
- * only a read from the server knows, so the holder reads again or forgets them.
- */
-export function hideBelow(
-  messages: readonly Message[],
-  seq: number,
-): { kept: Message[]; dropped: number; unresolved: boolean } {
-  const hidden = new Set<string>();
-  const held = new Set<string>();
-  for (const message of messages) (message.seq < seq ? hidden : held).add(message.id);
-  const kept: Message[] = [];
-  let unresolved = false;
-  for (const message of messages) {
-    if (message.seq < seq) continue;
-    const quote = message.replyTo;
-    if (quote && !quote.deleted && hidden.has(quote.messageId)) {
-      kept.push({ ...message, replyTo: { messageId: quote.messageId, deleted: true } });
-      continue;
-    }
-
-    if (quote && !quote.deleted && !held.has(quote.messageId)) unresolved = true;
-    if (message.forward && !message.forward.deleted && message.forward.hidden !== true) unresolved = true;
-    kept.push(message);
-  }
-
-  return { kept, dropped: messages.length - kept.length, unresolved };
-}
-
 /**
  * The pages without the messages below `seq`. Returns `data` itself when nothing is below it. When something was
  * dropped, the oldest page left ends at the boundary: no older page is asked for, and the notice shows.
@@ -76,11 +41,9 @@ export function withoutHiddenBelow(data: Pages, seq: number, boundary: HistoryBo
     const messages = page.messages.flatMap((message) => byId.get(message.id) ?? []);
     // An emptied page goes, except the first one (the view keeps its place).
     if (messages.length === 0 && page.messages.length > 0 && index > 0) continue;
-    pages.push(
-      messages.length === page.messages.length && messages.every((m, at) => m === page.messages[at])
-        ? page
-        : { ...page, messages },
-    );
+    const same =
+      messages.length === page.messages.length && messages.every((m, at) => m === page.messages[at]);
+    pages.push(same ? page : { ...page, messages });
     pageParams.push(data.pageParams[index]);
   }
 
@@ -97,28 +60,17 @@ export function withoutHiddenBelow(data: Pages, seq: number, boundary: HistoryBo
   return { pages, pageParams };
 }
 
-/** A page of the server's answer without what lies below the floor (a read that was under way when the boundary moved). */
-export function cutAtFloor(page: MessagePage, floor: number | undefined): MessagePage {
-  if (floor === undefined || floor <= 0 || page.messages.every((message) => message.seq >= floor))
-    return page;
-  return {
-    ...page,
-    messages: hideBelow(page.messages, floor).kept,
-    next: null,
-    historyBoundaryReached: true,
-  };
-}
-
 /**
  * Drops the messages below the boundary from the conversation's messages on screen, if it holds any. Reads under way are
  * cancelled first (an answer that lands later would bring them back; the page reader also cuts at the floor). Returns
- * what changed and whether the messages kept still point at others that may be hidden now.
+ * what changed and whether the messages kept may still show something the move hid.
  */
 export async function evictFromView(
   queryClient: QueryClient,
   orgId: string,
   conversationId: string,
   boundary: HistoryBoundary,
+  moved: ReadonlySet<string>,
 ): Promise<{ changed: boolean; unresolved: boolean }> {
   const queryKey = messagesKey(orgId, conversationId);
   if (!queryClient.getQueryData(queryKey)) return { changed: false, unresolved: false };
@@ -132,15 +84,64 @@ export async function evictFromView(
     unresolved = hideBelow(
       next.pages.flatMap((page) => page.messages),
       boundary.visibleFromSeq,
+      { moved, own: conversationId },
     ).unresolved;
     return next;
   });
   return { changed, unresolved };
 }
 
+/** Whether the conversation's messages on screen may show something the move hid. */
+export function viewShowsPossiblyHidden(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  moved: ReadonlySet<string>,
+): boolean {
+  const data = queryClient.getQueryData<Pages>(messagesKey(orgId, conversationId));
+  if (!data) return false;
+  const messages = data.pages.flatMap((page) => page.messages);
+  const held = new Set(messages.map((message) => message.id));
+  const scope: MovedScope = { moved, own: conversationId };
+  return messages.some((message) => showsPossiblyHidden(message, held, scope));
+}
+
 /**
- * The boundary moved back or went away: what the view holds is too little. A conversation that is open is read again
- * (its pages are refetched in place, no flash of an empty view); one that is not is forgotten and read when it opens.
+ * Takes the content of what may be hidden now out of the conversation's messages on screen (a quote becomes a deleted
+ * one, a copy its placeholder) until the read that follows says what is true, so a read that fails leaves nothing
+ * hidden shown.
+ */
+export function blankPossiblyHidden(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId: string,
+  moved: ReadonlySet<string>,
+): void {
+  const scope: MovedScope = { moved, own: conversationId };
+  queryClient.setQueryData<Pages>(messagesKey(orgId, conversationId), (data) => {
+    if (!data) return data;
+    const held = new Set(data.pages.flatMap((page) => page.messages.map((message) => message.id)));
+    const blank = (message: Message): Message => {
+      if (!showsPossiblyHidden(message, held, scope)) return message;
+      const { replyTo, forward } = message;
+      return {
+        ...message,
+        ...(replyTo && !replyTo.deleted && !held.has(replyTo.messageId)
+          ? { replyTo: { messageId: replyTo.messageId, deleted: true } }
+          : {}),
+        ...(forward && !forward.deleted && forward.hidden !== true
+          ? { forward: { source: forward.source, deleted: false, hidden: true } }
+          : {}),
+      };
+    };
+    return { ...data, pages: data.pages.map((page) => ({ ...page, messages: page.messages.map(blank) })) };
+  });
+}
+
+/**
+ * The boundary moved back or went away, or a move may have hidden what a message shows: what the view holds is wrong or
+ * too little. A conversation that is open is read again (its pages are refetched in place, no flash of an empty view);
+ * one that is not is forgotten and read when it opens.
  */
 export function refetchHistory(queryClient: QueryClient, orgId: string, conversationId: string): void {
   const queryKey = messagesKey(orgId, conversationId);
@@ -148,34 +149,4 @@ export function refetchHistory(queryClient: QueryClient, orgId: string, conversa
   if (!query) return;
   if (query.getObserversCount() > 0) void queryClient.invalidateQueries({ queryKey, exact: true });
   else queryClient.removeQueries({ queryKey, exact: true });
-}
-
-// The lowest seq each conversation may show, as the sync last heard it (0: nothing hidden). What is written to the
-// device is cut at it, so a write that was under way when the boundary moved cannot bring a hidden message back. A
-// conversation without an entry is unknown, and nothing of it is written (fail closed).
-const floors = new Map<string, number>();
-const MAX_FLOORS = 20_000;
-const floorKey = (orgId: string, conversationId: string) => `${orgId}/${conversationId}`;
-
-export function setFloor(orgId: string, conversationId: string, seq: number): void {
-  const key = floorKey(orgId, conversationId);
-  floors.delete(key);
-  floors.set(key, seq);
-  if (floors.size > MAX_FLOORS) {
-    const oldest = floors.keys().next();
-    if (!oldest.done) floors.delete(oldest.value);
-  }
-}
-
-/** The floor the sync last set, or undefined when it has not (or the entry was dropped). */
-export const knownFloor = (orgId: string, conversationId: string): number | undefined =>
-  floors.get(floorKey(orgId, conversationId));
-
-export const floorOf = (orgId: string, conversationId: string): number =>
-  knownFloor(orgId, conversationId) ?? 0;
-
-/** Forgets the floors of one organization (leaving it), or all of them (sign-out). */
-export function forgetFloors(orgId?: string): void {
-  if (orgId === undefined) floors.clear();
-  else for (const key of [...floors.keys()]) if (key.startsWith(`${orgId}/`)) floors.delete(key);
 }

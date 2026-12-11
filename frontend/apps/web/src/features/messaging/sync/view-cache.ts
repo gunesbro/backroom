@@ -10,7 +10,7 @@ import {
   type ConversationPages,
   type MessagePages,
 } from '../queries';
-import { floorOf, hasLink, knownFloor, setFloor } from '../plan-limits/boundary';
+import { floorOf, hasLink, knownFloor, setFloor } from '../plan-limits/floors';
 import { rememberSeq } from '../seq-memory';
 import { sectionsKey } from '../sidebar/sidebar-cache';
 import type { SidebarSection } from '../sidebar/types';
@@ -163,6 +163,8 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
   stop: () => void;
   /** Messages that were read from disk into the view: they are on disk already. */
   seeded: (conversationId: string, newestFirst: readonly Message[]) => void;
+  /** The conversation's device page was emptied: what was written of it is not on disk any more, so the next write is a whole one. */
+  forget: (conversationId: string) => void;
 } {
   const listKey = conversationsKey(orgId);
   const writes = new Map<string, { again: boolean }>();
@@ -243,19 +245,6 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
         written.set(conversationId, { min: oldest.seq, max: newest.seq });
       }
 
-      // The boundary moved while this was being written: the sync set the floor before it read the device, so a write that
-      // finishes after that read is cut here, and one that finished before it was cut by the sync.
-      const nowFloor = floorOf(orgId, conversationId);
-      if (nowFloor > floor) {
-        await store.putPage(
-          scope,
-          conversationId,
-          messages.filter((message) => message.seq >= nowFloor),
-        );
-        written.delete(conversationId);
-        saved.delete(conversationId);
-      }
-
       // Access ended while this was being written (the list no longer has it), or the epoch moved: nothing of it
       // stays.
       if (!isListed() || (await store.getCursors(scope)).epoch !== data.pages[0].epoch) {
@@ -283,11 +272,25 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
                 changeSeq: 0,
                 lastMessageSeq: 0,
                 synced: 0,
-                ...(links ? { links: true } : {}),
+                ...(config.planLimitsEnabled ? { links } : {}),
               },
             }
           : meta;
       });
+
+      // The boundary moved while this was being written, or before its bookkeeping existed (a sync that found no entry
+      // read no device page): the sync set the floor before it looked, so this check, which comes after the write and
+      // after the entry, sees it; a write that finished before the sync read the device was cut by the sync.
+      const nowFloor = floorOf(orgId, conversationId);
+      if (nowFloor > floor) {
+        await store.putPage(
+          scope,
+          conversationId,
+          messages.filter((message) => message.seq >= nowFloor),
+        );
+        written.delete(conversationId);
+        saved.delete(conversationId);
+      }
     });
   };
 
@@ -315,6 +318,10 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
     stop: () => {
       stoppedFlag = true;
       unsubscribe();
+    },
+    forget: (conversationId) => {
+      written.delete(conversationId);
+      saved.delete(conversationId);
     },
     seeded: (conversationId, newestFirst) => {
       const newest = newestFirst[0];

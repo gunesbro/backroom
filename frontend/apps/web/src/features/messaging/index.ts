@@ -19,7 +19,7 @@ export const clearLocalCache = async (accountId: string): Promise<void> => {
   const { clearCache } = await import('./sync/cache');
   await clearCache(accountId);
   // The floors the sync set (plan limits) go with the cache they cut.
-  const { forgetFloors } = await import('./plan-limits/boundary');
+  const { forgetFloors } = await import('./plan-limits/floors');
   forgetFloors();
 };
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { config } from '@/config';
 import type { Cell, MessagingApi } from '../api';
-import { forgetFloors } from '../plan-limits/boundary';
+import { forgetFloors } from '../plan-limits/floors';
 import type { SyncTrigger } from './engine';
 
 /** The tab was hidden at least this long: it syncs when it comes back. */
@@ -103,6 +103,9 @@ export function useMessageSync({
         orgId,
         onRemoved: (conversationId) => {
           latest.current.onRemoved(conversationId);
+        },
+        onCleared: (ids) => {
+          for (const id of ids) persist.forget(id);
         },
         onUnavailable: () => {
           // The cell has no sync: nothing more is written, and the hook is as if the flag were off.

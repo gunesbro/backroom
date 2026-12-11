@@ -38,7 +38,7 @@ export type ConversationMeta = {
   synced?: number | undefined;
   /** Plan limits (step 20): the lowest seq the plan shows, as the last sync carried it; missing without a limit. */
   boundarySeq?: number | undefined;
-  /** Plan limits: a cached message quotes or copies another, so a boundary move may make it show a hidden one. */
+  /** Plan limits: whether a cached message quotes or copies another (a boundary move may make it show a hidden one); missing: not known. */
   links?: boolean | undefined;
 };
 export type MetaMap = Record<string, ConversationMeta>;
@@ -92,7 +92,7 @@ export async function readMeta(store: SyncStore, scope: string): Promise<MetaMap
       lastMessageSeq: entry.lastMessageSeq,
       ...(typeof entry.synced === 'number' ? { synced: entry.synced } : {}),
       ...(typeof entry.boundarySeq === 'number' ? { boundarySeq: entry.boundarySeq } : {}),
-      ...(entry.links === true ? { links: true } : {}),
+      ...(typeof entry.links === 'boolean' ? { links: entry.links } : {}),
     };
   }
 

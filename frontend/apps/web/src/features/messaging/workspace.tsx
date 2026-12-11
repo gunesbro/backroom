@@ -94,7 +94,7 @@ import { cancelListRefresh } from './read-state';
 import { cancelAllDmsRefresh } from './all-dms/list';
 import { useMessageSaving } from './saved/use-message-saving';
 import type { SavedItem } from './saved/types';
-import { floorOf } from './plan-limits/boundary';
+import { floorOf } from './plan-limits/floors';
 import { HistoryBoundaryNotice } from './plan-limits/history-boundary-notice';
 import { useVisibleHistoryDays } from './plan-limits/use-plan-limits';
 import { PollsContext, PollsOnContext, type PollsContextValue } from './polls/polls-context';

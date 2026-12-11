@@ -3,7 +3,7 @@ import { rememberSeq } from './seq-memory';
 import { useCallback, useEffect, useRef } from 'react';
 import { ApiError } from '@/shared/http';
 import type { ConversationPage, Message, MessageCursor, MessagePage, MessagingApi, PinPage } from './api';
-import { cutAtFloor, knownFloor } from './plan-limits/boundary';
+import { cutAtFloor, knownFloor } from './plan-limits/floors';
 
 // Explicit cache keys, per organization and conversation. The conversations list has its own segment so that
 // invalidating it never touches the messages of a conversation.

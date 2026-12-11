@@ -39,11 +39,35 @@ export type EngineOptions = {
   onRemoved?: ((conversationId: string) => void) | undefined;
   /** Cached conversations whose changes moved at this sync (the open one is caught up at once). */
   onChanged?: ((conversationIds: readonly string[]) => void) | undefined;
+  /** Device pages the boundary emptied: the holder forgets what it knows of having written them. */
+  onCleared?: ((conversationIds: ReadonlySet<string>) => void) | undefined;
   /** The server has no sync: the holder stops writing the cache. */
   onUnavailable?: (() => void) | undefined;
   /** Waits; the only timer. Rejects when the signal aborts. Tests replace it. */
   wait?: ((ms: number, signal: AbortSignal) => Promise<void>) | undefined;
 };
+
+/** What the bookkeeping says after the boundaries were applied: emptied device pages are not cached, read ones know their links. */
+function settleBoundaryBookkeeping(
+  next: MetaMap,
+  cleared: ReadonlySet<string>,
+  links: ReadonlyMap<string, boolean>,
+): void {
+  for (const [id, value] of links) {
+    const entry = next[id];
+    if (entry) next[id] = { ...entry, links: value };
+  }
+
+  for (const id of cleared) {
+    const entry = next[id];
+    if (!entry) continue;
+    next[id] = {
+      changeSeq: entry.changeSeq,
+      lastMessageSeq: entry.lastMessageSeq,
+      ...(entry.boundarySeq === undefined ? {} : { boundarySeq: entry.boundarySeq }),
+    };
+  }
+}
 
 export interface SyncEngine {
   /** Runs a sync now, or after the one that is running (any number of triggers meanwhile make one more run). Never rejects. */
@@ -311,13 +335,13 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         lastMessageSeq: item.lastMessageSeq,
         ...(before?.synced === undefined ? {} : { synced: before.synced }),
         ...boundarySeqOf(item),
-        ...(before?.links === true ? { links: true } : {}),
+        ...(before?.links === undefined ? {} : { links: before.links }),
       };
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.conversationId);
     }
 
     if (config.planLimitsEnabled) {
-      const cleared = await applyBoundaries(
+      const { cleared, links } = await applyBoundaries(
         { queryClient, store, scope, orgId },
         walk.conversations.map((item) => ({
           id: item.conversationId,
@@ -326,16 +350,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         })),
         meta,
       );
-      // Their device pages were emptied: they are read in full when opened.
-      for (const id of cleared) {
-        const entry = next[id];
-        if (entry)
-          next[id] = {
-            changeSeq: entry.changeSeq,
-            lastMessageSeq: entry.lastMessageSeq,
-            ...(entry.boundarySeq === undefined ? {} : { boundarySeq: entry.boundarySeq }),
-          };
-      }
+      settleBoundaryBookkeeping(next, cleared, links);
+      options.onCleared?.(cleared);
     }
 
     await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));
@@ -408,13 +424,13 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         lastMessageSeq: item.lastMessageSeq,
         ...(before?.synced === undefined ? {} : { synced: before.synced }),
         ...boundarySeqOf(item),
-        ...(before?.links === true ? { links: true } : {}),
+        ...(before?.links === undefined ? {} : { links: before.links }),
       };
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.id);
     }
 
     if (config.planLimitsEnabled) {
-      const cleared = await applyBoundaries(
+      const { cleared, links } = await applyBoundaries(
         { queryClient, store, scope, orgId },
         walk.conversations.map((item) => ({
           id: item.id,
@@ -423,16 +439,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         })),
         meta,
       );
-      // Their device pages were emptied: they are read in full when opened.
-      for (const id of cleared) {
-        const entry = next[id];
-        if (entry)
-          next[id] = {
-            changeSeq: entry.changeSeq,
-            lastMessageSeq: entry.lastMessageSeq,
-            ...(entry.boundarySeq === undefined ? {} : { boundarySeq: entry.boundarySeq }),
-          };
-      }
+      settleBoundaryBookkeeping(next, cleared, links);
+      options.onCleared?.(cleared);
     }
 
     await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));
