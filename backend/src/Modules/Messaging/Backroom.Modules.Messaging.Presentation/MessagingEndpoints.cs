@@ -338,7 +338,8 @@ public static partial class MessagingEndpoints
                     item.ParticipantAccountIds,
                     ToResponse(item.Prefs),
                     item.LastMessageAt,
-                    item.Preview is { } preview ? new ConversationPreviewResponse(preview.MessageId, preview.AuthorAccountId, preview.Text) : null))],
+                    item.Preview is { } preview ? new ConversationPreviewResponse(preview.MessageId, preview.AuthorAccountId, preview.Text) : null,
+                    item.NoVisibleMessages ? true : null))],
                 page.Next,
                 page.Epoch)));
     }

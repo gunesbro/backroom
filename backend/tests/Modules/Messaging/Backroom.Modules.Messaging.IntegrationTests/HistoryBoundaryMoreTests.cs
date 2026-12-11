@@ -228,4 +228,41 @@ public sealed class HistoryBoundaryMoreTests(PostgresDatabase database, Keycloak
     }
 
     private static Guid[] SavedIds(JsonNode page) => [.. page["items"]!.AsArray().Select(item => item!["message"]!["id"]!.GetValue<Guid>())];
+
+    [Fact]
+    public async Task AllDms_UnderALimit_MarkOnlyADmWhoseMessagesAreAllHiddenAsync()
+    {
+        var (organizationId, _, _, bob) = await ChannelWithBobAsync();
+        var hiddenDm = await OpenDmAsync(organizationId, Alice, bob);
+        await AgeAsync(await SendIdAsync(organizationId, hiddenDm, Alice, "long ago"));
+        await ExecuteAsync("UPDATE messaging.conversations SET last_message_at = now() - interval '30 days' WHERE id = $1", hiddenDm);
+        var empty = await OpenDmAsync(organizationId, Bob, await AddSilentMemberAsync(organizationId));
+
+        var unlimited = await DirectEntriesAsync(organizationId);
+        unlimited[hiddenDm]["noVisibleMessages"].Should().BeNull("without a limit nothing is hidden");
+
+        Limits.Set(organizationId, Days);
+        var entries = await DirectEntriesAsync(organizationId);
+
+        entries[hiddenDm]["noVisibleMessages"]!.GetValue<bool>().Should().BeTrue();
+        entries[hiddenDm]["lastMessageAt"].Should().BeNull();
+        entries[hiddenDm]["preview"].Should().BeNull();
+        entries[empty]["noVisibleMessages"].Should().BeNull("a DM without messages is not one whose messages are hidden");
+        entries[empty]["lastMessageAt"].Should().BeNull();
+        (await ConversationInListAsync(organizationId, hiddenDm, Bob))["noVisibleMessages"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    private async Task<Guid> OpenDmAsync(Guid organizationId, string username, params Guid[] accountIds)
+    {
+        using var response = await PostAsync($"/api/v1/orgs/{organizationId}/dms", username, new { accountIds });
+        response.EnsureSuccessStatusCode();
+        return (await ReadJsonAsync(response))["id"]!.GetValue<Guid>();
+    }
+
+    private async Task<Dictionary<Guid, JsonNode>> DirectEntriesAsync(Guid organizationId)
+    {
+        using var response = await GetAsync($"/api/v1/orgs/{organizationId}/conversations?kind=direct&limit=100", Bob);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        return (await ReadJsonAsync(response))["items"]!.AsArray().ToDictionary(item => item!["id"]!.GetValue<Guid>(), item => item!);
+    }
 }

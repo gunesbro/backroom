@@ -331,6 +331,8 @@ public sealed class HistoryBoundaryTests(PostgresDatabase database, KeycloakReal
         Array.IndexOf(order, channelId).Should().BeLessThan(Array.IndexOf(order, other), "the conversation sorts by its creation, not by its hidden newest message");
 
         entry["preview"].Should().BeNull();
+        entry["noVisibleMessages"]!.GetValue<bool>().Should().BeTrue("the conversation has messages, all hidden by the plan");
+        (await ConversationInListAsync(organizationId, other, Bob))["noVisibleMessages"].Should().BeNull();
         entry["lastMessageAt"].Should().BeNull();
         entry["readState"]!["unreadCount"]!.GetValue<int>().Should().Be(0);
         entry.ToJsonString().Should().NotContain("long ago");

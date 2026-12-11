@@ -408,6 +408,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
 
             ConversationPrefs? prefs = null;
             DateTimeOffset? lastMessageAt = null;
+            var noVisibleMessages = false;
             ConversationPreview? preview = null;
             if (query.WithPrefs)
             {
@@ -419,6 +420,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                 preview = reader.IsDBNull(ordinal + 7)
                     ? null
                     : new ConversationPreview(reader.GetGuid(ordinal + 7), reader.GetGuid(ordinal + 8), MessageQuote.Truncate(reader.GetString(ordinal + 9), ConversationPreview.MaxLength));
+                noVisibleMessages = reader.GetBoolean(ordinal + 10);
             }
 
             found.Add(new ConversationEntry(
@@ -426,7 +428,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
                 reader.GetFieldValue<DateTimeOffset>(3), reader.GetFieldValue<DateTimeOffset>(4),
                 unread,
                 query.WithParticipants ? ReadParticipants(reader, reader.FieldCount - 1, kind) : null,
-                prefs, lastMessageAt, preview));
+                prefs, lastMessageAt, preview, noVisibleMessages));
         }
 
         return found;
