@@ -17,13 +17,24 @@ public static class DirectoryModule
     public static IServiceCollection AddDirectoryDatabase(this IServiceCollection services) =>
         services.AddModuleDbContext<DirectoryDbContext>(DirectoryDbContext.Schema, organizationScoped: false);
 
+    /// <summary>
+    /// Operations set an organization's plan limits (docs/contracts/phase-2.md, flow 12): the store and <see cref="IOrganizationLimitsAdmin"/>. Needs the database session and
+    /// CellManagement's <c>ICellLinkOutbox</c>. <see cref="AddDirectory"/> adds it.
+    /// </summary>
+    public static IServiceCollection AddDirectoryOrganizationLimits(this IServiceCollection services)
+    {
+        services.TryAddScoped<IOrganizationStore, OrganizationStore>();
+        services.TryAddScoped<IOrganizationLimitsAdmin, OrganizationLimitsAdmin>();
+        return services;
+    }
+
     /// <summary>Organizations, memberships and invitations. Needs CellManagement's <c>ICellCatalog</c>. The returned builder binds <see cref="InvitationEmailHmacOptions"/>.</summary>
     public static OptionsBuilder<InvitationEmailHmacOptions> AddDirectory(this IServiceCollection services)
     {
         services.AddDirectoryDatabase();
         services.TryAddSingleton<IOrganizationDirectory, OrganizationDirectory>();
         services.TryAddScoped<OrganizationQueries>();
-        services.TryAddScoped<IOrganizationStore, OrganizationStore>();
+        services.AddDirectoryOrganizationLimits();
         services.TryAddScoped<OrganizationCreation>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<ICellMessageOutcomeHandler<OrganizationProvisioned>, OrganizationProvisioningOutcome>());
         services.TryAddSingleton<ICellOrganizationScope, CellOrganizationScope>();

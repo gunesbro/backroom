@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
@@ -25,7 +26,8 @@ public static class ControlPlaneUnderTest
     private static bool s_migrated;
 
     public static async Task<WebApplication> StartAsync(
-        PostgresDatabase database, KeycloakRealm keycloak, TimeProvider? timeProvider = null, Action<IServiceCollection>? configureServices = null)
+        PostgresDatabase database, KeycloakRealm keycloak, TimeProvider? timeProvider = null, Action<IServiceCollection>? configureServices = null,
+        Action<ConfigurationManager>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(keycloak);
@@ -37,6 +39,7 @@ public static class ControlPlaneUnderTest
         builder.Configuration["Authentication:Authority"] = keycloak.Url;
         builder.Configuration["Database:ConnectionString"] = database.ApplicationConnectionString();
         builder.Configuration["CellManagement:Keycloak:AdminClientSecret"] = keycloak.ControlPlaneAdminSecret;
+        configure?.Invoke(builder.Configuration);
         if (timeProvider is not null)
         {
             builder.Services.AddSingleton(timeProvider);
@@ -56,6 +59,8 @@ public static class ControlPlaneUnderTest
         // would change what these link tests observe).
         builder.Services.AddSingleton<IDirectoryQueries, DirectoryQueries>();
         builder.Services.AddIdentity();
+        // Operations set plan limits (the ops endpoint is behind Features:PlanLimits, set through configure).
+        builder.Services.AddDirectoryOrganizationLimits();
 
         configureServices?.Invoke(builder.Services);
         var app = builder.Build();

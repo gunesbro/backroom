@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\..\BuildingBlocks\Backroom.BuildingBlocks.Application\Backroom.BuildingBlocks.Application.csproj" />
     <ProjectReference Include="..\..\CellManagement\Backroom.Modules.CellManagement.Contracts\Backroom.Modules.CellManagement.Contracts.csproj" />
+    <ProjectReference Include="..\Backroom.Modules.Directory.Contracts\Backroom.Modules.Directory.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

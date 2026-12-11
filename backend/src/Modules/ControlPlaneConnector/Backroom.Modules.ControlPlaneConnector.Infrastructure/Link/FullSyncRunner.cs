@@ -15,7 +15,7 @@ namespace Backroom.Modules.ControlPlaneConnector.Infrastructure.Link;
 /// repaired. It never deletes anything in the cell. The organizations in the answer are not used yet (the alert for unknown
 /// organizations comes with the drift repair of memberships).
 /// </summary>
-internal sealed partial class FullSyncRunner(ISessionRevocation revocation, IAccountStatusSink statuses, TimeProvider timeProvider, ILogger<FullSyncRunner> logger)
+internal sealed partial class FullSyncRunner(ISessionRevocation revocation, IAccountStatusSink statuses, TimeProvider timeProvider, ILogger<FullSyncRunner> logger, FullSyncLimits? limits = null)
 {
     /// <summary>The longest one call may take.</summary>
     internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(30);
@@ -62,6 +62,19 @@ internal sealed partial class FullSyncRunner(ISessionRevocation revocation, IAcc
         }
 
         LogDone(logger, applied, failed);
+
+        // The plan limits of the cell's organizations (behind Features:PlanLimits): a lost message is repaired, a newer version is never overwritten.
+        if (limits is not null)
+        {
+            try
+            {
+                await limits.ApplyAsync(response.Organizations, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                LogLimitsFailed(logger, exception.GetType().Name);
+            }
+        }
 
         // Statuses come after the revocations, through their own paged call: whatever happens to them, the revocations are applied.
         try
@@ -129,6 +142,9 @@ internal sealed partial class FullSyncRunner(ISessionRevocation revocation, IAcc
 
     [LoggerMessage(Level = LogLevel.Information, Message = "FullSync applied {Applied} revocations ({Failed} failed).")]
     private static partial void LogDone(ILogger logger, int applied, int failed);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Applying the plan limits from FullSync failed with {ExceptionType}; the next FullSync tries again.")]
+    private static partial void LogLimitsFailed(ILogger logger, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Applying an account status from the status sync failed with {ExceptionType}.")]
     private static partial void LogStatusFailed(ILogger logger, string exceptionType);

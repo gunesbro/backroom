@@ -1,3 +1,5 @@
+using Backroom.Modules.Directory.Contracts;
+
 namespace Backroom.Modules.Directory.Application.Organizations;
 
 /// <summary>Directory's organization writes, in the scope's active unit of work.</summary>
@@ -16,6 +18,12 @@ internal interface IOrganizationStore
     /// <summary>Adds an organization being provisioned in <paramref name="cellId"/> and its owner's pending membership.</summary>
     Task AddProvisioningAsync(
         Guid organizationId, string name, string region, string cellId, Guid ownerId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Stores the plan limits of an active organization and increments their version; returns the cell and the new limits, or
+    /// <see langword="null"/> if there is no such active organization. Row-locks the organization until the unit of work ends, so versions follow commit order.
+    /// </summary>
+    Task<(string CellId, OrganizationLimits Limits)?> SetLimitsAsync(Guid organizationId, int? visibleHistoryDays, long? fileQuotaBytes, CancellationToken cancellationToken);
 
     /// <summary>The cell created the organization: it and its owner's membership become active. False if it was not provisioning there.</summary>
     Task<bool> ActivateAsync(Guid organizationId, string cellId, DateTimeOffset now, CancellationToken cancellationToken);

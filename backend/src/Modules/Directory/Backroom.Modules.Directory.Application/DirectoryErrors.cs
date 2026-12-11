@@ -8,6 +8,9 @@ internal static class DirectoryErrors
     public static readonly Error OrganizationNotFound =
         Error.NotFound("directory.organization_not_found", "The organization was not found.");
 
+    public static readonly Error LimitsInvalid =
+        Error.Validation("directory.limits_invalid", "The visible history (1 to 3,650 days) or the file quota (above 0 bytes) is not valid.");
+
     public static readonly Error OrganizationInvalid =
         Error.Validation("directory.organization_invalid", "The organization name (1 to 100 characters) or region is not valid.");
 

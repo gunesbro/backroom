@@ -20,6 +20,9 @@ namespace Backroom.Modules.ControlPlaneConnector.Infrastructure;
 
 public static class ControlPlaneConnectorModule
 {
+    /// <summary>The feature flag of the plan limits (the control plane and the other cell roles use the same name).</summary>
+    public const string PlanLimitsFlag = "Features:PlanLimits";
+
     /// <summary>The connector's schema (link inbox and outbox), for every role's migrations.</summary>
     public static IServiceCollection AddControlPlaneConnectorDatabase(this IServiceCollection services) =>
         services.AddModuleDbContext<ControlPlaneConnectorDbContext>(ControlPlaneConnectorDbContext.Schema, organizationScoped: false);
@@ -105,6 +108,14 @@ public static class ControlPlaneConnectorModule
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDownstreamHandler<InvitationAccepted>, InvitationAcceptedHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDownstreamHandler<SessionRevoked>, SessionRevokedHandler>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IDownstreamHandler<AccountStatusChanged>, AccountStatusChangedHandler>());
+        // Plan limits (docs/contracts/phase-2.md, flow 12) are behind a flag: with it off the type has no handler, so the control plane keeps
+        // the message, and FullSync leaves the limits alone.
+        if (builder.Configuration.GetValue<bool>(PlanLimitsFlag))
+        {
+            services.TryAddEnumerable(ServiceDescriptor.Scoped<IDownstreamHandler<OrganizationLimitsChanged>, OrganizationLimitsChangedHandler>());
+            services.TryAddSingleton<FullSyncLimits>();
+        }
+
         services.TryAddSingleton<FullSyncRunner>();
         services.TryAddSingleton<CellEpochStore>();
         // The worker's consumers and maintenance jobs wait for the confirmed epoch like the app role's writes.

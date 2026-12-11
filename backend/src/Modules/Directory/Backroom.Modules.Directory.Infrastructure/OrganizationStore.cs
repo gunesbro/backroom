@@ -1,6 +1,7 @@
 using Npgsql;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Directory.Application.Organizations;
+using Backroom.Modules.Directory.Contracts;
 
 namespace Backroom.Modules.Directory.Infrastructure;
 
@@ -50,6 +51,27 @@ internal sealed class OrganizationStore(DatabaseSession session) : IOrganization
         FROM organization
         WHERE m.org_id = organization.id AND m.account_id = organization.created_by AND m.status = 'pending'
         """;
+
+    // The update takes the row lock, so concurrent changes are numbered and enqueued in order.
+    private const string SetLimitsSql = """
+        UPDATE directory.organizations
+        SET visible_history_days = $2, file_quota_bytes = $3, limits_version = limits_version + 1
+        WHERE id = $1 AND status = 'active'
+        RETURNING cell_id, limits_version
+        """;
+
+    public async Task<(string CellId, OrganizationLimits Limits)?> SetLimitsAsync(
+        Guid organizationId, int? visibleHistoryDays, long? fileQuotaBytes, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(SetLimitsSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<int?> { TypedValue = visibleHistoryDays });
+        command.Parameters.Add(new NpgsqlParameter<long?> { TypedValue = fileQuotaBytes });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? (reader.GetString(0), new OrganizationLimits(visibleHistoryDays, fileQuotaBytes, reader.GetInt64(1)))
+            : null;
+    }
 
     public async Task<(int Count, DateTimeOffset? Oldest)?> TryLockAndCountCreatedSinceAsync(
         Guid accountId, DateTimeOffset since, CancellationToken cancellationToken)
