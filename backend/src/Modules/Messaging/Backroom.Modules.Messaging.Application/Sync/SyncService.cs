@@ -112,7 +112,7 @@ internal sealed partial class SyncService(
             }
 
             // One more than asked for tells whether another page of the feed follows.
-            var rows = await sync.ListActivityAsync(organizationId, accountId, feedSeq, pageSize + 1, cancellationToken);
+            var rows = await sync.ListActivityAsync(organizationId, accountId, feedSeq, pageSize + 1, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
             var more = rows.Count > pageSize;
             var scanned = more ? rows.Take(pageSize).ToList() : rows;
 
@@ -224,7 +224,7 @@ internal sealed partial class SyncService(
             if (threadsFeature.Enabled)
             {
                 followed = await threads.ListFollowedAsync(
-                    organizationId, accountId, DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), MaxFollowedThreads, unreadOnly: true, cancellationToken);
+                    organizationId, accountId, DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), MaxFollowedThreads, unreadOnly: true, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
             }
 
             if (sidebarPrefs.Enabled)
@@ -289,6 +289,12 @@ internal sealed partial class SyncService(
         var kept = new List<SyncActivity>(rows.Count);
         foreach (var row in rows)
         {
+            // A row pointing into history the plan hides is left out (docs/contracts/phase-2.md, flow 12), whatever its kind.
+            if (row.Hidden)
+            {
+                continue;
+            }
+
             if (string.Equals(row.Kind, ActivityKinds.InvitationAccepted, StringComparison.Ordinal))
             {
                 kept.Add(row);

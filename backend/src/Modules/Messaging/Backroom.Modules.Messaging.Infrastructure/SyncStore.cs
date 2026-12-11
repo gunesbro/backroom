@@ -27,6 +27,29 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
         LIMIT $4
         """;
 
+    // The same rows under a plan limit ($5, the visible-from moment; docs/contracts/phase-2.md, flow 12): each row says whether the message it points to lies
+    // below its own conversation's boundary (hidden rows are left out by the caller, after the gap check, which needs every number). The messages are read by
+    // primary key and the boundary is probed once per distinct conversation among them.
+    internal static readonly string ListActivityLimitedSql = """
+        WITH feed AS MATERIALIZED (
+            SELECT a.seq, a.kind, a.conversation_id, a.message_id, a.actor_account_id, a.created_at, x.conversation_id AS own_id, x.seq AS message_seq
+            FROM messaging.activity a
+            LEFT JOIN messaging.messages x ON x.id = a.message_id
+            WHERE a.org_id = $1 AND a.account_id = $2 AND a.seq > $3
+            ORDER BY a.seq
+            LIMIT $4),
+        bounds AS MATERIALIZED (
+            SELECT bc.id,
+        """ + HistoryBoundarySql.VisibleFromSeq("bc", 5) + """
+         AS vfs
+            FROM messaging.conversations bc
+            WHERE bc.id IN (SELECT DISTINCT r.own_id FROM feed r WHERE r.own_id IS NOT NULL))
+        SELECT r.seq, r.kind, r.conversation_id, r.message_id, r.actor_account_id, r.created_at, COALESCE(r.message_seq < b.vfs, false)
+        FROM feed r
+        LEFT JOIN bounds b ON b.id = r.own_id
+        ORDER BY r.seq
+        """;
+
     private const string OpenMembershipsAmongSql = """
         SELECT m.conversation_id FROM messaging.conversation_members m
         WHERE m.org_id = $1 AND m.account_id = $2 AND m.conversation_id = ANY($3) AND m.left_at IS NULL
@@ -154,14 +177,20 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
         return new FeedPosition(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "One of the class's fixed statements; every value is a parameter.")]
     public async Task<IReadOnlyList<SyncActivity>> ListActivityAsync(
-        Guid organizationId, Guid accountId, long afterSeq, int count, CancellationToken cancellationToken)
+        Guid organizationId, Guid accountId, long afterSeq, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(ListActivitySql, session.Connection, session.Transaction);
+        await using var command = new NpgsqlCommand(visibleFrom is null ? ListActivitySql : ListActivityLimitedSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = afterSeq });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        if (visibleFrom is { } from)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = from });
+        }
+
         var rows = new List<SyncActivity>(Math.Min(count, 501));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -169,7 +198,7 @@ internal sealed class SyncStore(DatabaseSession session) : ISyncStore
             rows.Add(new SyncActivity(
                 reader.GetInt64(0), reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetGuid(2), reader.IsDBNull(3) ? null : reader.GetGuid(3),
-                reader.GetGuid(4), reader.GetFieldValue<DateTimeOffset>(5)));
+                reader.GetGuid(4), reader.GetFieldValue<DateTimeOffset>(5), visibleFrom is not null && reader.GetBoolean(6)));
         }
 
         return rows;

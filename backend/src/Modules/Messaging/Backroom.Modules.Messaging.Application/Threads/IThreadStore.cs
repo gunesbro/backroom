@@ -15,8 +15,9 @@ internal interface IThreadStore
     /// <summary>
     /// The threads the account follows and can read now (the parent's read rule, in the same statement), newest reply first by
     /// <c>(last reply time, thread id)</c> strictly after the keyset position, at most <paramref name="count"/>; with
-    /// <paramref name="unreadOnly"/> only those with replies after the read position.
+    /// <paramref name="unreadOnly"/> only those with replies after the read position. Under a plan limit (<paramref name="visibleFrom"/>) a thread whose every
+    /// reply is hidden is left out, unread counts start at the thread's boundary and the root's visibility is reported.
     /// </summary>
     Task<IReadOnlyList<FollowedThread>> ListFollowedAsync(
-        Guid organizationId, Guid accountId, DateTimeOffset beforeAt, Guid beforeId, int count, bool unreadOnly, CancellationToken cancellationToken);
+        Guid organizationId, Guid accountId, DateTimeOffset beforeAt, Guid beforeId, int count, bool unreadOnly, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 }

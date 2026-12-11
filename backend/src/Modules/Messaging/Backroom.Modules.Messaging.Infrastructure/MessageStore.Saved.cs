@@ -84,6 +84,21 @@ internal sealed partial class MessageStore : ISavedStore
         LIMIT $5
         """;
 
+    // The same lists under a plan limit ($6, the visible-from moment; docs/contracts/phase-2.md, flow 12): a saved message the plan hides is left out (and a
+    // reminder on it with it), by seq in the same statement. The boundary is the message's own conversation's (a thread reply by its thread's time): one
+    // probe per row walked (HistoryBoundarySql.BoundLateral), and none without a limit (the statements above).
+    internal static readonly string ListSavedLimitedSql = Limited(ListSavedSql);
+
+    internal static readonly string ListRemindersLimitedSql = Limited(ListRemindersSql);
+
+    private static string Limited(string statement)
+    {
+        const string Where = "WHERE s.org_id = $1 AND s.account_id = $2 AND m.deleted_at IS NULL";
+        return statement.Contains(Where, StringComparison.Ordinal)
+            ? statement.Replace(Where, HistoryBoundarySql.BoundLateral("c", "0", 6) + "\n" + Where + " AND m.seq >= bnd.vfs", StringComparison.Ordinal)
+            : throw new InvalidOperationException("The saved list statement has changed; update the plan-limit variant.");
+    }
+
     private const string HasFiredSql = """
         SELECT 1 FROM messaging.saved_items
         WHERE org_id = $1 AND account_id = $2 AND message_id = $3 AND remind_at IS NOT NULL AND reminded_at = $4
@@ -151,16 +166,22 @@ internal sealed partial class MessageStore : ISavedStore
     }
 
     public async Task<IReadOnlyList<SavedItem>> ListAsync(
-        Guid organizationId, Guid accountId, bool reminders, DateTimeOffset cursorAt, Guid cursorId, int count, CancellationToken cancellationToken)
+        Guid organizationId, Guid accountId, bool reminders, DateTimeOffset cursorAt, Guid cursorId, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken)
     {
-#pragma warning disable CA2100 // One of the two constant statements above.
-        await using var command = new NpgsqlCommand(reminders ? ListRemindersSql : ListSavedSql, session.Connection, session.Transaction);
+        var sql = visibleFrom is null ? (reminders ? ListRemindersSql : ListSavedSql) : (reminders ? ListRemindersLimitedSql : ListSavedLimitedSql);
+#pragma warning disable CA2100 // One of the four fixed statements above.
+        await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
 #pragma warning restore CA2100
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = cursorAt });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursorId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        if (visibleFrom is { } from)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = from });
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var items = new List<SavedItem>(Math.Min(count, 101));
         while (await reader.ReadAsync(cancellationToken))

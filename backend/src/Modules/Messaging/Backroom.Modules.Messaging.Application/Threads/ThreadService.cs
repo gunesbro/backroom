@@ -21,6 +21,7 @@ internal sealed partial class ThreadService(
     IOrganizationContext context,
     ICellEpoch cellEpoch,
     ThreadsFeature feature,
+    History.HistoryBoundaries boundaries,
     TimeProvider timeProvider,
     ILogger<ThreadService> logger)
 {
@@ -57,7 +58,7 @@ internal sealed partial class ThreadService(
         }
 
         // One more than asked for tells whether another page follows.
-        var found = await threads.ListFollowedAsync(OrganizationId, accountId, cursorAt, cursorId, pageSize + 1, unreadOnly, cancellationToken);
+        var found = await threads.ListFollowedAsync(OrganizationId, accountId, cursorAt, cursorId, pageSize + 1, unreadOnly, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
         var epoch = confirmed.ToString(CultureInfo.InvariantCulture);
         return found.Count > pageSize
             ? new FollowedThreadPage([.. found.Take(pageSize)], ConversationCursor.Encode(found[pageSize - 1].LastReplyAt, found[pageSize - 1].ThreadId), epoch)

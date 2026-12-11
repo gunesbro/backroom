@@ -63,6 +63,15 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
             command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = 0 });
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 501 });
         }));
+        // Under a plan limit each feed row's message is read by primary key and the boundary probed once per distinct conversation.
+        var limitedActivityPlan = await PlanAsync(organizationId, reader, SyncStore.ListActivityLimitedSql, command =>
+        {
+            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = 0 });
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 501 });
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow.AddDays(-14) });
+        });
+        output?.WriteLine(limitedActivityPlan);
+        limitedActivityPlan.Should().NotContain("Seq Scan on messages").And.NotContain("Seq Scan on activity");
         var conversationsPlan = await PlanAsync(organizationId, reader, SyncStore.ReadStateOrdered, command =>
         {
             command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Empty });

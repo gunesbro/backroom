@@ -149,7 +149,7 @@ internal sealed partial class MessageService
         }
 
         // One more than asked for tells whether another page follows.
-        var found = await savedItems.ListAsync(OrganizationId, accountId, reminders, cursorAt, cursorId, pageSize + 1, cancellationToken);
+        var found = await savedItems.ListAsync(OrganizationId, accountId, reminders, cursorAt, cursorId, pageSize + 1, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
         var page = found.Count > pageSize ? found.Take(pageSize).ToArray() : found;
         string? next = null;
         if (found.Count > pageSize)
@@ -158,7 +158,14 @@ internal sealed partial class MessageService
             next = ConversationCursor.Encode(reminders ? last.RemindAt!.Value : last.SavedAt, last.Message.Id);
         }
 
-        var entries = await WithReactionsAsync(accountId, [.. page.Select(item => item.Message)], cancellationToken);
+        // A quote of a message the plan hides shows as deleted (the boundary of each item's own conversation, from the node's cache).
+        var shown = new List<MessageEntry>(page.Count);
+        foreach (var item in page)
+        {
+            shown.Add(await HideQuoteAsync(item.ThreadId ?? item.ConversationId, item.Message, cancellationToken));
+        }
+
+        var entries = await WithReactionsAsync(accountId, shown, cancellationToken);
         return new SavedPage([.. page.Select((item, index) => item with { Message = entries[index] })], next, epoch);
     }
 

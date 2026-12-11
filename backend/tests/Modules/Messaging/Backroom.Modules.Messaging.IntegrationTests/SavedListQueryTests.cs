@@ -37,6 +37,8 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
             ("saved tab, first page", MessageStore.ListSavedSql, (DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")), false),
             ("saved tab, deep page", MessageStore.ListSavedSql, (DateTimeOffset.UtcNow.AddHours(-40), Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")), true),
             ("reminders tab, first page", MessageStore.ListRemindersSql, (DateTimeOffset.MinValue, Guid.Empty), false),
+            ("saved tab, first page, plan limit", MessageStore.ListSavedLimitedSql, (DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")), false),
+            ("reminders tab, first page, plan limit", MessageStore.ListRemindersLimitedSql, (DateTimeOffset.MinValue, Guid.Empty), false),
         })
         {
             var (plan, rows) = await RunAsync(organizationId, reader, sql, first.Item1, first.Item2, explain: true);
@@ -86,6 +88,12 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = cursorAt });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursorId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
+        if (sql.Contains("bnd.vfs", StringComparison.Ordinal))
+        {
+            // The plan-limit variants: a 14-day window (docs/contracts/phase-2.md, "Server details (step 20, history boundary)").
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow.AddDays(-14) });
+        }
+
         var plan = new StringBuilder();
         var rows = 0;
         await using (var result = await command.ExecuteReaderAsync(CancellationToken))

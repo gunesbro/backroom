@@ -10,7 +10,7 @@ internal interface ISyncStore
     Task<FeedPosition> GetFeedPositionAsync(Guid organizationId, Guid accountId, CancellationToken cancellationToken);
 
     /// <summary>The account's feed rows with a number above <paramref name="afterSeq"/>, ascending, at most <paramref name="count"/>.</summary>
-    Task<IReadOnlyList<SyncActivity>> ListActivityAsync(Guid organizationId, Guid accountId, long afterSeq, int count, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SyncActivity>> ListActivityAsync(Guid organizationId, Guid accountId, long afterSeq, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 
     /// <summary>The conversations among <paramref name="conversationIds"/> the account is an open member of.</summary>
     Task<IReadOnlySet<Guid>> OpenMembershipsAmongAsync(

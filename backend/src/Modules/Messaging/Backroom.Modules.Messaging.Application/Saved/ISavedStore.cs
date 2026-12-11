@@ -30,10 +30,10 @@ internal interface ISavedStore
     /// <summary>
     /// One page of the saved list in one statement, leaving out what the account cannot read now and deleted messages. <paramref name="reminders"/> keeps only
     /// pending reminders, soonest first (the cursor is a time and an id after which to continue); otherwise newest saved first. Returns at most
-    /// <paramref name="count"/> rows.
+    /// <paramref name="count"/> rows. Under a plan limit (<paramref name="visibleFrom"/>) messages the plan hides are left out.
     /// </summary>
     Task<IReadOnlyList<SavedItem>> ListAsync(
-        Guid organizationId, Guid accountId, bool reminders, DateTimeOffset cursorAt, Guid cursorId, int count, CancellationToken cancellationToken);
+        Guid organizationId, Guid accountId, bool reminders, DateTimeOffset cursorAt, Guid cursorId, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 
     /// <summary>Whether the account's row for the message still has its fired reminder (claimed, not cleared or replaced since).</summary>
     Task<bool> HasFiredReminderAsync(Guid organizationId, Guid accountId, Guid messageId, DateTimeOffset claimedAt, CancellationToken cancellationToken);
