@@ -35,3 +35,4 @@ $env:BACKROOM_AUTH_ISSUER = "https://id.example.test/realms/backroom"
 
 - A settings store in the shell. Until it exists, remembered cell ids live in the web view's `localStorage` (contract, decision 15), not in the app's settings as "Remembered cells" says.
 - Release configuration: the control plane's origin in `VITE_CONTROL_PLANE_URL` and the desktop CSP `connect-src` (until then a release build signs in without the shared cells' scopes).
+- Attachments (Phase 2 step 22): the page uploads to and downloads from the object storage directly (`fetch` to a presigned URL), so `connect-src` also needs the storage origin of every cell. The local check config has the development SeaweedFS (`http://localhost:8333`); a release build needs the deployed storage origins, and the storage needs CORS for the app origins (`tauri://localhost`, the web origin).

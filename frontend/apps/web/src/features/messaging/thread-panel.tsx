@@ -1,5 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import { formatMessageTime, type Locale } from '@backroom/i18n';
 import { Alert, Avatar, Button, Spinner, Status } from '@backroom/ui';
 import { config } from '@/config';
@@ -20,6 +30,13 @@ import { mergePosition } from './read-state';
 import { useComposerSchedule } from './scheduled/use-composer-schedule';
 import { scheduleThreadsRefresh } from './threads-list';
 import { MessageBody } from './rich-text/message-blocks';
+
+/** The files of the root load as their own chunk, only when it carries some. */
+const AttachmentList = lazy(() =>
+  import('./attachments/attachment-list').then(({ AttachmentList: list }) => ({ default: list })),
+);
+import { AttachmentsContext, useAttachments } from './attachments/attachments-context';
+import { useAttachmentsContextValue, useComposerAttachments } from './attachments/use-attachments-wiring';
 import { rowKey } from './row-key';
 import { useReadReporting, type PositionStore } from './use-read-reporting';
 
@@ -230,151 +247,159 @@ export function ThreadPanel({
   const replyCount = root?.thread?.replyCount ?? rows.length;
   const rootName = root?.authorAccountId ? authorName(root.authorAccountId) : '';
   const now = new Date();
+  // Attachments (Phase 2 step 22): replies upload to the thread's parent conversation.
+  const attachmentsValue = useAttachmentsContextValue(api, orgId, ownAccountId);
+  const composerAttachments = useComposerAttachments(api, orgId, conversationId);
 
   return (
-    <aside
-      className="bm-thread"
-      aria-labelledby={titleId}
-      onKeyDown={(event: KeyboardEvent) => {
-        if (event.key !== 'Escape' || event.defaultPrevented) return;
-        event.stopPropagation();
-        onClose(true);
-      }}
-    >
-      <header className="bm-thread__head">
-        <h3 id={titleId} className="bm-thread__title">
-          {t('thread')}
-        </h3>
-        <span className="ph-muted bm-thread__channel"># {channelName}</span>
-        {threadId !== undefined && (
+    <AttachmentsContext.Provider value={attachmentsValue}>
+      <aside
+        className="bm-thread"
+        aria-labelledby={titleId}
+        onKeyDown={(event: KeyboardEvent) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return;
+          event.stopPropagation();
+          onClose(true);
+        }}
+      >
+        <header className="bm-thread__head">
+          <h3 id={titleId} className="bm-thread__title">
+            {t('thread')}
+          </h3>
+          <span className="ph-muted bm-thread__channel"># {channelName}</span>
+          {threadId !== undefined && (
+            <button
+              type="button"
+              className="bm-thread__follow"
+              disabled={followBusy}
+              onClick={() => {
+                setFollowBusy(true);
+                setFollowError(false);
+                void onFollowingChange(!following)
+                  .then((done) => {
+                    setFollowError(!done);
+                  })
+                  .finally(() => {
+                    setFollowBusy(false);
+                  });
+              }}
+            >
+              {following ? t('unfollowThread') : t('followThread')}
+            </button>
+          )}
           <button
+            ref={closeRef}
             type="button"
-            className="bm-thread__follow"
-            disabled={followBusy}
+            className="bm-thread__close"
+            aria-label={t('closeThread')}
             onClick={() => {
-              setFollowBusy(true);
-              setFollowError(false);
-              void onFollowingChange(!following)
-                .then((done) => {
-                  setFollowError(!done);
-                })
-                .finally(() => {
-                  setFollowBusy(false);
-                });
+              onClose(true);
             }}
           >
-            {following ? t('unfollowThread') : t('followThread')}
+            {t('close')}
           </button>
+        </header>
+        {followError && <Alert>{t('threadFollowFailed')}</Alert>}
+        {root ? (
+          <div className="bm-thread__root">
+            <ThreadRoot
+              message={root}
+              name={root.authorAccountId === ownAccountId ? ownName : rootName}
+              mentionName={mentionName}
+              nameOf={(accountId) => (accountId === ownAccountId ? ownName : authorName(accountId))}
+              locale={locale}
+              now={now}
+            />
+          </div>
+        ) : (
+          <p className="ph-muted bm-thread__note">
+            {rootHidden ? tp('hiddenByPlan') : t('threadRootUnknown')}
+          </p>
         )}
-        <button
-          ref={closeRef}
-          type="button"
-          className="bm-thread__close"
-          aria-label={t('closeThread')}
-          onClick={() => {
-            onClose(true);
-          }}
-        >
-          {t('close')}
-        </button>
-      </header>
-      {followError && <Alert>{t('threadFollowFailed')}</Alert>}
-      {root ? (
-        <div className="bm-thread__root">
-          <ThreadRoot
-            message={root}
-            name={root.authorAccountId === ownAccountId ? ownName : rootName}
+        {replyCount > 0 && (
+          <p className="bm-thread__count">
+            {replyCount === 1
+              ? t('replyCountOne')
+              : t('replyCount', { count: formatCount(replyCount, locale) })}
+          </p>
+        )}
+        {threadId !== undefined && query.isPending && (
+          <Status>
+            <Spinner />
+            {t('loading')}
+          </Status>
+        )}
+        {threadId !== undefined && query.isError && !query.data && (
+          <div className="bm-stack">
+            <Alert>{t('threadLoadFailed')}</Alert>
+            <Button
+              onClick={() => {
+                void query.refetch();
+              }}
+            >
+              {t('tryAgain')}
+            </Button>
+          </div>
+        )}
+        {(threadId === undefined || query.data) && rows.length > 0 && (
+          <MessageList
+            channelName={channelName}
+            label={t('threadMessagesLabel')}
+            rows={rows}
+            hasEarlier={query.hasNextPage}
+            loadingEarlier={query.isFetchingNextPage}
+            onLoadEarlier={loadEarlier}
+            hasNewer={query.hasPreviousPage}
+            loadingNewer={query.isFetchingPreviousPage}
+            onLoadNewer={loadNewer}
+            authorName={authorName}
             mentionName={mentionName}
-            nameOf={(accountId) => (accountId === ownAccountId ? ownName : authorName(accountId))}
+            ownAccountId={ownAccountId}
+            ownName={ownName}
             locale={locale}
-            now={now}
+            onRetry={retry}
+            onDiscard={discard}
+            onJoin={noJoin}
+            onViewed={readOn && threadId !== undefined ? viewed : undefined}
+            detached={query.detached}
+            editing={editing}
+            editingId={editingId}
+            reacting={reacting}
+            pinning={pinning}
+            saving={saving}
+            ref={listRef}
           />
-        </div>
-      ) : (
-        <p className="ph-muted bm-thread__note">{rootHidden ? tp('hiddenByPlan') : t('threadRootUnknown')}</p>
-      )}
-      {replyCount > 0 && (
-        <p className="bm-thread__count">
-          {replyCount === 1
-            ? t('replyCountOne')
-            : t('replyCount', { count: formatCount(replyCount, locale) })}
-        </p>
-      )}
-      {threadId !== undefined && query.isPending && (
-        <Status>
-          <Spinner />
-          {t('loading')}
-        </Status>
-      )}
-      {threadId !== undefined && query.isError && !query.data && (
-        <div className="bm-stack">
-          <Alert>{t('threadLoadFailed')}</Alert>
-          <Button
-            onClick={() => {
-              void query.refetch();
+        )}
+        {(threadId === undefined || query.data) && rows.length === 0 && <div className="bm-thread__spacer" />}
+        {canReply && root && (
+          <Composer
+            compact
+            schedule={replySchedule}
+            channelName={channelName}
+            label={t('threadReplyLabel')}
+            placeholder={t('threadReplyPlaceholder')}
+            extra={
+              <label className="bm-thread__also" htmlFor={alsoId}>
+                <input
+                  id={alsoId}
+                  type="checkbox"
+                  checked={alsoSend}
+                  onChange={(event) => {
+                    setAlsoSend(event.target.checked);
+                  }}
+                />
+                {t('alsoSendToChannel')}
+              </label>
+            }
+            attachments={composerAttachments}
+            onSend={(text, blocks, files) => {
+              pending.sendReply(conversationId, root.id, text, blocks, alsoSend, files);
+              setAlsoSend(false);
             }}
-          >
-            {t('tryAgain')}
-          </Button>
-        </div>
-      )}
-      {(threadId === undefined || query.data) && rows.length > 0 && (
-        <MessageList
-          channelName={channelName}
-          label={t('threadMessagesLabel')}
-          rows={rows}
-          hasEarlier={query.hasNextPage}
-          loadingEarlier={query.isFetchingNextPage}
-          onLoadEarlier={loadEarlier}
-          hasNewer={query.hasPreviousPage}
-          loadingNewer={query.isFetchingPreviousPage}
-          onLoadNewer={loadNewer}
-          authorName={authorName}
-          mentionName={mentionName}
-          ownAccountId={ownAccountId}
-          ownName={ownName}
-          locale={locale}
-          onRetry={retry}
-          onDiscard={discard}
-          onJoin={noJoin}
-          onViewed={readOn && threadId !== undefined ? viewed : undefined}
-          detached={query.detached}
-          editing={editing}
-          editingId={editingId}
-          reacting={reacting}
-          pinning={pinning}
-          saving={saving}
-          ref={listRef}
-        />
-      )}
-      {(threadId === undefined || query.data) && rows.length === 0 && <div className="bm-thread__spacer" />}
-      {canReply && root && (
-        <Composer
-          compact
-          schedule={replySchedule}
-          channelName={channelName}
-          label={t('threadReplyLabel')}
-          placeholder={t('threadReplyPlaceholder')}
-          extra={
-            <label className="bm-thread__also" htmlFor={alsoId}>
-              <input
-                id={alsoId}
-                type="checkbox"
-                checked={alsoSend}
-                onChange={(event) => {
-                  setAlsoSend(event.target.checked);
-                }}
-              />
-              {t('alsoSendToChannel')}
-            </label>
-          }
-          onSend={(text, blocks) => {
-            pending.sendReply(conversationId, root.id, text, blocks, alsoSend);
-            setAlsoSend(false);
-          }}
-        />
-      )}
-    </aside>
+          />
+        )}
+      </aside>
+    </AttachmentsContext.Provider>
   );
 }
 
@@ -396,6 +421,12 @@ function ThreadRoot({
   now: Date;
 }) {
   const t = useTranslate(messages);
+  const attachmentsOn = useAttachments() !== null;
+  const forward = message.forward;
+  const files =
+    attachmentsOn && !(forward && (forward.deleted || forward.hidden === true))
+      ? message.attachments
+      : undefined;
   if (message.deletedAt) {
     return (
       <div className="bm-message bm-message--deleted">
@@ -425,7 +456,7 @@ function ThreadRoot({
             locale={locale}
             onGoToOriginal={undefined}
           />
-        ) : config.richTextEnabled ? (
+        ) : message.text === '' && files && files.length > 0 ? null : config.richTextEnabled ? (
           <MessageBody
             blocks={message.blocks}
             text={message.text}
@@ -434,6 +465,11 @@ function ThreadRoot({
           />
         ) : (
           <p className="bm-text">{message.text}</p>
+        )}
+        {files && files.length > 0 && (
+          <Suspense fallback={null}>
+            <AttachmentList files={files} authorAccountId={message.forward ? '' : message.authorAccountId} />
+          </Suspense>
         )}
       </div>
     </div>

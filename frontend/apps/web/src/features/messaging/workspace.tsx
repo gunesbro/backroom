@@ -98,6 +98,8 @@ import { floorOf } from './plan-limits/floors';
 import { HistoryBoundaryNotice } from './plan-limits/history-boundary-notice';
 import { useVisibleHistoryDays } from './plan-limits/use-plan-limits';
 import { PollsContext, PollsOnContext, type PollsContextValue } from './polls/polls-context';
+import { AttachmentsContext } from './attachments/attachments-context';
+import { useAttachmentsContextValue, useComposerAttachments } from './attachments/use-attachments-wiring';
 import { useComposerPolls } from './polls/use-composer-polls';
 import { useComposerSchedule } from './scheduled/use-composer-schedule';
 import { cancelThreadsRefresh, knownThreadPosition, useIsRootHidden, useThreadsMarker } from './threads-list';
@@ -1668,6 +1670,9 @@ function ChannelView({
         : null,
     [api.polls, orgId, channel.id, ownAccountId, nameOf],
   );
+  // Attachments (Phase 2 step 22): the composer's attach button and the files of the messages in the list.
+  const attachmentsValue = useAttachmentsContextValue(api, orgId, ownAccountId);
+  const composerAttachments = useComposerAttachments(api, orgId, channel.id);
   const { schedule: composerSchedule, banner: offHoursBanner } = useComposerSchedule({
     api,
     orgId,
@@ -2099,53 +2104,55 @@ function ChannelView({
           {rows.length === 0 && (
             <p className="ph-muted bm-empty">{t(isDirect ? 'emptyDm' : 'emptyChannel')}</p>
           )}
-          <PollsOnContext.Provider value={pollsValue !== null}>
-            <PollsContext.Provider value={pollsValue}>
-              <MessageList
-                channelName={name}
-                rows={rows}
-                hasEarlier={query.hasNextPage}
-                loadingEarlier={query.isFetchingNextPage}
-                historyNotice={atBoundary ? <HistoryBoundaryNotice days={visibleDays} /> : undefined}
-                onLoadEarlier={loadEarlier}
-                hasNewer={query.hasPreviousPage}
-                loadingNewer={query.isFetchingPreviousPage}
-                onLoadNewer={loadNewer}
-                authorName={authorName}
-                mentionName={mentionName}
-                ownAccountId={ownAccountId}
-                ownName={user.name}
-                locale={locale}
-                onRetry={retry}
-                onDiscard={discard}
-                onJoin={join}
-                editing={editing}
-                editingId={activeEditingId}
-                onReply={replyEnabled ? startReply : undefined}
-                reacting={reacting}
-                pinning={pinning}
-                saving={messageSaving}
-                threading={threading}
-                forwarding={forwarding}
-                onViewed={readOn ? viewed : undefined}
-                newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
-                onMarkUnread={readOn ? markUnread : undefined}
-                seenLine={seenLine}
-                detached={detached}
-                onJumpToLatest={jumpToLatest}
-                onJumpUnloaded={
-                  config.messageReplyEnabled ||
-                  config.messagePinsEnabled ||
-                  config.forwardingEnabled ||
-                  readOn
-                    ? jumpUnloaded
-                    : undefined
-                }
-                quotesJumpUnloaded={config.messageReplyEnabled}
-                ref={listRef}
-              />
-            </PollsContext.Provider>
-          </PollsOnContext.Provider>
+          <AttachmentsContext.Provider value={attachmentsValue}>
+            <PollsOnContext.Provider value={pollsValue !== null}>
+              <PollsContext.Provider value={pollsValue}>
+                <MessageList
+                  channelName={name}
+                  rows={rows}
+                  hasEarlier={query.hasNextPage}
+                  loadingEarlier={query.isFetchingNextPage}
+                  historyNotice={atBoundary ? <HistoryBoundaryNotice days={visibleDays} /> : undefined}
+                  onLoadEarlier={loadEarlier}
+                  hasNewer={query.hasPreviousPage}
+                  loadingNewer={query.isFetchingPreviousPage}
+                  onLoadNewer={loadNewer}
+                  authorName={authorName}
+                  mentionName={mentionName}
+                  ownAccountId={ownAccountId}
+                  ownName={user.name}
+                  locale={locale}
+                  onRetry={retry}
+                  onDiscard={discard}
+                  onJoin={join}
+                  editing={editing}
+                  editingId={activeEditingId}
+                  onReply={replyEnabled ? startReply : undefined}
+                  reacting={reacting}
+                  pinning={pinning}
+                  saving={messageSaving}
+                  threading={threading}
+                  forwarding={forwarding}
+                  onViewed={readOn ? viewed : undefined}
+                  newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
+                  onMarkUnread={readOn ? markUnread : undefined}
+                  seenLine={seenLine}
+                  detached={detached}
+                  onJumpToLatest={jumpToLatest}
+                  onJumpUnloaded={
+                    config.messageReplyEnabled ||
+                    config.messagePinsEnabled ||
+                    config.forwardingEnabled ||
+                    readOn
+                      ? jumpUnloaded
+                      : undefined
+                  }
+                  quotesJumpUnloaded={config.messageReplyEnabled}
+                  ref={listRef}
+                />
+              </PollsContext.Provider>
+            </PollsOnContext.Provider>
+          </AttachmentsContext.Provider>
           {/* Always in the page, so a screen reader hears the text when it appears. */}
           <p className="bm-jump-notice" role="status">
             {jumpNotice && (
@@ -2240,6 +2247,7 @@ function ChannelView({
           <Composer
             schedule={composerSchedule}
             polls={composerPolls}
+            attachments={composerAttachments}
             onTyping={notifyTyping}
             focusOnMount={joinedFromBar}
             channelName={name}
@@ -2250,7 +2258,7 @@ function ChannelView({
             reply={replyBar}
             onCancelReply={cancelReply}
             ref={composerRef}
-            onSend={(text, blocks) => {
+            onSend={(text, blocks, files) => {
               pending.send(
                 channel.id,
                 text,
@@ -2261,6 +2269,7 @@ function ChannelView({
                   authorAccountId: activeReply.authorAccountId,
                   text: truncateQuote(activeReply.text),
                 },
+                files,
               );
               if (activeReply) onReplyTargetChange(channel.id, undefined);
               // The new message goes after the newest ones: a window in the history makes way for them.

@@ -37,6 +37,7 @@ import { ReactionChips, ReactionPicker, type MessageReacting } from './message-r
 import { MessageBody } from './rich-text/message-blocks';
 import { editableBlocks, type Block } from './rich-text/blocks';
 import { usePollsOn } from './polls/polls-context';
+import { useAttachments } from './attachments/attachments-context';
 
 /** The editor and Lexical load as their own chunk, only when a message is edited. */
 const MessageEditor = lazy(() =>
@@ -44,6 +45,10 @@ const MessageEditor = lazy(() =>
 );
 
 /** The poll of a `poll` message (Phase 2 step 19) loads as its own chunk, when the first poll is drawn. */
+/** The files of a message load as their own chunk, only when a message carries some. */
+const AttachmentList = lazy(() =>
+  import('./attachments/attachment-list').then(({ AttachmentList: list }) => ({ default: list })),
+);
 const PollRow = lazy(() => import('./polls/poll-row').then(({ PollRow: row }) => ({ default: row })));
 
 /** What the list can do with the person's own messages (edit and delete, Phase 2 step 9); absent: nothing. */
@@ -1215,6 +1220,8 @@ const MessageRow = memo(function MessageRow({
   const now = new Date();
   // Polls are on (the conversation provides them): a poll message draws as a poll, otherwise as its question.
   const pollsOn = usePollsOn();
+  // Attachments are on (the conversation provides them): the files of a message are drawn under its content.
+  const attachmentsOn = useAttachments() !== null;
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
@@ -1258,6 +1265,11 @@ const MessageRow = memo(function MessageRow({
   const forwardTarget =
     forwarding?.open && message && !pending && !row.overlay && canForward(message) ? message : undefined;
   const forward = message?.forward ?? undefined;
+  // A copy shows its original's files, never when the original is deleted or hidden; they are not the forwarder's to delete.
+  const files =
+    attachmentsOn && !deleted && !(forward && (forward.deleted || forward.hidden === true))
+      ? (pending?.attachments ?? message?.attachments)
+      : undefined;
   const openForwarded = forwarding?.goToOriginal;
   // Own, confirmed and not deleted: the only messages that can be edited or deleted here.
   const manageable =
@@ -1511,7 +1523,7 @@ const MessageRow = memo(function MessageRow({
                 : undefined
             }
           />
-        ) : config.richTextEnabled ? (
+        ) : text === '' && files && files.length > 0 ? null : config.richTextEnabled ? (
           <MessageBody
             blocks={pending?.blocks ?? message?.blocks}
             text={text}
@@ -1520,6 +1532,15 @@ const MessageRow = memo(function MessageRow({
           />
         ) : (
           <p className={pending?.status === 'sending' ? 'bm-text bm-text--sending' : 'bm-text'}>{text}</p>
+        )}
+        {files && files.length > 0 && !editingThis && (
+          <Suspense fallback={null}>
+            <AttachmentList
+              files={files}
+              authorAccountId={forward ? '' : authorId}
+              sending={pending !== undefined}
+            />
+          </Suspense>
         )}
         {message && !pending && <ReactionChips message={message} nameOf={nameOf} reacting={reacting} />}
         {message?.thread && threading && !pending && (

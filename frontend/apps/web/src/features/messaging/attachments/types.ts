@@ -1,0 +1,48 @@
+/** The kinds the server sorts files into (docs/contracts/phase-2.md, flow 6, step 3). */
+export type FileKind = 'document' | 'image' | 'spreadsheet' | 'archive' | 'other';
+
+/**
+ * A file a message carries (`attachments` of a message, "Server details (step 22)"). `name` is for display only.
+ * `hasThumbnail` stays false until step 25; originals are never drawn in a list.
+ */
+export type Attachment = {
+  fileId: string;
+  name: string;
+  size: number;
+  kind: FileKind | (string & {});
+  hasThumbnail: boolean;
+};
+
+/** What `POST .../files/uploads` answers: a presigned PUT that is valid until `expiresAt`. */
+export type StartedUpload = {
+  fileId: string;
+  uploadUrl: string;
+  method: string;
+  headers: Record<string, string>;
+  expiresAt: string;
+};
+
+/** `scanning` until the malware scan answers; `ready` files can be attached. */
+export type CompletedFile = {
+  id: string;
+  status: 'scanning' | 'ready';
+  kind: string;
+  size: number;
+  name: string;
+};
+
+/** The file calls of one cell (flow 6). Signed URLs are used inside these calls only: never stored, cached or logged. */
+export type FilesApi = {
+  start: (
+    orgId: string,
+    input: { conversationId: string; name: string; size: number; contentType: string },
+    signal?: AbortSignal,
+  ) => Promise<StartedUpload>;
+  /** Uploads the bytes to the presigned URL of `start` (a `fetch` PUT straight to object storage). */
+  put: (upload: StartedUpload, file: Blob, signal?: AbortSignal) => Promise<void>;
+  /** Idempotent: a repeat answers the stored file, so it is also how the scan's outcome is read. */
+  complete: (orgId: string, fileId: string, signal?: AbortSignal) => Promise<CompletedFile>;
+  /** Downloads through the API (access is checked again, `302` to a 60-second signed URL) and answers the bytes. */
+  download: (orgId: string, fileId: string, signal?: AbortSignal) => Promise<Blob>;
+  remove: (orgId: string, fileId: string) => Promise<void>;
+};

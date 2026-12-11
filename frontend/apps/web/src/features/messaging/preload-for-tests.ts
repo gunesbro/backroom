@@ -14,5 +14,7 @@ export async function preloadWorkspaceModules(): Promise<void> {
     import('./forward-dialog'),
     import('./threads-view'),
     import('./sidebar/personal-sidebar'),
+    import('./attachments/attachment-list'),
+    import('./attachments/attachment-tray'),
   ]);
 }

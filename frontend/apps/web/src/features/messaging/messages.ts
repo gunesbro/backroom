@@ -135,6 +135,7 @@ type Key =
   | 'errorCharacters'
   | 'errorMention'
   | 'errorMentionLimit'
+  | 'errorAttachments'
   | 'errorGroupMention'
   | 'linksLimit'
   | 'addMenu'
@@ -447,6 +448,8 @@ export const messages: Messages<Key> = {
     errorCharacters: 'This message has characters that cannot be sent. Remove them and try again.',
     errorMention: "One of the people you mentioned can't be mentioned. Remove the mention and try again.",
     errorMentionLimit: 'This message mentions too many people (50 at most).',
+    errorAttachments:
+      'One or more files can no longer be attached. Your message was not sent; attach the files again.',
     errorGroupMention: "Mentioning everyone or a group isn't available yet.",
     linksLimit: 'This message has {count} different links; 50 is the most. Remove some to send it.',
     addMenu: 'Add',
@@ -770,6 +773,8 @@ export const messages: Messages<Key> = {
     errorCharacters: 'Bu mesajda gönderilemeyen karakterler var. Kaldırıp yeniden dene.',
     errorMention: 'Anmak istediğin kişilerden biri anılamıyor. Anmayı kaldırıp yeniden dene.',
     errorMentionLimit: 'Bu mesajda çok fazla kişi anılıyor (en fazla 50).',
+    errorAttachments:
+      'Bir ya da daha fazla dosya artık eklenemiyor. Mesajın gönderilmedi; dosyaları yeniden ekle.',
     errorGroupMention: 'Herkesi ya da bir grubu anma henüz kullanılamıyor.',
     linksLimit:
       'Bu mesajda {count} farklı bağlantı var; en fazla 50 olabilir. Göndermek için birkaçını kaldır.',

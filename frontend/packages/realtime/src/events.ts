@@ -21,6 +21,15 @@ export type LiveBroadcast = {
  * (`originalMessageId` and the fields next to it) only for a public-channel source, and clients read a private source's
  * message again over HTTP to get the link.
  */
+/** A file a message carries (Phase 2 step 22). `hasThumbnail` is false until thumbnails exist. */
+export type LiveAttachment = {
+  fileId: string;
+  name: string;
+  size: number;
+  kind: string;
+  hasThumbnail: boolean;
+};
+
 export type LiveForward = {
   originalMessageId?: string | null | undefined;
   originalConversationId?: string | null | undefined;
@@ -32,6 +41,8 @@ export type LiveForward = {
   text?: string | null | undefined;
   deleted: boolean;
   createdAt?: string | null | undefined;
+  /** The original's files (none when it is deleted or hidden by the plan). */
+  attachments?: LiveAttachment[] | null | undefined;
 };
 
 export type LiveMessage = {
@@ -55,6 +66,8 @@ export type LiveMessage = {
   forward?: LiveForward | null | undefined;
   /** The note of a forwarded copy. */
   noteBlocks?: unknown;
+  /** The message's files in attach order; present (also empty) when the server has attachments on. */
+  attachments?: LiveAttachment[] | null | undefined;
 };
 
 /**
@@ -129,6 +142,8 @@ export type MessageEdited = {
   forward?: LiveForward | null | undefined;
   /** The copy's own note, when it has one. */
   noteBlocks?: unknown;
+  /** The new list of files (Phase 2 step 22): present means the whole new list (`[]` none), absent means unchanged. */
+  attachments?: LiveAttachment[] | null | undefined;
   /** Set when the message is a reply in a thread: `conversationId` is then the thread's parent, and the numbers the thread's. */
   threadId?: string | null | undefined;
 };
