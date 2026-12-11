@@ -311,12 +311,13 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         lastMessageSeq: item.lastMessageSeq,
         ...(before?.synced === undefined ? {} : { synced: before.synced }),
         ...boundarySeqOf(item),
+        ...(before?.links === true ? { links: true } : {}),
       };
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.conversationId);
     }
 
     if (config.planLimitsEnabled) {
-      await applyBoundaries(
+      const cleared = await applyBoundaries(
         { queryClient, store, scope, orgId },
         walk.conversations.map((item) => ({
           id: item.conversationId,
@@ -325,6 +326,16 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         })),
         meta,
       );
+      // Their device pages were emptied: they are read in full when opened.
+      for (const id of cleared) {
+        const entry = next[id];
+        if (entry)
+          next[id] = {
+            changeSeq: entry.changeSeq,
+            lastMessageSeq: entry.lastMessageSeq,
+            ...(entry.boundarySeq === undefined ? {} : { boundarySeq: entry.boundarySeq }),
+          };
+      }
     }
 
     await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));
@@ -397,12 +408,13 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         lastMessageSeq: item.lastMessageSeq,
         ...(before?.synced === undefined ? {} : { synced: before.synced }),
         ...boundarySeqOf(item),
+        ...(before?.links === true ? { links: true } : {}),
       };
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.id);
     }
 
     if (config.planLimitsEnabled) {
-      await applyBoundaries(
+      const cleared = await applyBoundaries(
         { queryClient, store, scope, orgId },
         walk.conversations.map((item) => ({
           id: item.id,
@@ -411,6 +423,16 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         })),
         meta,
       );
+      // Their device pages were emptied: they are read in full when opened.
+      for (const id of cleared) {
+        const entry = next[id];
+        if (entry)
+          next[id] = {
+            changeSeq: entry.changeSeq,
+            lastMessageSeq: entry.lastMessageSeq,
+            ...(entry.boundarySeq === undefined ? {} : { boundarySeq: entry.boundarySeq }),
+          };
+      }
     }
 
     await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));

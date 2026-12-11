@@ -10,7 +10,7 @@ import {
   type ConversationPages,
   type MessagePages,
 } from '../queries';
-import { floorOf, setFloor } from '../plan-limits/boundary';
+import { floorOf, hasLink, knownFloor, setFloor } from '../plan-limits/boundary';
 import { rememberSeq } from '../seq-memory';
 import { sectionsKey } from '../sidebar/sidebar-cache';
 import type { SidebarSection } from '../sidebar/types';
@@ -219,6 +219,8 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
       if (!data || !listed || isDetached(data) || data.pages[0]?.epoch === undefined) return;
       // The seqs of a page belong to its epoch: they are written only where the cache holds the same one.
       if ((await store.getCursors(scope)).epoch !== data.pages[0].epoch) return;
+      // The sync has not said what the plan hides here (or forgot): nothing is written until it does.
+      if (config.planLimitsEnabled && knownFloor(orgId, conversationId) === undefined) return;
       const floor = floorOf(orgId, conversationId);
       const messages =
         floor > 0 ? newestFirstOf(data).filter((message) => message.seq >= floor) : newestFirstOf(data);
@@ -241,6 +243,19 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
         written.set(conversationId, { min: oldest.seq, max: newest.seq });
       }
 
+      // The boundary moved while this was being written: the sync set the floor before it read the device, so a write that
+      // finishes after that read is cut here, and one that finished before it was cut by the sync.
+      const nowFloor = floorOf(orgId, conversationId);
+      if (nowFloor > floor) {
+        await store.putPage(
+          scope,
+          conversationId,
+          messages.filter((message) => message.seq >= nowFloor),
+        );
+        written.delete(conversationId);
+        saved.delete(conversationId);
+      }
+
       // Access ended while this was being written (the list no longer has it), or the epoch moved: nothing of it
       // stays.
       if (!isListed() || (await store.getCursors(scope)).epoch !== data.pages[0].epoch) {
@@ -252,12 +267,27 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
 
       for (const message of changed) seen.add(message);
       // A new conversation: its numbers are the ones heard last; a change after them is not in what was written.
-      await updateMeta(store, scope, (meta) =>
+      const links = config.planLimitsEnabled && changed.some(hasLink);
+      await updateMeta(store, scope, (meta) => {
+        const entry = meta[conversationId];
+        // A message that quotes or copies another: a boundary move may make it show a hidden one.
+        if (entry)
+          return links && entry.links !== true
+            ? { ...meta, [conversationId]: { ...entry, links: true } }
+            : meta;
         // Checked again when the entry is written: a purge in between must not get its entry back.
-        conversationId in meta || !isListed()
-          ? meta
-          : { ...meta, [conversationId]: { changeSeq: 0, lastMessageSeq: 0, synced: 0 } },
-      );
+        return isListed()
+          ? {
+              ...meta,
+              [conversationId]: {
+                changeSeq: 0,
+                lastMessageSeq: 0,
+                synced: 0,
+                ...(links ? { links: true } : {}),
+              },
+            }
+          : meta;
+      });
     });
   };
 

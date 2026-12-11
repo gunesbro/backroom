@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { config } from '@/config';
 import type { Cell, MessagingApi } from '../api';
+import { forgetFloors } from '../plan-limits/boundary';
 import type { SyncTrigger } from './engine';
 
 /** The tab was hidden at least this long: it syncs when it comes back. */
@@ -15,6 +16,8 @@ export interface MessageSync {
   run: (trigger: SyncTrigger) => Promise<void>;
   /** The person lost a conversation (a 403 or 404 on it): its cached content is deleted from the device too. */
   purgeStored: (conversationId: string) => void;
+  /** A sync engine is running (not still loading, not the flag off, not a server without sync). */
+  active?: boolean;
 }
 
 const OFF: MessageSync = {
@@ -133,6 +136,8 @@ export function useMessageSync({
       teardown = () => {
         persist.stop();
         engine.dispose();
+        // Leaving the organization: nothing of its floors is kept.
+        forgetFloors(orgId);
       };
       setController(controllerNow);
       void engine.run('start');
@@ -183,7 +188,12 @@ export function useMessageSync({
   );
 
   return useMemo(
-    () => ({ defer: (controller ?? OFF).defer, run: (controller ?? OFF).run, purgeStored }),
+    () => ({
+      defer: (controller ?? OFF).defer,
+      run: (controller ?? OFF).run,
+      purgeStored,
+      active: controller !== undefined,
+    }),
     [controller, purgeStored],
   );
 }

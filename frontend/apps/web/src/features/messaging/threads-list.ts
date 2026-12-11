@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from 'react';
 import {
   useInfiniteQuery,
   useQuery,
@@ -281,13 +282,17 @@ export function forgetConversationThreads(
 /** Whether a followed thread of the cached lists is marked `rootHidden` (Phase 2 step 20): the plan hides its root message. */
 export function useIsRootHidden(orgId: string, threadId: string | undefined): boolean {
   const queryClient = useQueryClient();
-  if (!config.planLimitsEnabled || threadId === undefined) return false;
-  const lists = queryClient.getQueriesData<{ pages: { threads: FollowedThread[] }[] }>({
-    queryKey: [...threadsScopeKey(orgId), 'list'],
-  });
-  return lists.some(([, data]) =>
-    data?.pages.some((page) =>
-      page.threads.some((item) => item.threadId === threadId && item.rootHidden === true),
-    ),
-  );
+  const read = useCallback(() => {
+    if (!config.planLimitsEnabled || threadId === undefined) return false;
+    const lists = queryClient.getQueriesData<{ pages: { threads: FollowedThread[] }[] }>({
+      queryKey: [...threadsScopeKey(orgId), 'list'],
+    });
+    return lists.some(([, data]) =>
+      data?.pages.some((page) =>
+        page.threads.some((item) => item.threadId === threadId && item.rootHidden === true),
+      ),
+    );
+  }, [queryClient, orgId, threadId]);
+  // The lists change under the panel (a sync, an event, a read): the answer follows them.
+  return useSyncExternalStore((notify) => queryClient.getQueryCache().subscribe(notify), read, read);
 }

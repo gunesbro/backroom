@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import axe from 'axe-core';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { Locale } from '@backroom/i18n';
 import type { RealtimeClient } from '@backroom/realtime';
 import { AuthProvider } from '@/features/auth';
+import { ApiError } from '@/shared/http';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient, noSyncApi } from '@/testing/fakes';
 import { AllDmsView } from '../all-dms/all-dms-view';
@@ -374,7 +375,13 @@ describe('Reading position', () => {
     renderWorkspace(api);
     await screen.findByText('message 3');
     const log = document.querySelector<HTMLElement>('[role="feed"]');
-    if (!log) throw new Error('no log');
+    const rows = log?.querySelector<HTMLElement>('.bm-rows');
+    if (!log || !rows) throw new Error('no log');
+    // The note is 72 px tall (with its margins) above the rows while it is shown.
+    Object.defineProperty(rows, 'offsetTop', {
+      configurable: true,
+      get: () => (document.querySelector('[data-testid="history-boundary-notice"]') ? 72 : 0),
+    });
     Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 2000 });
     log.scrollTop = 100;
     fireEvent.scroll(log);
@@ -383,14 +390,50 @@ describe('Reading position', () => {
     emit('HistoryBoundaryChanged', { orgId: 'org-1', visibleFrom: '2026-11-28T00:00:00Z' });
 
     await screen.findByTestId('history-boundary-notice');
-    // The rows moved down by the height of the note with its margins, and so did the scroll position.
-    const note = await screen.findByTestId('history-boundary-notice');
-    const style = getComputedStyle(note);
-    const height =
-      56 + Number.parseFloat(style.marginTop || '0') + Number.parseFloat(style.marginBottom || '0');
     await waitFor(() => {
-      expect(log.scrollTop).toBe(100 + height);
+      expect(log.scrollTop).toBe(172);
     });
+    // The rows are drawn from where they start now, so the first one stays where the reader had it.
+    expect(rows.querySelector('li')?.style.transform).toMatch(/translateY\(\d+px\)/u);
+  });
+});
+
+describe('The thread panel', () => {
+  it('Open_ThreadWhoseRootTheListMarkedHidden_ShowsThePlaceholderInsteadOfTheRoot', async () => {
+    const thread: FollowedThread = {
+      threadId: 't-1',
+      conversationId: GENERAL.id,
+      rootMessageId: 'm-root',
+      replyCount: 2,
+      lastReplyAt: '2026-11-28T10:00:00Z',
+      readState: { lastReadSeq: 0, version: 0, unreadCount: 0 },
+      rootHidden: true,
+    };
+    const { api, listMessages } = fakeApi({
+      messages: [message(3, { kind: 'text' })],
+      next: null,
+      epoch: 'e1',
+    });
+    api.listFollowedThreads = vi.fn(() => Promise.resolve({ threads: [thread], next: null }));
+    const read = listMessages as unknown as Mock<
+      (org: string, conversation: string, cursor: unknown) => Promise<unknown>
+    >;
+    read.mockImplementation((_org, _conversation, cursor) =>
+      cursor && typeof cursor === 'object' && 'around' in cursor
+        ? Promise.reject(new ApiError(404, 'messaging.message_not_found'))
+        : Promise.resolve({ messages: [message(3, { kind: 'text' })], next: null, epoch: 'e1' }),
+    );
+    renderWorkspace(api);
+    await screen.findByText('message 3');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Threads/u })).not.toHaveAttribute('aria-disabled');
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Threads/u }));
+    fireEvent.click(await screen.findByText('This message is not visible on the current plan'));
+
+    const panel = await screen.findByRole('complementary');
+    expect(await within(panel).findByText('This message is not visible on the current plan')).toBeVisible();
+    expect(within(panel).queryByRole('textbox')).not.toBeInTheDocument();
   });
 });
 

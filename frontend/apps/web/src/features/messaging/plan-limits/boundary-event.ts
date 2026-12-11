@@ -1,10 +1,9 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { config } from '@/config';
 import { conversationsKey } from '../queries';
-import { savedScopeKey } from '../saved/saved-cache';
-import { threadsScopeKey } from '../threads-list';
 import { allDmsScopeKey } from '../all-dms/list';
 import type { MessageSync } from '../sync/use-sync';
+import { refreshHiddenViews } from './stale-views';
 import { planLimitsKey } from './use-plan-limits';
 
 // The client rule of `HistoryBoundaryChanged` (docs/contracts/phase-2.md, flow 12, "Plan change"): the event is only a
@@ -26,7 +25,7 @@ export function clearBoundaryTimers(): void {
 export function scheduleBoundarySync(
   queryClient: QueryClient,
   orgId: string,
-  sync: Pick<MessageSync, 'run'>,
+  getSync: () => Pick<MessageSync, 'run' | 'active'>,
   random: () => number = Math.random,
 ): void {
   if (!config.planLimitsEnabled || timers.has(orgId)) return;
@@ -35,29 +34,27 @@ export function scheduleBoundarySync(
     orgId,
     setTimeout(() => {
       timers.delete(orgId);
-      void run(queryClient, orgId, sync);
+      void run(queryClient, orgId, getSync());
     }, delay),
   );
 }
 
-async function run(queryClient: QueryClient, orgId: string, sync: Pick<MessageSync, 'run'>): Promise<void> {
+async function run(
+  queryClient: QueryClient,
+  orgId: string,
+  sync: Pick<MessageSync, 'run' | 'active'>,
+): Promise<void> {
   // The day count shown in the notice may have changed.
   void queryClient.invalidateQueries({ queryKey: planLimitsKey(orgId) });
-  // What the boundary may have newly hidden is read again wherever it is held in memory: pins, saved items and reminders,
-  // followed threads (their roots). The bell is not in the web app yet.
-  void queryClient.invalidateQueries({ queryKey: savedScopeKey(orgId) });
-  void queryClient.invalidateQueries({ queryKey: threadsScopeKey(orgId) });
-  void queryClient.invalidateQueries({
-    queryKey: ['orgs', orgId, 'conversations'],
-    predicate: (query) => query.queryKey[4] === 'pins',
-  });
-  if (config.syncEnabled) {
+  refreshHiddenViews(queryClient, orgId);
+  if (config.syncEnabled && sync.active === true) {
     // The sync carries each conversation's boundary and applies it (screen and device cache).
     await sync.run('manual');
     return;
   }
 
-  // Without the local cache nothing holds history across a start: the lists and the loaded history are read again.
+  // No sync runs (the flag is off, its code is still loading, or the server has none): the lists and the loaded history
+  // are read again, and what nobody shows is forgotten. A sync that starts later applies the boundaries on its own.
   void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
   void queryClient.invalidateQueries({ queryKey: [...allDmsScopeKey(orgId)] });
   queryClient.removeQueries({

@@ -94,6 +94,7 @@ import { cancelListRefresh } from './read-state';
 import { cancelAllDmsRefresh } from './all-dms/list';
 import { useMessageSaving } from './saved/use-message-saving';
 import type { SavedItem } from './saved/types';
+import { floorOf } from './plan-limits/boundary';
 import { HistoryBoundaryNotice } from './plan-limits/history-boundary-notice';
 import { useVisibleHistoryDays } from './plan-limits/use-plan-limits';
 import { PollsContext, PollsOnContext, type PollsContextValue } from './polls/polls-context';
@@ -1727,7 +1728,7 @@ function ChannelView({
     () => (threadsAvailable ? { open: openThread, openThread: openThreadById } : undefined),
     [threadsAvailable, openThread, openThreadById],
   );
-  const threadRoot =
+  const rawThreadRoot =
     thread &&
     (confirmed.find((message) =>
       thread.rootId !== undefined
@@ -1735,6 +1736,16 @@ function ChannelView({
         : message.thread?.threadId === thread.threadId,
     ) ??
       thread.root);
+  // The plan hides the root now (the boundary moved): neither the list nor the panel's own copy may show it.
+  const rootFloor = config.planLimitsEnabled ? floorOf(orgId, channel.id) : 0;
+  const rootNowHidden = rawThreadRoot !== undefined && rawThreadRoot.seq < rootFloor;
+  const threadRoot = rootNowHidden ? undefined : rawThreadRoot;
+  if (rootNowHidden && thread?.root) {
+    // The panel's own copy of the root goes too (adjusted while rendering, as React allows for the component's own state).
+    const next = { ...thread, rootHidden: true };
+    delete next.root;
+    setThread(next);
+  }
   const threadId = threadRoot?.thread?.threadId ?? thread?.threadId;
   // A root that is not loaded (a reference row far from it) is read with the window around it, once.
   const missingRootId = thread && !threadRoot ? thread.rootId : undefined;
@@ -2025,7 +2036,10 @@ function ChannelView({
             conversationId={channel.id}
             channelName={name}
             root={threadRoot}
-            rootHidden={config.planLimitsEnabled && (shownThread.rootHidden === true || knownRootHidden)}
+            rootHidden={
+              config.planLimitsEnabled &&
+              (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
+            }
             threadId={threadId}
             pending={pending}
             authorName={authorName}
@@ -2036,7 +2050,10 @@ function ChannelView({
             readOn={readOn}
             canReply={
               composerShown &&
-              !(config.planLimitsEnabled && (shownThread.rootHidden === true || knownRootHidden))
+              !(
+                config.planLimitsEnabled &&
+                (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
+              )
             }
             initialPosition={initialThreadPosition}
             followOverride={threadId === undefined ? undefined : followChoices[threadId]}

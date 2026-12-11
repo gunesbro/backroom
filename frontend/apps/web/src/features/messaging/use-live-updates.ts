@@ -390,7 +390,7 @@ export function useLiveUpdates({
       gated('HistoryBoundaryChanged', (event) => {
         if (!config.planLimitsEnabled || event.orgId !== latest.current.orgId) return;
         // Only a signal: the sync runs after a random wait of 0 to 30 seconds and carries the new boundaries.
-        scheduleBoundarySync(queryClient, event.orgId, latest.current.sync);
+        scheduleBoundarySync(queryClient, event.orgId, () => latest.current.sync);
       }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);
