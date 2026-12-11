@@ -12,6 +12,7 @@ import {
   useState,
   type FocusEvent,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
 } from 'react';
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
@@ -121,6 +122,7 @@ export function MessageList({
   rows,
   hasEarlier,
   loadingEarlier,
+  historyNotice,
   onLoadEarlier,
   hasNewer,
   loadingNewer,
@@ -157,6 +159,8 @@ export function MessageList({
   rows: readonly Row[];
   hasEarlier: boolean;
   loadingEarlier: boolean;
+  /** Plan limits (step 20): the note shown at the top when the oldest visible message is the boundary of the plan. */
+  historyNotice?: ReactNode;
   onLoadEarlier: () => void;
   /** Pages of newer messages were dropped from memory and are loaded again near the end of the list. */
   hasNewer: boolean;
@@ -706,6 +710,7 @@ export function MessageList({
         }}
       >
         {loadingEarlier && <p className="bm-log__status">{t('loadingEarlier')}</p>}
+        {!hasEarlier && historyNotice}
         <ol className="bm-rows" role="none" style={{ height: total }}>
           {items.map((item) => {
             const row = rows[item.index];

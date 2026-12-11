@@ -12,6 +12,7 @@ import type { MessagePinning } from './message-pins';
 import type { MessageSaving } from './saved/types';
 import type { MessageReacting } from './message-reactions';
 import { messages } from './messages';
+import { planLimitsMessages } from './plan-limits/plan-limits-messages';
 import { formatCount } from './reply-count';
 import type { usePendingMessages } from './pending-messages';
 import { oldestFirst, useChannelMessages } from './queries';
@@ -34,6 +35,7 @@ export function ThreadPanel({
   conversationId,
   channelName,
   root,
+  rootHidden = false,
   threadId,
   pending,
   authorName,
@@ -61,6 +63,8 @@ export function ThreadPanel({
   channelName: string;
   /** The root as the channel's list has it now; undefined when it is not loaded (a thread opened from a reference row). */
   root: Message | undefined;
+  /** Plan limits (step 20): the plan hides the root message, so a placeholder takes its place. */
+  rootHidden?: boolean;
   /** The thread's conversation id; undefined until its first reply is sent. */
   threadId: string | undefined;
   pending: ReturnType<typeof usePendingMessages>;
@@ -94,6 +98,7 @@ export function ThreadPanel({
   onClose: (returnFocus: boolean) => void;
 }) {
   const t = useTranslate(messages);
+  const tp = useTranslate(planLimitsMessages);
   const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   // The panel opens with the focus on its close button, so the keyboard reaches it at once.
@@ -286,7 +291,7 @@ export function ThreadPanel({
           />
         </div>
       ) : (
-        <p className="ph-muted bm-thread__note">{t('threadRootUnknown')}</p>
+        <p className="ph-muted bm-thread__note">{rootHidden ? tp('hiddenByPlan') : t('threadRootUnknown')}</p>
       )}
       {replyCount > 0 && (
         <p className="bm-thread__count">

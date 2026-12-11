@@ -641,3 +641,72 @@ describe('createMessagingApi read state', () => {
     expect(page.conversations[0]?.readState).toBeUndefined();
   });
 });
+
+describe('createMessagingApi plan limits', () => {
+  const api = createMessagingApi('https://cell.example.test', () => Promise.resolve('t'));
+  const boundary = { visibleFrom: '2026-11-27T10:00:00Z', visibleFromSeq: 3, reason: 'plan' };
+
+  it('ListMessages_PageReachedTheBoundary_CarriesTheBoundaryAndTheFlag', async () => {
+    answer({
+      items: [message(4), message(3)],
+      next: null,
+      historyBoundary: boundary,
+      historyBoundaryReached: true,
+    });
+
+    const page = await api.listMessages('o', 'c', { before: 5 });
+
+    expect(page).toMatchObject({ next: null, historyBoundary: boundary, historyBoundaryReached: true });
+  });
+
+  it('ListMessages_AroundWithABoundary_CarriesItToo', async () => {
+    answer({ items: [message(4)], before: null, after: null, epoch: 'e1', historyBoundary: boundary });
+
+    const page = await api.listMessages('o', 'c', { around: 'm4' });
+
+    expect(page.historyBoundary).toEqual(boundary);
+    expect(page.historyBoundaryReached).toBeUndefined();
+  });
+
+  it('ListMessages_WithoutALimit_HasNeitherField', async () => {
+    answer({ items: [message(4)], next: null });
+
+    expect(await api.listMessages('o', 'c', undefined)).toEqual({
+      messages: [expect.anything()],
+      next: null,
+    });
+  });
+
+  it('ListConversations_LastMessageAtNull_MarksNoVisibleMessages', async () => {
+    answer({
+      items: [
+        { id: 'c1', name: null, kind: 'dm', createdAt: '2026-11-20T09:00:00Z', lastMessageAt: null },
+        { id: 'c2', name: null, kind: 'dm', createdAt: '2026-11-20T09:00:00Z' },
+        {
+          id: 'c3',
+          name: null,
+          kind: 'dm',
+          createdAt: '2026-11-20T09:00:00Z',
+          lastMessageAt: '2026-11-28T10:00:00Z',
+        },
+      ],
+      next: null,
+    });
+
+    const { conversations } = await api.listConversations('o', undefined);
+
+    expect(conversations[0]).toMatchObject({ noVisibleMessages: true });
+    expect(conversations[0]).not.toHaveProperty('lastMessageAt');
+    expect(conversations[1]).not.toHaveProperty('noVisibleMessages');
+    expect(conversations[2]).toMatchObject({ lastMessageAt: '2026-11-28T10:00:00Z' });
+  });
+
+  it('PlanLimits_Get_ReadsTheMembersLimitsWithNullAsUnlimited', async () => {
+    const fetchSpy = answer({ visibleHistoryDays: 14 });
+
+    expect(await api.planLimits?.get('o')).toEqual({ visibleHistoryDays: 14, fileQuotaBytes: null });
+    expect(fetchSpy.mock.calls[0]?.[0] as string).toBe(
+      'https://cell.example.test/api/v1/orgs/o/settings/limits',
+    );
+  });
+});

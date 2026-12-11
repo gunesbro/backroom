@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { config } from '@/config';
 import { ApiError } from '@/shared/http';
 import type { Message, MessagingApi } from '../api';
 import { applyChangedMessage, catchUpChannel, MAX_CATCH_UP_PAGES } from '../live-cache';
@@ -9,12 +10,14 @@ import {
   type ConversationPages,
   type MessagePages,
 } from '../queries';
+import { floorOf, setFloor } from '../plan-limits/boundary';
 import { rememberSeq } from '../seq-memory';
 import { sectionsKey } from '../sidebar/sidebar-cache';
 import type { SidebarSection } from '../sidebar/types';
 import {
   purgeConversationFrom,
   readList,
+  readMeta,
   readSectionsKv,
   updateMeta,
   writeList,
@@ -61,10 +64,16 @@ export async function seedMessages(
 ): Promise<Message[] | undefined> {
   const key = messagesKey(orgId, conversationId);
   if (queryClient.getQueryData(key)) return undefined;
-  const [cached, cursors] = await Promise.all([
+  const [stored, cursors] = await Promise.all([
     store.getMessages(scope, conversationId),
     store.getCursors(scope),
   ]);
+  // What the plan hid at the last sync is not drawn, even if it is still on disk (the next sync deletes it).
+  const floor = config.planLimitsEnabled
+    ? ((await readMeta(store, scope))[conversationId]?.boundarySeq ?? 0)
+    : 0;
+  if (floor > 0) setFloor(orgId, conversationId, floor);
+  const cached = floor > 0 ? stored?.filter((message) => message.seq >= floor) : stored;
   if (!cached || cached.length === 0 || cursors.epoch === undefined || queryClient.getQueryData(key))
     return undefined;
   const newestFirst = cached.toReversed();
@@ -210,7 +219,9 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
       if (!data || !listed || isDetached(data) || data.pages[0]?.epoch === undefined) return;
       // The seqs of a page belong to its epoch: they are written only where the cache holds the same one.
       if ((await store.getCursors(scope)).epoch !== data.pages[0].epoch) return;
-      const messages = newestFirstOf(data);
+      const floor = floorOf(orgId, conversationId);
+      const messages =
+        floor > 0 ? newestFirstOf(data).filter((message) => message.seq >= floor) : newestFirstOf(data);
       const newest = messages[0];
       const oldest = messages.at(-1);
       if (!newest || !oldest) return;

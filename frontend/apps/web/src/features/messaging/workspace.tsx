@@ -94,10 +94,12 @@ import { cancelListRefresh } from './read-state';
 import { cancelAllDmsRefresh } from './all-dms/list';
 import { useMessageSaving } from './saved/use-message-saving';
 import type { SavedItem } from './saved/types';
+import { HistoryBoundaryNotice } from './plan-limits/history-boundary-notice';
+import { useVisibleHistoryDays } from './plan-limits/use-plan-limits';
 import { PollsContext, PollsOnContext, type PollsContextValue } from './polls/polls-context';
 import { useComposerPolls } from './polls/use-composer-polls';
 import { useComposerSchedule } from './scheduled/use-composer-schedule';
-import { cancelThreadsRefresh, knownThreadPosition, useThreadsMarker } from './threads-list';
+import { cancelThreadsRefresh, knownThreadPosition, useIsRootHidden, useThreadsMarker } from './threads-list';
 import { turkishSince } from './text';
 import { UnreadBanner } from './unread-banner';
 import { useFirstUnread } from './use-first-unread';
@@ -986,6 +988,12 @@ function ChannelView({
   const t = useTranslate(messages);
   const { user } = useAuth();
   const query = useChannelMessages(api, orgId, channel.id);
+  // Plan limits (step 20): the oldest page ends at the boundary of the visible history, so say why nothing older shows.
+  const atBoundary =
+    config.planLimitsEnabled &&
+    !query.hasNextPage &&
+    query.data?.pages.at(-1)?.historyBoundaryReached === true;
+  const visibleDays = useVisibleHistoryDays(api, orgId, atBoundary);
   // A window in the history (after a jump to a message, or reading far back): no live messages, no unsent rows.
   const { detached } = query;
   // Names of the organization's members, loaded page by page only while an author on screen is unknown.
@@ -1677,6 +1685,8 @@ function ChannelView({
     threadId?: string;
     root?: Message;
     focusId?: string;
+    /** Plan limits (step 20): the root is outside the visible history (a read of it answered 404). */
+    rootHidden?: boolean;
   }>();
   /** The message whose summary (or row) takes the focus back when the panel closes. */
   const threadOpener = useRef<string>(undefined);
@@ -1738,12 +1748,21 @@ function ChannelView({
         if (found)
           setThread((current) => (current?.rootId === missingRootId ? { ...current, root: found } : current));
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        // The plan hides the root: the panel shows its placeholder instead of "not loaded".
+        if (config.planLimitsEnabled && error instanceof ApiError && error.status === 404) {
+          setThread((current) =>
+            current?.rootId === missingRootId ? { ...current, rootHidden: true } : current,
+          );
+        }
+      });
     return () => {
       controller.abort();
     };
   }, [missingRootId, api, orgId, channel.id]);
   const shownThread = threadsAvailable && thread !== undefined ? thread : undefined;
+  // A followed thread whose root the plan hides says so in the list the person opened it from.
+  const knownRootHidden = useIsRootHidden(orgId, threadId);
   // The workspace catches the open thread up with the channel after a reconnect.
   useEffect(() => {
     onThreadChange(shownThread ? threadId : undefined);
@@ -2006,6 +2025,7 @@ function ChannelView({
             conversationId={channel.id}
             channelName={name}
             root={threadRoot}
+            rootHidden={config.planLimitsEnabled && (shownThread.rootHidden === true || knownRootHidden)}
             threadId={threadId}
             pending={pending}
             authorName={authorName}
@@ -2014,7 +2034,10 @@ function ChannelView({
             ownName={user.name}
             locale={locale}
             readOn={readOn}
-            canReply={composerShown}
+            canReply={
+              composerShown &&
+              !(config.planLimitsEnabled && (shownThread.rootHidden === true || knownRootHidden))
+            }
             initialPosition={initialThreadPosition}
             followOverride={threadId === undefined ? undefined : followChoices[threadId]}
             onFollowingChange={changeFollowing}
@@ -2066,6 +2089,7 @@ function ChannelView({
                 rows={rows}
                 hasEarlier={query.hasNextPage}
                 loadingEarlier={query.isFetchingNextPage}
+                historyNotice={atBoundary ? <HistoryBoundaryNotice days={visibleDays} /> : undefined}
                 onLoadEarlier={loadEarlier}
                 hasNewer={query.hasPreviousPage}
                 loadingNewer={query.isFetchingPreviousPage}

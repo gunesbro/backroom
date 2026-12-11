@@ -8,6 +8,8 @@ import { useTranslate } from '@/shared/locale';
 import type { Channel, MessagingApi } from '../api';
 import { conversationErrorText } from '../conversation-errors';
 import { messages, type MessageKey } from '../messages';
+import { hasNoVisibleMessages } from '../plan-limits/boundary';
+import { planLimitsMessages } from '../plan-limits/plan-limits-messages';
 import { MAX_UNREAD } from '../read-state';
 import { allDmsMessages, type AllDmsMessageKey } from './messages';
 import {
@@ -274,6 +276,7 @@ const DmRow = memo(function DmRow({
 }) {
   const t = useTranslate(messages);
   const ta = useTranslate(allDmsMessages);
+  const tp = useTranslate(planLimitsMessages);
   const group = conversation.kind === 'group_dm';
   const people = (conversation.participantAccountIds?.length ?? 0) + 1;
   const count = config.readStateEnabled ? (conversation.readState?.unreadCount ?? 0) : 0;
@@ -292,6 +295,7 @@ const DmRow = memo(function DmRow({
               text: preview.text,
             })
           : preview.text;
+  const noVisible = previewText === undefined && hasNoVisibleMessages(conversation);
   const sentAt = conversation.lastMessageAt === undefined ? undefined : new Date(conversation.lastMessageAt);
   const classNames = ['bm-alldms__open'];
   if (count > 0) classNames.push('bm-alldms__open--unread');
@@ -327,6 +331,7 @@ const DmRow = memo(function DmRow({
             </svg>
           )}
         </span>
+        {noVisible && <span className="bm-alldms__preview ph-muted">{tp('noVisibleMessages')}</span>}
         {previewText !== undefined && (
           // Plain text, never markup: React escapes it; emoji are drawn as images of our set.
           <span className="bm-alldms__preview ph-muted">

@@ -8,7 +8,9 @@ import { forgetSeqs } from '../seq-memory';
 import { applySyncedSections, withSyncedPrefs } from '../sidebar/sidebar-cache';
 import type { SidebarSection } from '../sidebar/types';
 import { threadsScopeKey } from '../threads-list';
+import { applyBoundaries } from '../plan-limits/boundary-sync';
 import { purgeConversationFrom, readList, readMeta, updateMeta, type MetaMap, type SyncStore } from './cache';
+import type { HistoryBoundary } from '../plan-limits/types';
 import type { DeltaPage, SnapshotConversation, SyncConversation, SyncReadState } from './types';
 
 // The sync engine of one organization (ADR 0011, "Sync: snapshot plus delta"; docs/contracts/phase-2.md, "Client
@@ -111,6 +113,24 @@ const toReadState = (state: SyncReadState) => ({
   version: state.version,
   unreadCount: state.unreadCount,
 });
+
+/** The boundary a conversation of an answer carries, only with the feature on. */
+const boundaryOf = (item: { historyBoundary?: HistoryBoundary | undefined }) =>
+  config.planLimitsEnabled ? item.historyBoundary : undefined;
+
+const boundarySeqOf = (item: { historyBoundary?: HistoryBoundary | undefined }) => {
+  const boundary = boundaryOf(item);
+  return boundary ? { boundarySeq: boundary.visibleFromSeq } : {};
+};
+
+/** The list entry with the boundary of the answer: what an earlier "no visible messages" read said is dropped with it. */
+function withBoundary(item: Channel, boundary: HistoryBoundary | undefined): Channel {
+  if (!config.planLimitsEnabled) return item;
+  const rest: Channel = { ...item };
+  delete rest.historyBoundary;
+  delete rest.noVisibleMessages;
+  return boundary ? { ...rest, historyBoundary: boundary } : rest;
+}
 
 const shownInList = (conversation: { kind: string; archived: boolean }) =>
   !conversation.archived && conversation.kind !== 'thread';
@@ -257,7 +277,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
             item.lastMessageSeq === state.lastMessageSeq &&
             item.readState?.lastReadSeq === readState?.lastReadSeq &&
             item.readState?.version === readState?.version &&
-            item.readState?.unreadCount === readState?.unreadCount;
+            item.readState?.unreadCount === readState?.unreadCount &&
+            item.historyBoundary?.visibleFromSeq === boundaryOf(state)?.visibleFromSeq;
           const merged =
             config.sidebarPrefsEnabled && state.prefs
               ? withSyncedPrefs(item, state.prefs, state.lastMessageSeq)
@@ -265,7 +286,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
           if (same && merged === item) return item;
           pageChanged = true;
           return {
-            ...merged,
+            ...withBoundary(merged, boundaryOf(state)),
             changeSeq: state.changeSeq,
             lastMessageSeq: state.lastMessageSeq,
             ...(readState ? { readState } : {}),
@@ -289,8 +310,21 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         changeSeq: item.changeSeq,
         lastMessageSeq: item.lastMessageSeq,
         ...(before?.synced === undefined ? {} : { synced: before.synced }),
+        ...boundarySeqOf(item),
       };
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.conversationId);
+    }
+
+    if (config.planLimitsEnabled) {
+      await applyBoundaries(
+        { queryClient, store, scope, orgId },
+        walk.conversations.map((item) => ({
+          id: item.conversationId,
+          lastMessageSeq: item.lastMessageSeq,
+          historyBoundary: item.historyBoundary,
+        })),
+        meta,
+      );
     }
 
     await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));
@@ -335,6 +369,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
       changeSeq: item.changeSeq,
       lastMessageSeq: item.lastMessageSeq,
       ...(config.readStateEnabled && item.readState ? { readState: toReadState(item.readState) } : {}),
+      ...(boundaryOf(item) ? { historyBoundary: boundaryOf(item) } : {}),
       ...(item.participantAccountIds ? { participantAccountIds: item.participantAccountIds } : {}),
       ...(config.sidebarPrefsEnabled && item.prefs
         ? {
@@ -361,8 +396,21 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
         changeSeq: item.changeSeq,
         lastMessageSeq: item.lastMessageSeq,
         ...(before?.synced === undefined ? {} : { synced: before.synced }),
+        ...boundarySeqOf(item),
       };
       if (before?.synced !== undefined && item.changeSeq > before.synced) moved.push(item.id);
+    }
+
+    if (config.planLimitsEnabled) {
+      await applyBoundaries(
+        { queryClient, store, scope, orgId },
+        walk.conversations.map((item) => ({
+          id: item.id,
+          lastMessageSeq: item.lastMessageSeq,
+          historyBoundary: item.historyBoundary,
+        })),
+        meta,
+      );
     }
 
     await updateMeta(store, scope, (current) => mergeMeta(next, meta, current));
