@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axe from 'axe-core';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Locale } from '@backroom/i18n';
@@ -364,6 +364,33 @@ describe('Lists', () => {
 
     expect(await screen.findByText('This message is not visible on the current plan')).toBeVisible();
     expect(listMessages).not.toHaveBeenCalled();
+  });
+});
+
+describe('Reading position', () => {
+  it('Notice_AppearsWhileTheReaderIsScrolledUp_KeepsWhatTheyReadWhereItWas', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { api, listMessages } = fakeApi({ messages: [message(3), message(2)], next: null, epoch: 'e1' });
+    renderWorkspace(api);
+    await screen.findByText('message 3');
+    const log = document.querySelector<HTMLElement>('[role="feed"]');
+    if (!log) throw new Error('no log');
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 2000 });
+    log.scrollTop = 100;
+    fireEvent.scroll(log);
+    listMessages.mockResolvedValue(atBoundary());
+
+    emit('HistoryBoundaryChanged', { orgId: 'org-1', visibleFrom: '2026-11-28T00:00:00Z' });
+
+    await screen.findByTestId('history-boundary-notice');
+    // The rows moved down by the height of the note with its margins, and so did the scroll position.
+    const note = await screen.findByTestId('history-boundary-notice');
+    const style = getComputedStyle(note);
+    const height =
+      56 + Number.parseFloat(style.marginTop || '0') + Number.parseFloat(style.marginBottom || '0');
+    await waitFor(() => {
+      expect(log.scrollTop).toBe(100 + height);
+    });
   });
 });
 

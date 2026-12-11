@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { config } from '@/config';
 import { conversationsKey } from '../queries';
+import { savedScopeKey } from '../saved/saved-cache';
+import { threadsScopeKey } from '../threads-list';
 import { allDmsScopeKey } from '../all-dms/list';
 import type { MessageSync } from '../sync/use-sync';
 import { planLimitsKey } from './use-plan-limits';
@@ -41,6 +43,14 @@ export function scheduleBoundarySync(
 async function run(queryClient: QueryClient, orgId: string, sync: Pick<MessageSync, 'run'>): Promise<void> {
   // The day count shown in the notice may have changed.
   void queryClient.invalidateQueries({ queryKey: planLimitsKey(orgId) });
+  // What the boundary may have newly hidden is read again wherever it is held in memory: pins, saved items and reminders,
+  // followed threads (their roots). The bell is not in the web app yet.
+  void queryClient.invalidateQueries({ queryKey: savedScopeKey(orgId) });
+  void queryClient.invalidateQueries({ queryKey: threadsScopeKey(orgId) });
+  void queryClient.invalidateQueries({
+    queryKey: ['orgs', orgId, 'conversations'],
+    predicate: (query) => query.queryKey[4] === 'pins',
+  });
   if (config.syncEnabled) {
     // The sync carries each conversation's boundary and applies it (screen and device cache).
     await sync.run('manual');

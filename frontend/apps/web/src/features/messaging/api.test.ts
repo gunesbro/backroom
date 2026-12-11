@@ -701,6 +701,19 @@ describe('createMessagingApi plan limits', () => {
     expect(conversations[2]).toMatchObject({ lastMessageAt: '2026-11-28T10:00:00Z' });
   });
 
+  it('ListConversations_ServerFlagNoVisibleMessages_IsKept', async () => {
+    answer({
+      items: [
+        { id: 'c1', name: null, kind: 'dm', createdAt: '2026-11-20T09:00:00Z', noVisibleMessages: true },
+      ],
+      next: null,
+    });
+
+    const { conversations } = await api.listConversations('o', undefined);
+
+    expect(conversations[0]).toMatchObject({ noVisibleMessages: true });
+  });
+
   it('PlanLimits_Get_ReadsTheMembersLimitsWithNullAsUnlimited', async () => {
     const fetchSpy = answer({ visibleHistoryDays: 14 });
 

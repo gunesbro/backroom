@@ -354,6 +354,30 @@ export function MessageList({
     updateFar(element);
   }, [rows, total, updateFar, virtualizer, anchorAt, detached]);
 
+  // The plan's note above the rows appears or goes away: the rows move down or up by its height, and a reader who is not
+  // at the top or the end is kept where they were by the same amount (the row anchor above does not know about it).
+  const showsNotice = !hasEarlier && historyNotice !== undefined && historyNotice !== null;
+  const noticeHeight = useRef(0);
+  const noticeShown = useRef(false);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || noticeShown.current === showsNotice) return;
+    noticeShown.current = showsNotice;
+    let delta = -noticeHeight.current;
+    if (showsNotice) {
+      const note = element.querySelector<HTMLElement>('.bm-log__boundary');
+      const style = note ? getComputedStyle(note) : undefined;
+      noticeHeight.current = note
+        ? note.offsetHeight +
+          (Number.parseFloat(style?.marginTop ?? '') || 0) +
+          (Number.parseFloat(style?.marginBottom ?? '') || 0)
+        : 0;
+      delta = noticeHeight.current;
+    }
+
+    if (element.scrollTop > 0 && !following.current) element.scrollTop += delta;
+  }, [showsNotice]);
+
   // Which messages are on screen, for automatic reads (Phase 2 step 11): one observer for the log, which watches the
   // rows that are drawn (they come and go with the scroll). It tells the owner the highest seq in view when that changes.
   const onViewedRef = useRef(onViewed);
