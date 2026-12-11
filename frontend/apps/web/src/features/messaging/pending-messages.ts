@@ -238,9 +238,17 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
 
   const discard = useCallback(
     (channelId: string, clientMessageId: string) => {
+      // A message that was refused or given up keeps no files: the uploads were never attached, so they are deleted now
+      // (best effort; the server also deletes unattached uploads after a day).
+      const dropped = latest.current[channelId]?.find((item) => item.clientMessageId === clientMessageId);
+      const files = api.files;
+      if (dropped?.status === 'failed' && files) {
+        for (const file of dropped.attachments ?? [])
+          void files.remove(orgId, file.fileId).catch(() => undefined);
+      }
       update(channelId, (list) => list.filter((item) => item.clientMessageId !== clientMessageId));
     },
-    [update],
+    [api, orgId, update],
   );
 
   /** Drops confirmed messages that a fetched page now contains. */

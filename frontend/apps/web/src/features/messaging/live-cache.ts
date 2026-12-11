@@ -278,6 +278,33 @@ function withoutFiles(forward: Forward): Forward {
   return rest;
 }
 
+/**
+ * A file the person deleted leaves the cached message at once (the list of the open conversation, the thread's, the
+ * followed threads' root). The version stays: the live event of the same change carries the number and the new list.
+ */
+export function removeAttachmentFromCache(
+  queryClient: QueryClient,
+  orgId: string,
+  messageId: string,
+  fileId: string,
+): void {
+  const without = (current: Message): Message | undefined =>
+    current.attachments?.some((file) => file.fileId === fileId)
+      ? { ...current, attachments: current.attachments.filter((file) => file.fileId !== fileId) }
+      : undefined;
+  for (const [key] of queryClient.getQueriesData<MessagePages>({
+    queryKey: ['orgs', orgId, 'conversations'],
+  })) {
+    const conversationId = key[3];
+    if (key[4] === 'messages' && typeof conversationId === 'string') {
+      changeMessage(queryClient, orgId, conversationId, messageId, without);
+    }
+  }
+  queryClient.setQueryData<Message>(threadRootKey(orgId, messageId), (root) =>
+    root ? (without(root) ?? root) : root,
+  );
+}
+
 /** A live edit: new content, unless the event is not newer than the version the cache has (or the message is gone). */
 export function applyMessageEdited(queryClient: QueryClient, event: MessageEdited): void {
   const conversationId = cacheOf(event);

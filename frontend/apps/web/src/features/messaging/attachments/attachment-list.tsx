@@ -1,6 +1,8 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/shared/http';
 import { useLocale, useTranslate } from '@/shared/locale';
+import { removeAttachmentFromCache } from '../live-cache';
 import { attachmentMessages, type AttachmentKey } from './attachments-messages';
 import { useAttachments } from './attachments-context';
 import { sizeParts } from './format';
@@ -27,29 +29,53 @@ function downloadErrorKey(error: unknown): AttachmentKey {
 /**
  * The files of a message (docs/design: Main, the file card): a tile with the extension, the name, the size and an
  * "İndir" button. Never a picture of the file itself (thumbnails come with step 25). A download goes through the API,
- * which checks access again. The author can delete a file. `sending` rows (not sent yet) show the files without buttons.
+ * which checks access again. The author can delete a file; it leaves the cached message at once (the live event of the
+ * same change finds it gone). `sending` rows (not sent yet) show the files without buttons.
  */
 export function AttachmentList({
   files,
+  messageId,
   authorAccountId,
   sending = false,
 }: {
   files: readonly Attachment[];
+  /** The message that carries the files; absent on a row that is not sent yet. */
+  messageId?: string | undefined;
   authorAccountId: string;
   sending?: boolean;
 }) {
   const t = useTranslate(attachmentMessages);
   const locale = useLocale();
   const context = useAttachments();
+  const queryClient = useQueryClient();
   const labelId = useId();
+  const askId = useId();
   const [busy, setBusy] = useState<string>();
   const [asking, setAsking] = useState<string>();
-  const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   const [problem, setProblem] = useState<AttachmentKey>();
   const [status, setStatus] = useState('');
-  const shown = files.filter((file) => !removed.has(file.fileId));
-  if (shown.length === 0) return null;
+  const listRef = useRef<HTMLUListElement>(null);
+  const askRef = useRef<HTMLSpanElement>(null);
+  const deleteButtons = useRef(new Map<string, HTMLButtonElement>());
+  const downloadButtons = useRef(new Map<string, HTMLButtonElement>());
+  // Where the focus goes once the screen has changed: the delete button of a file (the question was cancelled) or the
+  // download button of a file (its neighbour was deleted).
+  const focusLater = useRef<{ kind: 'delete' | 'download'; fileId: string } | undefined>(undefined);
+
+  // The question opens: the focus goes to its first button. It closes: the focus goes back to where it came from.
+  useEffect(() => {
+    if (asking !== undefined) askRef.current?.querySelector('button')?.focus();
+  }, [asking]);
+  useEffect(() => {
+    const target = focusLater.current;
+    if (!target) return;
+    focusLater.current = undefined;
+    (target.kind === 'delete' ? deleteButtons : downloadButtons).current.get(target.fileId)?.focus();
+  }, [asking, files]);
+
+  if (files.length === 0) return null;
   const mine = context !== null && authorAccountId !== '' && authorAccountId === context.ownAccountId;
+  const canChange = context !== null && !sending;
 
   const download = async (file: Attachment) => {
     if (!context || busy) return;
@@ -57,32 +83,38 @@ export function AttachmentList({
     setProblem(undefined);
     setStatus(t('downloading'));
     try {
-      startDownload((await context.api.downloadUrl(context.orgId, file.fileId)).url, file.name);
-      setStatus('');
+      await startDownload((await context.api.downloadUrl(context.orgId, file.fileId)).url, file.name);
     } catch (error) {
-      setStatus('');
       setProblem(downloadErrorKey(error));
     } finally {
+      setStatus('');
       setBusy(undefined);
     }
   };
 
+  /** The file is gone: the focus moves to its neighbour, or to the message when there is none, then the cache drops it. */
+  const dropFromMessage = (file: Attachment) => {
+    const at = files.findIndex((candidate) => candidate.fileId === file.fileId);
+    const next = files[at + 1] ?? files[at - 1];
+    setAsking(undefined);
+    if (next) focusLater.current = { kind: 'download', fileId: next.fileId };
+    else listRef.current?.closest<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
+    if (messageId !== undefined && context) {
+      removeAttachmentFromCache(queryClient, context.orgId, messageId, file.fileId);
+    }
+  };
+
   const remove = async (file: Attachment) => {
-    if (!context) return;
+    if (!context || busy) return;
     setBusy(file.fileId);
     setProblem(undefined);
     try {
       await context.api.remove(context.orgId, file.fileId);
-      setRemoved((current) => new Set(current).add(file.fileId));
-      setAsking(undefined);
+      dropFromMessage(file);
     } catch (error) {
       // Already gone: the same as deleted.
-      if (error instanceof ApiError && error.code === 'files.not_found') {
-        setRemoved((current) => new Set(current).add(file.fileId));
-        setAsking(undefined);
-      } else {
-        setProblem('deleteFailed');
-      }
+      if (error instanceof ApiError && error.code === 'files.not_found') dropFromMessage(file);
+      else setProblem('deleteFailed');
     } finally {
       setBusy(undefined);
     }
@@ -93,8 +125,8 @@ export function AttachmentList({
       <p id={labelId} className="ph-visually-hidden">
         {t('filesLabel')}
       </p>
-      <ul className="bm-files__list" aria-labelledby={labelId}>
-        {shown.map((file) => {
+      <ul className="bm-files__list" aria-labelledby={labelId} ref={listRef}>
+        {files.map((file) => {
           const size = sizeParts(file.size, locale);
           const sizeText = t(size.key, { value: size.value });
           const kindText = t(KIND_KEYS[file.kind] ?? 'kindOther');
@@ -108,13 +140,18 @@ export function AttachmentList({
                   {sizeText}
                 </span>
               </span>
-              {context && !sending && asking !== file.fileId && (
+              {canChange && asking !== file.fileId && (
                 <>
                   <button
                     type="button"
                     className="bm-file__button"
+                    ref={(button) => {
+                      if (button) downloadButtons.current.set(file.fileId, button);
+                      else downloadButtons.current.delete(file.fileId);
+                    }}
                     aria-label={t('downloadFile', { name: file.name })}
-                    disabled={busy !== undefined}
+                    // Not `disabled`: a disabled button drops the keyboard focus it has.
+                    aria-disabled={busy !== undefined ? true : undefined}
                     onClick={() => {
                       void download(file);
                     }}
@@ -125,10 +162,14 @@ export function AttachmentList({
                     <button
                       type="button"
                       className="bm-file__button bm-file__button--quiet"
+                      ref={(button) => {
+                        if (button) deleteButtons.current.set(file.fileId, button);
+                        else deleteButtons.current.delete(file.fileId);
+                      }}
                       aria-label={t('deleteFile', { name: file.name })}
-                      disabled={busy !== undefined}
+                      aria-disabled={busy !== undefined ? true : undefined}
                       onClick={() => {
-                        setAsking(file.fileId);
+                        if (busy === undefined) setAsking(file.fileId);
                       }}
                     >
                       {t('deleteYes')}
@@ -137,16 +178,12 @@ export function AttachmentList({
                 </>
               )}
               {asking === file.fileId && (
-                <span
-                  className="bm-file__ask"
-                  role="group"
-                  aria-label={t('deleteConfirm', { name: file.name })}
-                >
-                  <span>{t('deleteConfirm', { name: file.name })}</span>
+                <span className="bm-file__ask" role="group" aria-labelledby={askId} ref={askRef}>
+                  <span id={askId}>{t('deleteConfirm', { name: file.name })}</span>
                   <button
                     type="button"
                     className="bm-file__button bm-file__button--danger"
-                    disabled={busy !== undefined}
+                    aria-disabled={busy !== undefined ? true : undefined}
                     onClick={() => {
                       void remove(file);
                     }}
@@ -157,6 +194,7 @@ export function AttachmentList({
                     type="button"
                     className="bm-file__button"
                     onClick={() => {
+                      focusLater.current = { kind: 'delete', fileId: file.fileId };
                       setAsking(undefined);
                     }}
                   >

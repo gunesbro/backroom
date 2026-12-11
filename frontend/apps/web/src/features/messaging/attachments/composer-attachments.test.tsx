@@ -109,11 +109,12 @@ describe('Composer attachments', () => {
     await waitFor(() => {
       expect(screen.getByText(/Ready/)).toBeInTheDocument();
     });
-    expect(api.start).toHaveBeenCalledWith(
-      'org-1',
-      { conversationId: 'c-1', name: 'notes.txt', size: 5, contentType: 'text/plain' },
-      expect.any(AbortSignal),
-    );
+    expect(api.start).toHaveBeenCalledWith('org-1', {
+      conversationId: 'c-1',
+      name: 'notes.txt',
+      size: 5,
+      contentType: 'text/plain',
+    });
     expect(api.put).toHaveBeenCalledOnce();
     expect(api.complete).toHaveBeenCalledWith('org-1', 'file-1', expect.any(AbortSignal));
 
@@ -188,7 +189,6 @@ describe('Composer attachments', () => {
     expect(api.start).toHaveBeenLastCalledWith(
       'org-1',
       expect.objectContaining({ contentType: 'application/octet-stream' }),
-      expect.any(AbortSignal),
     );
   });
 
@@ -342,6 +342,26 @@ describe('Composer attachments', () => {
     expect(api.complete).not.toHaveBeenCalled();
   });
 
+  it('Cancel_WhileTheStartIsStillOnItsWay_DeletesTheFileTheServerMadeAfterwards', async () => {
+    let answer: (upload: StartedUpload) => void = () => undefined;
+    const api = fakeFiles({
+      start: vi.fn(() => new Promise<StartedUpload>((resolve) => (answer = resolve))),
+    });
+    const { container } = renderComposer(api);
+
+    choose(container, textFile());
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel upload of notes.txt' }));
+    expect(api.remove).not.toHaveBeenCalled();
+    await act(async () => {
+      answer(started('file-late'));
+      await Promise.resolve();
+    });
+
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith('org-1', 'file-late');
+    expect(api.put).not.toHaveBeenCalled();
+    expect(screen.queryByText('notes.txt')).not.toBeInTheDocument();
+  });
+
   it('Remove_OfAReadyFile_DeletesTheUnattachedFileAndSendsNothingForIt', async () => {
     const api = fakeFiles();
     const { container, onSend } = renderComposer(api);
@@ -435,7 +455,6 @@ describe('Composer attachments', () => {
     expect(api.start).toHaveBeenCalledWith(
       'org-1',
       expect.objectContaining({ name: 'image.png', contentType: 'image/png' }),
-      expect.any(AbortSignal),
     );
   });
 

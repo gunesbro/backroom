@@ -1537,6 +1537,7 @@ const MessageRow = memo(function MessageRow({
           <Suspense fallback={null}>
             <AttachmentList
               files={files}
+              messageId={message?.id}
               authorAccountId={forward ? '' : authorId}
               sending={pending !== undefined}
             />

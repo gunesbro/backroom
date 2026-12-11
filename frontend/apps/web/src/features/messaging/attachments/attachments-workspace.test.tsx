@@ -178,6 +178,10 @@ const emit = (event: string, payload: unknown) => {
 };
 
 function renderWorkspace(api: MessagingApi, locale: 'en' | 'tr' = 'en') {
+  return renderWorkspaceWithClient(api, locale);
+}
+
+function renderWorkspaceWithClient(api: MessagingApi, locale: 'en' | 'tr' = 'en') {
   forgetSeqs();
   listeners.clear();
   const realtime = {
@@ -198,7 +202,7 @@ function renderWorkspace(api: MessagingApi, locale: 'en' | 'tr' = 'en') {
     status: () => 'connected',
   } as unknown as RealtimeClient;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <LocaleProvider locale={locale}>
       <QueryClientProvider client={queryClient}>
         <AuthProvider client={fakeAuthClient()}>
@@ -217,6 +221,7 @@ function renderWorkspace(api: MessagingApi, locale: 'en' | 'tr' = 'en') {
       </QueryClientProvider>
     </LocaleProvider>,
   );
+  return { ...view, queryClient };
 }
 
 beforeAll(async () => {
@@ -320,6 +325,78 @@ describe('Attachments in the workspace', () => {
     });
     expect(files.remove).toHaveBeenCalledWith('org-1', 'f-report');
     expect(screen.getByText('photo.png')).toBeInTheDocument();
+  });
+
+  it('Delete_FocusGoesToTheQuestionThenBackToTheButtonOnCancel', async () => {
+    renderWorkspace(fakeApi(fakeFiles(), [withFiles('m-own', OWN_ID, [REPORT, PHOTO])]));
+
+    const open = await screen.findByRole('button', { name: 'Delete tasarim-v2.pdf' });
+    open.focus();
+    fireEvent.click(open);
+    const ask = screen.getByRole('group', { name: 'Delete tasarim-v2.pdf for everyone?' });
+    expect(within(ask).getByRole('button', { name: 'Delete' })).toHaveFocus();
+    // One name for the group: its text, not a second label that says the same.
+    expect(ask).not.toHaveAttribute('aria-label');
+
+    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Delete tasarim-v2.pdf' })).toHaveFocus();
+    });
+  });
+
+  it('Delete_OfAFile_MovesTheFocusToTheNextFileAndPatchesTheCachedMessage', async () => {
+    const { queryClient } = renderWorkspaceWithClient(
+      fakeApi(fakeFiles(), [withFiles('m-own', OWN_ID, [REPORT, PHOTO])]),
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete tasarim-v2.pdf' }));
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('tasarim-v2.pdf')).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Download photo.png' })).toHaveFocus();
+    });
+    const cached = queryClient.getQueryData<{ pages: { messages: Message[] }[] }>([
+      'orgs',
+      'org-1',
+      'conversations',
+      'c-general',
+      'messages',
+    ]);
+    expect(cached?.pages[0]?.messages[0]?.attachments?.map((file) => file.fileId)).toEqual(['f-photo']);
+  });
+
+  it('Delete_OfTheLastFile_MovesTheFocusToTheMessage', async () => {
+    renderWorkspace(fakeApi(fakeFiles(), [withFiles('m-own', OWN_ID, [REPORT])]));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete tasarim-v2.pdf' }));
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('list', { name: 'Files' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('New version is ready.').closest('[role="article"]')).toHaveFocus();
+  });
+
+  it('Discard_OfAMessageTheServerRefused_DeletesItsUploadedFiles', async () => {
+    const files = fakeFiles();
+    const api = fakeApi(files, []);
+    api.sendMessage.mockRejectedValue(
+      new ApiError(400, 'messaging.attachment_invalid', undefined, 'attachments.files'),
+    );
+    const { container } = renderWorkspace(api);
+    await screen.findByRole('textbox', { name: 'Message #general' });
+    fireEvent.change(required(container.querySelector<HTMLInputElement>('input[type="file"]')), {
+      target: { files: [new File(['hello'], 'notes.txt', { type: 'text/plain' })] },
+    });
+    await screen.findByText(/Ready/);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
+
+    expect(files.remove).toHaveBeenCalledWith('org-1', 'up-notes.txt');
   });
 
   it('Delete_WhenAskedAndCancelled_CallsNothing', async () => {
@@ -538,11 +615,12 @@ describe('Attachments in the workspace', () => {
     });
     expect(api.sendMessage.mock.calls[0]?.[1]).toBe('c-general');
     expect(api.sendMessage.mock.calls[0]?.[2]).toMatchObject({ text: '', attachments: ['up-notes.txt'] });
-    expect(files.start).toHaveBeenCalledWith(
-      'org-1',
-      { conversationId: 'c-general', name: 'notes.txt', size: 5, contentType: 'text/plain' },
-      expect.any(AbortSignal),
-    );
+    expect(files.start).toHaveBeenCalledWith('org-1', {
+      conversationId: 'c-general',
+      name: 'notes.txt',
+      size: 5,
+      contentType: 'text/plain',
+    });
     expect(await screen.findByRole('list', { name: 'Files' })).toBeInTheDocument();
   });
 

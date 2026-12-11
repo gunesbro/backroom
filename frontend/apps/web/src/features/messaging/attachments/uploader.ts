@@ -95,7 +95,8 @@ export async function uploadFile({
     report({ phase: 'uploading' });
     const declared = file.type !== '' ? file.type : OCTET_STREAM;
     const begin = (contentType: string) =>
-      api.start(orgId, { conversationId, name, size: file.size, contentType }, signal);
+      // Without the signal: a cancel must not hide the answer, or the file the server made would be nobody's.
+      api.start(orgId, { conversationId, name, size: file.size, contentType });
     let started;
     try {
       started = await begin(declared);
@@ -106,6 +107,11 @@ export async function uploadFile({
       } else {
         throw error;
       }
+    }
+    if (signal.aborted) {
+      // Cancelled while the start was on its way: the file exists now and nothing will use it.
+      void api.remove(orgId, started.fileId).catch(() => undefined);
+      return;
     }
     onStarted(started.fileId);
     // Listen from here on, so an outcome that comes before the first wait is not missed.

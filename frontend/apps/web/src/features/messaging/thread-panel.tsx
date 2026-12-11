@@ -468,7 +468,11 @@ function ThreadRoot({
         )}
         {files && files.length > 0 && (
           <Suspense fallback={null}>
-            <AttachmentList files={files} authorAccountId={message.forward ? '' : message.authorAccountId} />
+            <AttachmentList
+              files={files}
+              messageId={message.id}
+              authorAccountId={message.forward ? '' : message.authorAccountId}
+            />
           </Suspense>
         )}
       </div>
