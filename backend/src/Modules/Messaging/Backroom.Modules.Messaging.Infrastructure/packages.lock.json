@@ -118,10 +118,17 @@
           "RabbitMQ.Client": "[7.3.0, )"
         }
       },
+      "backroom.modules.files.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
+        }
+      },
       "backroom.modules.messaging.application": {
         "type": "Project",
         "dependencies": {
           "Backroom.BuildingBlocks.Application": "[1.0.0, )",
+          "Backroom.Modules.Files.Contracts": "[1.0.0, )",
           "Backroom.Modules.Messaging.Contracts": "[1.0.0, )",
           "Backroom.Modules.Notifications.Contracts": "[1.0.0, )",
           "Backroom.Modules.Organization.Contracts": "[1.0.0, )",

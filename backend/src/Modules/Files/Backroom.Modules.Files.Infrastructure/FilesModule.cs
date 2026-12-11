@@ -9,6 +9,8 @@ using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.Modules.Files.Application.Scanning;
 using Backroom.Modules.Files.Application.Storage;
 using Backroom.Modules.Files.Application.Uploads;
+using Backroom.Modules.Files.Contracts;
+using Backroom.Modules.Files.Infrastructure.Cleanup;
 using Backroom.Modules.Files.Infrastructure.Scanning;
 using Backroom.Modules.Files.Infrastructure.Storage;
 
@@ -48,6 +50,8 @@ public static class FilesModule
         services.TryAddScoped<IUploadLimitStore, UploadLimitStore>();
         services.TryAddScoped<UploadBrakes>();
         services.TryAddScoped<FileService>();
+        // Messaging registers a fallback that refuses (the flag is off); with files on this one replaces it, whichever module registered first.
+        services.Replace(ServiceDescriptor.Scoped<IFileAttachments, FileAttachments>());
         return storage;
     }
 
@@ -58,11 +62,26 @@ public static class FilesModule
     /// </summary>
     public static OptionsBuilder<S3StorageOptions> AddFileScanning(this IServiceCollection services)
     {
+        services.AddFilesDatabase();
+        // Messaging's consumer in the worker reads the files a message carries (Phase 2 step 22).
+        services.TryAddScoped<IFileStore, FileStore>();
+        services.Replace(ServiceDescriptor.Scoped<IFileAttachments, FileAttachments>());
         var storage = services.AddFileStorage();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ClamAvOptions>, ClamAvOptionsValidator>());
         services.AddOptions<ClamAvOptions>().BindConfiguration(ClamAvOptions.SectionName).ValidateOnStart();
         services.TryAddSingleton<IFileScanner, ClamAvScanner>();
         services.AddMaintenanceJob<FileScanJob>();
+        // Unattached uploads expire after 24 hours and the objects of deleted and expired files go within the hour (Phase 2 step 22).
+        services.AddMaintenanceJob<FileUploadExpiryJob>();
+        services.AddMaintenanceJob<FileObjectPurgeJob>();
+        // The worker relays the module's outbox (files.file-deleted.v1).
+        services.Configure<OutboxRelayOptions>(options =>
+        {
+            if (!options.Schemas.Contains(FilesDbContext.Schema, StringComparer.Ordinal))
+            {
+                options.Schemas.Add(FilesDbContext.Schema);
+            }
+        });
         return storage;
     }
 

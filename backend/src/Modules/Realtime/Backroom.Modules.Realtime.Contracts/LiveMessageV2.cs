@@ -26,4 +26,5 @@ public sealed record LiveMessageV2(
     [property: Key("replyTo")] LiveQuote? ReplyTo = null,
     [property: Key("broadcastOf")] LiveBroadcast? BroadcastOf = null,
     [property: Key("forward")] LiveForward? Forward = null,
-    [property: Key("noteBlocks")] IReadOnlyList<object>? NoteBlocks = null);
+    [property: Key("noteBlocks")] IReadOnlyList<object>? NoteBlocks = null,
+    [property: Key("attachments")] IReadOnlyList<LiveAttachment>? Attachments = null);

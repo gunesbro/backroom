@@ -169,7 +169,7 @@ internal sealed partial class MessageService
             ? withReactions
             : [.. withReactions.Select(entry => entry with { Pinned = null })];
         // The reader's own saved state (Phase 2 step 18): one statement for the page when the flag is on.
-        return await WithSavedAsync(accountId, await WithForwardsAsync(accountId, withPins, cancellationToken), cancellationToken);
+        return await WithAttachmentsAsync(await WithSavedAsync(accountId, await WithForwardsAsync(accountId, withPins, cancellationToken), cancellationToken), cancellationToken);
     }
 
     /// <summary>

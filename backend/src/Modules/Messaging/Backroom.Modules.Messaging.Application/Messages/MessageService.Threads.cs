@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Backroom.BuildingBlocks.Domain.Errors;
+using Backroom.Modules.Messaging.Application.Attachments;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Threads;
 using Backroom.Modules.Messaging.Contracts;
@@ -33,7 +34,7 @@ internal sealed partial class MessageService
 
     /// <summary>Replies to <paramref name="rootMessageId"/> in <paramref name="conversationId"/>, creating its thread on the first reply.</summary>
     public async Task<Result<SentReply>> ReplyAsync(
-        Guid authorAccountId, Guid conversationId, Guid rootMessageId, Guid? clientMessageId, string? text, JsonElement? blocks, bool alsoSendToChannel,
+        Guid authorAccountId, Guid conversationId, Guid rootMessageId, Guid? clientMessageId, string? text, JsonElement? blocks, bool alsoSendToChannel, IReadOnlyList<Guid>? attachments,
         CancellationToken cancellationToken)
     {
         if (!threads.Enabled)
@@ -46,10 +47,21 @@ internal sealed partial class MessageService
             return MessageInvalid.WithReason("client_message_id");
         }
 
+        if (CheckAttachments(attachments, out var fileIds) is { } attachmentRefusal)
+        {
+            return attachmentRefusal;
+        }
+
         // Everything that needs no data first; the body follows the rules of a send.
         ParsedBlocks? parsed = null;
         string? prepared = null;
-        if (blocks is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } received)
+        var filesOnly = fileIds.Count > 0 && IsEmptyBody(text, blocks);
+        if (filesOnly)
+        {
+            parsed = new ParsedBlocks([], [], []);
+            prepared = string.Empty;
+        }
+        else if (blocks is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } received)
         {
             if (!richText.Enabled)
             {
@@ -124,7 +136,7 @@ internal sealed partial class MessageService
             prepared = prepared ?? throw new InvalidOperationException("A reply without blocks has a prepared text.");
             parsed = MessageBlocks.FromPlainText(prepared);
         }
-        else
+        else if (!filesOnly)
         {
             var (refusal, derivedText, readers) = await ResolveContentAsync(organizationId, conversationId, parsed, cancellationToken);
             if (refusal is not null)
@@ -136,6 +148,7 @@ internal sealed partial class MessageService
             mentionedReaders = readers;
         }
 
+        prepared = prepared ?? throw new InvalidOperationException("The body has its text by now.");
         var now = StoredTime.Now(timeProvider);
 
         // The thread: the root's, or a new one (a concurrent first reply may have created it meanwhile; then that one is used).
@@ -157,6 +170,13 @@ internal sealed partial class MessageService
             var existing = await messages.FindAsync(threadId, authorAccountId, clientId, cancellationToken)
                 ?? throw new InvalidOperationException("The reply exists by its unique index but could not be read.");
             return new SentReply(new SentMessage(await WithReactionsAsync(authorAccountId, existing, cancellationToken), Created: false, epoch), threadId);
+        }
+
+        // A file of a reply was uploaded to the thread or to its parent conversation; either is this reply's conversation.
+        var (attachRefusal, attachedFiles) = await AttachAsync(organizationId, authorAccountId, [threadId, conversationId], reply.Id, fileIds, cancellationToken);
+        if (attachRefusal is not null)
+        {
+            return attachRefusal;
         }
 
         if (mentionedReaders.Count > 0)
@@ -223,8 +243,11 @@ internal sealed partial class MessageService
 
         // Thread events go to the parent's group with the thread id; replies are announced as MessagePosted.v2 like every send.
         var liveBlocks = MessageBlocks.ToLive(parsed.Blocks);
+        var liveAttachments = attachedFiles is { Count: > 0 } ? MessageAttachments.ToLive(attachedFiles) : null;
         liveEvents.Add(new MessagePostedV2Payload(
-            organizationId, conversationId, new LiveMessageV2(reply.Id, seq, seq, MessageKinds.Text, clientId, authorAccountId, liveBlocks, prepared, now), seq, epoch, threadId));
+            organizationId, conversationId,
+            new LiveMessageV2(reply.Id, seq, seq, MessageKinds.Text, clientId, authorAccountId, liveBlocks, prepared, now, Attachments: liveAttachments),
+            seq, epoch, threadId));
         liveEvents.Add(new ThreadSummaryChangedPayload(
             organizationId, conversationId, rootMessageId, threadId, replyCount, now.ToString("O", CultureInfo.InvariantCulture), summarySeq, summarySeq, epoch));
         if (broadcastId is { } rowId)
@@ -234,7 +257,7 @@ internal sealed partial class MessageService
                 conversationId,
                 new LiveMessageV2(
                     rowId, broadcastSeq, broadcastSeq, MessageKinds.ThreadBroadcast, broadcastClientId, authorAccountId, liveBlocks, prepared, now,
-                    BroadcastOf: new LiveBroadcast(reply.Id, threadId, rootMessageId)),
+                    BroadcastOf: new LiveBroadcast(reply.Id, threadId, rootMessageId), Attachments: liveAttachments),
                 broadcastSeq,
                 epoch));
         }
@@ -242,7 +265,7 @@ internal sealed partial class MessageService
         LogReplied(logger, reply.Id, threadId, conversationId, organizationId, authorAccountId);
         var entry = new MessageEntry(
             reply.Id, seq, seq, clientId, authorAccountId, prepared, storedBlocks, now, DeletedAt: null,
-            Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null);
+            Reactions: messageReactions.Enabled ? [] : null, Pinned: messagePins.Enabled ? PinState.NotPinned : null, Attachments: attachedFiles);
         return new SentReply(new SentMessage(entry, Created: true, epoch), threadId);
     }
 

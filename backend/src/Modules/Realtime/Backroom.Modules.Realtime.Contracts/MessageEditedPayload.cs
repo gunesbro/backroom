@@ -14,6 +14,7 @@ namespace Backroom.Modules.Realtime.Contracts;
 /// thread's parent (thread events go to the parent's group) and the numbers are the thread's own. Absent for every other message.</param>
 /// <param name="Forward">Set for a forwarded copy whose original changed (Phase 2 step 16): the copy's new shape (<c>Blocks</c> empty, <c>Text</c> the note's).
 /// A deleted original arrives this way too, with <c>Deleted</c> set; the copy itself is not deleted.</param>
+/// <param name="Attachments">Set when the message's files changed (Phase 2 step 22: a file was deleted): the files it carries now; <c>EditedAt</c> is then the time of its last edit, empty for a message never edited.</param>
 [MessagePackObject]
 public sealed record MessageEditedPayload(
     [property: Key("orgId")] Guid OrgId,
@@ -26,4 +27,5 @@ public sealed record MessageEditedPayload(
     [property: Key("editedAt")] string EditedAt,
     [property: Key("epoch")] string Epoch,
     [property: Key("threadId")] Guid? ThreadId = null,
-    [property: Key("forward")] LiveForward? Forward = null);
+    [property: Key("forward")] LiveForward? Forward = null,
+    [property: Key("attachments")] IReadOnlyList<LiveAttachment>? Attachments = null);

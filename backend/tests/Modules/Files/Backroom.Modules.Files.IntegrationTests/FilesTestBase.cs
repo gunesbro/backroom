@@ -85,6 +85,12 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
         builder.Configuration["Files:Storage:AccessKeyId"] = storage.AccessKeyId;
         builder.Configuration["Files:Storage:SecretAccessKey"] = storage.SecretAccessKey;
         builder.Configuration["Files:Storage:CreateBucket"] = "true";
+        builder.Configuration["Messaging:RateLimits:SendsPerWindow"] = "10000";
+        foreach (var (key, value) in CellConfiguration)
+        {
+            builder.Configuration[key] = value;
+        }
+
         builder.AddAccessTokenAuthentication(Audiences.Cell(_cellId), [KeycloakClients.Web, KeycloakClients.Desktop]);
         builder.Services.AddDatabaseSession().BindConfiguration(DatabaseOptions.SectionName);
         builder.Services.AddPermissions();
@@ -93,6 +99,7 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
         builder.Services.AddSingleton<Backroom.BuildingBlocks.Application.Cells.ICellEpoch, FixedCellEpoch>();
         ConfigureServices(builder.Services);
         builder.Services.AddMessaging();
+        builder.Services.AddMessagingEndpoints();
         builder.Services.AddFiles().BindConfiguration("Files:Storage");
         // Development would throw on a bad query string before the filters; production answers through them.
         builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = false);
@@ -100,6 +107,7 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
         _cell = builder.Build();
         _cell.UseAuthentication();
         _cell.UseAuthorization();
+        _cell.UseRateLimiter();
         _cell.MapMessagingEndpoints();
         _cell.MapFilesEndpoints();
         await _cell.StartAsync(CancellationToken);
@@ -113,6 +121,9 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
         await _cell.DisposeAsync();
         GC.SuppressFinalize(this);
     }
+
+    /// <summary>Configuration values of the cell (feature flags) for a test class; none by default.</summary>
+    protected virtual IReadOnlyDictionary<string, string> CellConfiguration => new Dictionary<string, string>();
 
     /// <summary>Lets a test class replace services (such as the clock) before the modules add theirs.</summary>
     protected virtual void ConfigureServices(IServiceCollection services)
@@ -345,6 +356,8 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
     {
         private readonly Lock _lock = new();
         private readonly List<FileRejectedPayload> _rejected = [];
+        private readonly List<MessagePostedV2Payload> _posted = [];
+        private readonly List<MessageEditedPayload> _edited = [];
 
         public IReadOnlyList<FileRejectedPayload> Rejected
         {
@@ -358,7 +371,37 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
         }
 
 
-        public Task PublishAsync(MessagePostedV2Payload payload, CancellationToken cancellationToken) => Task.CompletedTask;
+        public IReadOnlyList<MessagePostedV2Payload> Posted
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _posted];
+                }
+            }
+        }
+
+        public IReadOnlyList<MessageEditedPayload> Edited
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _edited];
+                }
+            }
+        }
+
+        public Task PublishAsync(MessagePostedV2Payload payload, CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                _posted.Add(payload);
+            }
+
+            return Task.CompletedTask;
+        }
 
         public Task PublishAsync(ChannelCreatedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
@@ -382,7 +425,15 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
 
         public Task PublishAsync(ConversationUpdatedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public Task PublishAsync(MessageEditedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task PublishAsync(MessageEditedPayload payload, CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                _edited.Add(payload);
+            }
+
+            return Task.CompletedTask;
+        }
 
         public Task PublishAsync(MessageDeletedPayload payload, CancellationToken cancellationToken) => Task.CompletedTask;
 

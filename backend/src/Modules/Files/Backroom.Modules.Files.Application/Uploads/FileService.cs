@@ -1,9 +1,11 @@
 using Microsoft.Extensions.Logging;
 using Backroom.BuildingBlocks.Application.Identifiers;
+using Backroom.BuildingBlocks.Application.Messaging;
 using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.Modules.Files.Application.Access;
 using Backroom.Modules.Files.Application.Storage;
+using Backroom.Modules.Files.Contracts;
 
 namespace Backroom.Modules.Files.Application.Uploads;
 
@@ -18,6 +20,7 @@ internal sealed partial class FileService(
     FileAccessCheck access,
     UploadBrakes brakes,
     IIdGenerator ids,
+    IOutbox outbox,
     IOrganizationContext context,
     TimeProvider timeProvider,
     ILogger<FileService> logger)
@@ -200,6 +203,33 @@ internal sealed partial class FileService(
         return new FileDownload(url, expiresAt);
     }
 
+    /// <summary>
+    /// Deletes a file (flow 6, step 6): its uploader, or someone with <c>files.remove-others-public</c> for an attached file of a public channel
+    /// (<see cref="FileAccessCheck.CanDeleteAsync"/>). The row becomes <c>deleted</c> at once, so no download works from then on, and the object is
+    /// removed by a job within the hour. A file a message carries tells Messaging through <c>files.file-deleted.v1</c> (written in the same
+    /// transaction), which removes the attachment from the message. Deleting a deleted file is <c>404</c>, like an unknown one.
+    /// </summary>
+    public async Task<Result> DeleteAsync(Guid accountId, Guid fileId, CancellationToken cancellationToken)
+    {
+        var organizationId = OrganizationId;
+        if (await files.FindAsync(organizationId, fileId, cancellationToken) is not { Status: FileStatus.Pending or FileStatus.Scanning or FileStatus.Ready or FileStatus.Attached } file
+            || !await access.CanDeleteAsync(organizationId, file, accountId, cancellationToken))
+        {
+            return NotFound;
+        }
+
+        var now = StoredTime.Now(timeProvider);
+        if (!await files.MarkDeletedAsync(organizationId, fileId, now, cancellationToken))
+        {
+            // A concurrent delete, a rejection or a message delete won: the file is gone either way.
+            return NotFound;
+        }
+
+        await outbox.AddAsync(new FileDeleted(ids.NewId(), organizationId, now, fileId, file.MessageId), cancellationToken);
+        LogDeleted(logger, fileId, organizationId, accountId);
+        return Result.Success;
+    }
+
     /// <summary>The storage key: ids only, so no name appears in keys or URLs (flow 6, step 1).</summary>
     internal static string StorageKey(Guid organizationId, Guid fileId) => $"{organizationId:D}/{fileId:D}";
 
@@ -224,6 +254,9 @@ internal sealed partial class FileService(
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Download of file {FileId} in organization {OrganizationId} signed for account {AccountId}.")]
     private static partial void LogDownload(ILogger logger, Guid fileId, Guid organizationId, Guid accountId);
+
+    [LoggerMessage(EventId = 7, Level = LogLevel.Information, Message = "File {FileId} in organization {OrganizationId} deleted by account {AccountId}.")]
+    private static partial void LogDeleted(ILogger logger, Guid fileId, Guid organizationId, Guid accountId);
 
     [LoggerMessage(EventId = 5, Level = LogLevel.Debug, Message = "Download of file {FileId} in organization {OrganizationId} refused for account {AccountId}.")]
     private static partial void LogDownloadRefused(ILogger logger, Guid fileId, Guid organizationId, Guid accountId);

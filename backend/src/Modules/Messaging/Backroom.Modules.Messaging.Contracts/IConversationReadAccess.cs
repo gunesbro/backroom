@@ -33,6 +33,12 @@ public interface IConversationReadAccess
     /// </summary>
     Task<bool> CanPostInThreadAsync(Guid organizationId, Guid conversationId, Guid threadId, Guid accountId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Whether the conversation is a public channel (or a thread of one) the account may read: moderation of others' content (<c>files.remove-others-public</c>,
+    /// <c>messages.remove-others-public</c>) reaches public channels only. Same unit of work as above.
+    /// </summary>
+    Task<bool> IsPublicChannelAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken);
+
     /// <summary>The most accounts or conversations one batch call takes.</summary>
     public const int MaxBatch = 500;
 

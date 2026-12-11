@@ -3,6 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Backroom.BuildingBlocks.Application.Identifiers;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
+using Backroom.Modules.Files.Contracts;
+using Backroom.Modules.Messaging.Application.Attachments;
 using Backroom.Modules.Messaging.Application.Feed;
 using Backroom.Modules.Messaging.Application.Forwarding;
 using Backroom.Modules.Messaging.Application.History;
@@ -39,6 +41,9 @@ public static class MessagingModule
 
     /// <summary>The flag that turns polls on (docs/contracts/phase-2.md, "Server details (step 19, polls)"); the worker announces a poll the closing job closed only with it. The closing job itself runs whatever the flag says.</summary>
     public const string PollsFlag = PollsFeature.Flag;
+
+    /// <summary>The flag that turns attachments on (docs/contracts/phase-2.md, "Server details (step 22)"); needs <c>Features:Files</c> on the same host; the worker removes a deleted file from its message only with it.</summary>
+    public const string AttachmentsFlag = AttachmentsFeature.Flag;
 
     /// <summary>The module's organization-scoped schema, for the migrator.</summary>
     public static IServiceCollection AddMessagingDatabase(this IServiceCollection services) =>
@@ -79,6 +84,10 @@ public static class MessagingModule
         services.TryAddSingleton(provider => new PollsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[PollsFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new ScheduledMessagesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ScheduledMessagesFeature.Flag], out var enabled) && enabled));
         services.TryAddSingleton(provider => new PlanLimitsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[PlanLimitsFeature.Flag], out var enabled) && enabled));
+        services.TryAddSingleton(provider => new AttachmentsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[AttachmentsFeature.Flag], out var enabled) && enabled));
+        // Files replaces this fallback when it is registered (AddFiles); with attachments off it is never called.
+        services.TryAddScoped<IFileAttachments, UnavailableFileAttachments>();
+        services.TryAddScoped<MessageAttachments>();
         services.TryAddSingleton<HistoryBoundaryCache>();
         services.TryAddScoped<IHistoryBoundaryStore, HistoryBoundaryStore>();
         services.TryAddScoped<HistoryBoundaries>();
@@ -170,6 +179,17 @@ public static class MessagingModule
     {
         ArgumentNullException.ThrowIfNull(services);
         return services.AddIntegrationEventHandler<PollClosed, PollClosedHandler>(MessagingDbContext.Schema);
+    }
+
+    /// <summary>
+    /// Worker role, behind <c>Features:Attachments</c> (the host decides): <c>files.file-deleted.v1</c> → the message that carried the file drops it (change number,
+    /// live <c>MessageEdited</c> with the remaining files, its forwarded copies follow). Needs <see cref="AddMessaging"/>.
+    /// </summary>
+    public static IServiceCollection AddMessagingAttachmentConsumers(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddScoped<ForwardedCopyRefresher>();
+        return services.AddIntegrationEventHandler<FileDeleted, FileDeletedHandler>(MessagingDbContext.Schema);
     }
 
     // One handler for the event in the module's schema, whichever of the two consumer sets is registered first.

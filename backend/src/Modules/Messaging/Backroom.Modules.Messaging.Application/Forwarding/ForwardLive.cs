@@ -6,7 +6,7 @@ namespace Backroom.Modules.Messaging.Application.Forwarding;
 /// <summary>The live form of the forward shape of a copy.</summary>
 internal static class ForwardLive
 {
-    public static LiveForward Of(ForwardView view)
+    public static LiveForward Of(ForwardView view, IReadOnlyList<LiveAttachment>? attachments = null)
     {
         ArgumentNullException.ThrowIfNull(view);
         return new LiveForward(
@@ -19,6 +19,7 @@ internal static class ForwardLive
             view.AuthorAccountId,
             view.Blocks is null ? null : StoredBlocks.ToLive(view.Blocks),
             view.Text,
-            view.CreatedAt);
+            view.CreatedAt,
+            attachments is { Count: > 0 } ? attachments : null);
     }
 }
