@@ -75,11 +75,14 @@ internal sealed class BellService(
         var page = fetched.Where(item => item.ConversationId is not Guid conversation || readable.Contains(conversation)).ToList();
 
         var messageIds = page.Where(item => item.MessageId is not null).Select(item => item.MessageId!.Value).Distinct().ToArray();
-        var texts = messageIds.Length == 0
-            ? new Dictionary<Guid, string>()
-            : await previews.ReadAsync(organizationId, accountId, messageIds, NotificationRequestedPayload.MaxPreviewLength, cancellationToken);
+        // An entry about a message the plan hides is left out entirely (docs/contracts/phase-2.md, flow 12): no actor, kind or time of hidden history.
+        var previewed = messageIds.Length == 0
+            ? new MessagePreviewPage(new Dictionary<Guid, string>(), new HashSet<Guid>())
+            : await previews.ReadPageAsync(organizationId, accountId, messageIds, NotificationRequestedPayload.MaxPreviewLength, cancellationToken);
+        var texts = previewed.Texts;
 
         var entries = page
+            .Where(item => item.MessageId is not Guid hiddenId || !previewed.Hidden.Contains(hiddenId))
             .Select(item => new BellEntry(item, item.MessageId is { } messageId && texts.TryGetValue(messageId, out var text) ? text : null))
             .ToArray();
         var next = hasMore ? BellCursor.Encode(fetched[^1].CreatedAt, fetched[^1].Id) : null;

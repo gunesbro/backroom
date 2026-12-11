@@ -29,6 +29,7 @@ internal sealed partial class ScheduledMessageService(
     MessageReply messageReply,
     ThreadsFeature threads,
     TimeProvider timeProvider,
+    Backroom.Modules.Messaging.Application.History.HistoryBoundaries boundaries,
     ILogger<ScheduledMessageService> logger)
 {
     public static readonly Error Unavailable =
@@ -321,7 +322,8 @@ internal sealed partial class ScheduledMessageService(
 
     private async Task<Error?> CheckRootAsync(Guid conversationId, Guid rootId, CancellationToken cancellationToken)
     {
-        if (await messages.FindHeadAsync(rootId, cancellationToken) is not { } root || root.ConversationId != conversationId)
+        if (await messages.FindHeadAsync(rootId, cancellationToken) is not { } root || root.ConversationId != conversationId
+            || await boundaries.HidesAsync(conversationId, root.Seq, cancellationToken))
         {
             return MessageService.MessageNotFound;
         }
@@ -337,7 +339,7 @@ internal sealed partial class ScheduledMessageService(
     private async Task<Error?> CheckQuoteAsync(Guid conversationId, Guid quoteId, CancellationToken cancellationToken)
     {
         var source = await messages.FindQuoteSourceAsync(quoteId, cancellationToken);
-        if (source is null || source.ConversationId != conversationId)
+        if (source is null || source.ConversationId != conversationId || await boundaries.HidesAsync(conversationId, source.Seq, cancellationToken))
         {
             return MessageService.ReplyInvalid.WithReason("reply.not_found");
         }

@@ -21,14 +21,14 @@ internal sealed class RecordingSyncStore(SyncStore inner, DatabaseSession sessio
         inner.OpenMembershipsAmongAsync(organizationId, accountId, conversationIds, cancellationToken);
 
     public async Task<IReadOnlyList<SyncConversation>> ListConversationsAsync(
-        Guid organizationId, Guid accountId, Guid afterId, int count, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+        Guid organizationId, Guid accountId, Guid afterId, int count, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken)
     {
         await RecordAsync(cancellationToken);
-        return await inner.ListConversationsAsync(organizationId, accountId, afterId, count, withReadState, withParticipants, cancellationToken);
+        return await inner.ListConversationsAsync(organizationId, accountId, afterId, count, withReadState, withParticipants, visibleFrom, cancellationToken);
     }
 
-    public Task<IReadOnlyList<OpenMention>> ListOpenMentionsAsync(Guid organizationId, Guid accountId, int scanLimit, int count, CancellationToken cancellationToken) =>
-        inner.ListOpenMentionsAsync(organizationId, accountId, scanLimit, count, cancellationToken);
+    public Task<IReadOnlyList<OpenMention>> ListOpenMentionsAsync(Guid organizationId, Guid accountId, int scanLimit, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken) =>
+        inner.ListOpenMentionsAsync(organizationId, accountId, scanLimit, count, visibleFrom, cancellationToken);
 
     public Task<SyncFlags> GetFlagsAsync(Guid organizationId, DateTimeOffset now, CancellationToken cancellationToken) =>
         inner.GetFlagsAsync(organizationId, now, cancellationToken);

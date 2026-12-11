@@ -33,6 +33,7 @@ internal sealed partial class DirectMessageService(
     IIdGenerator ids,
     IOrganizationContext context,
     TimeProvider timeProvider,
+    Backroom.Modules.Messaging.Application.History.HistoryBoundaries boundaries,
     ILogger<DirectMessageService> logger)
 {
     /// <summary>People other than the caller in one DM or group DM (a group DM has at most 9 people, owner decision 7).</summary>
@@ -106,7 +107,7 @@ internal sealed partial class DirectMessageService(
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
             // The lookup and the caller's membership are one statement: a leave or a conversion that commits meanwhile finds nothing here.
-            if (await conversations.GetEntryByPairKeyAsync(organizationId, pairKey, accountId, readState.Enabled, withParticipants: true, cancellationToken) is { } existing)
+            if (await conversations.GetEntryByPairKeyAsync(organizationId, pairKey, accountId, readState.Enabled, withParticipants: true, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken) is { } existing)
             {
                 return new DirectMessageOpened(existing, false, epoch);
             }
@@ -158,7 +159,7 @@ internal sealed partial class DirectMessageService(
         Guid organizationId, Guid conversationId, Guid accountId, bool created, string? epoch, CancellationToken cancellationToken)
     {
         // The pair key holds the caller among the participants and a group DM's key is cleared when somebody leaves, so the caller is a member.
-        var entry = await conversations.GetEntryAsync(organizationId, conversationId, accountId, readState.Enabled, withParticipants: true, cancellationToken)
+        var entry = await conversations.GetEntryAsync(organizationId, conversationId, accountId, readState.Enabled, withParticipants: true, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken)
             ?? throw new InvalidOperationException("The caller holds no membership of the DM their own pair key found.");
         return new DirectMessageOpened(entry, created, epoch);
     }

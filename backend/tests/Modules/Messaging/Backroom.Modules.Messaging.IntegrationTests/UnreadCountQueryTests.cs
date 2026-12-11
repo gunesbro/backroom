@@ -57,6 +57,48 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
         AssertCountsOnTheIndexForThePageOnly(archivedPlan);
     }
 
+    /// <summary>
+    /// The same page under a 14-day plan limit (docs/contracts/phase-2.md, "Server details (step 20, history boundary)"): the boundary is one probe of
+    /// <c>messages_conversation_created_idx</c> per row of the page, and the count still reads <c>messages_unread_idx</c> from its start on.
+    /// </summary>
+    [Fact]
+    public async Task ListWithReadState_UnderAPlanLimit_ProbesTheBoundaryOncePerRowOfThePageAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var alice = await AccountAsync(Alice);
+        var reader = Guid.CreateVersion7();
+        await SeedAsync(organizationId, alice, reader);
+        var visibleFrom = DateTimeOffset.UtcNow.AddDays(-14);
+
+        var plan = await RunAsync(organizationId, reader, explain: true, visibleFrom: visibleFrom);
+        var limited = new List<double>();
+        var unlimited = new List<double>();
+        for (var run = 0; run < 30; run++)
+        {
+            var watch = Stopwatch.StartNew();
+            await RunAsync(organizationId, reader, explain: false, visibleFrom: visibleFrom);
+            limited.Add(watch.Elapsed.TotalMilliseconds);
+            watch.Restart();
+            await RunAsync(organizationId, reader, explain: false);
+            unlimited.Add(watch.Elapsed.TotalMilliseconds);
+        }
+
+        limited.Sort();
+        unlimited.Sort();
+        TestContext.Current.TestOutputHelper?.WriteLine(plan);
+        TestContext.Current.TestOutputHelper?.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Unread list page under a plan limit, 30 runs: p50 {limited[14]:F2} ms, p95 {limited[28]:F2} ms; unlimited p50 {unlimited[14]:F2} ms, p95 {unlimited[28]:F2} ms"));
+
+        plan.Should().NotContain("Seq Scan on messages", "neither the probe nor the count reads the whole table");
+        var probes = System.Text.RegularExpressions.Regex.Matches(plan, @"messages_conversation_created_idx[^\n]*loops=(\d+)")
+            .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+        probes.Should().NotBeEmpty("the boundary is a probe of the (conversation_id, created_at) index").And.OnlyContain(count => count <= PageSize);
+        var counts = System.Text.RegularExpressions.Regex.Matches(plan, @"(Index Only Scan using|Bitmap Index Scan on) messages_unread_idx[^\n]*loops=(\d+)")
+            .Select(match => int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture)).ToArray();
+        counts.Should().NotBeEmpty("the count uses messages_unread_idx").And.OnlyContain(count => count <= PageSize);
+    }
+
     private static void AssertCountsOnTheIndexForThePageOnly(string plan)
     {
         plan.Should().Contain("Index Cond: ((conversation_id = c.id) AND (seq > ", "the read position bounds the index range");
@@ -67,7 +109,7 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
     }
 
     [SuppressMessage("Security", "CA2100", Justification = "The statement is the store's constant.")]
-    private async Task<string> RunAsync(Guid organizationId, Guid reader, bool explain, bool archived = false)
+    private async Task<string> RunAsync(Guid organizationId, Guid reader, bool explain, bool archived = false, DateTimeOffset? visibleFrom = null)
     {
         await using var connection = new NpgsqlConnection(Database.ApplicationConnectionString());
         await connection.OpenAsync(CancellationToken);
@@ -78,7 +120,7 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
             await context.ExecuteNonQueryAsync(CancellationToken);
         }
 
-        var statement = ConversationListSql.For(new ListShape(archived, true, false, false, null, false, false, false)).Sql;
+        var statement = ConversationListSql.For(new ListShape(archived, true, false, false, null, false, false, false, visibleFrom is not null)).Sql;
         var sql = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + statement : statement;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
@@ -86,6 +128,7 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MaxValue });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
+        command.Parameters.Add(SyncStore.VisibleFromParameter(visibleFrom));
         var output = new StringBuilder();
         var rows = 0;
         await using (var result = await command.ExecuteReaderAsync(CancellationToken))
@@ -130,7 +173,7 @@ public sealed class UnreadCountQueryTests(PostgresDatabase database, KeycloakRea
             """
             INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
             SELECT gen_random_uuid(), $1, c.id, n, n, CASE WHEN n % 3 = 0 THEN $3 ELSE $2 END, gen_random_uuid(), 'seeded',
-                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - interval '1 day'
+                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - make_interval(hours => ($4 - n) * 4)
             FROM messaging.conversations c CROSS JOIN generate_series(1, $4) AS n
             WHERE c.org_id = $1
             """,

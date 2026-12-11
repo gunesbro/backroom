@@ -18,7 +18,7 @@ internal interface IMessageStore
     Task<bool> AddForwardAsync(NewForward copy, CancellationToken cancellationToken);
 
     /// <summary>The originals among <paramref name="originalIds"/> as the forward shape of their copies needs them, for the reader: one statement of primary-key probes, at most 100 ids.</summary>
-    Task<IReadOnlyList<ForwardOrigin>> ListForwardOriginsAsync(IReadOnlyCollection<Guid> originalIds, Guid readerAccountId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ForwardOrigin>> ListForwardOriginsAsync(IReadOnlyCollection<Guid> originalIds, Guid readerAccountId, DateTimeOffset? visibleFrom, CancellationToken cancellationToken);
 
     /// <summary>The copies of <paramref name="originalId"/> the author stored with these client message ids (<paramref name="conversationIds"/> and <paramref name="clientMessageIds"/> pair up), a copy deleted since included (a retry returns what the first call stored): one statement on the unique index.</summary>
     Task<IReadOnlyList<ForwardedCopyRef>> FindCopiesAsync(Guid authorAccountId, Guid originalId, IReadOnlyList<Guid> conversationIds, IReadOnlyList<Guid> clientMessageIds, CancellationToken cancellationToken);
@@ -41,17 +41,17 @@ internal interface IMessageStore
     /// <summary>The message the author sent to the channel with that client message id, if any. Every read of messages here is as the reader (the author for this one): a root's <c>thread.following</c> is that account's own state, from the same statement.</summary>
     Task<MessageEntry?> FindAsync(Guid channelId, Guid authorAccountId, Guid clientMessageId, CancellationToken cancellationToken);
 
-    /// <summary>The message (a tombstone included) if it is in the conversation, else <see langword="null"/>: unknown and foreign ids look the same.</summary>
-    Task<MessageEntry?> FindInConversationAsync(Guid conversationId, Guid messageId, Guid readerAccountId, CancellationToken cancellationToken);
+    /// <summary>The message (a tombstone included) if it is in the conversation and not below <paramref name="visibleFromSeq"/> (the plan's boundary; 0 when nothing is hidden), else <see langword="null"/>: unknown and foreign ids look the same.</summary>
+    Task<MessageEntry?> FindInConversationAsync(Guid conversationId, Guid messageId, Guid readerAccountId, long visibleFromSeq, CancellationToken cancellationToken);
 
     /// <summary>Messages (tombstones included) with a sequence number below <paramref name="before"/>, newest first, at most <paramref name="count"/>.</summary>
-    Task<IReadOnlyList<MessageEntry>> ListBeforeAsync(Guid channelId, long before, int count, Guid readerAccountId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MessageEntry>> ListBeforeAsync(Guid channelId, long before, int count, Guid readerAccountId, long visibleFromSeq, CancellationToken cancellationToken);
 
     /// <summary>Messages (tombstones included) with a sequence number above <paramref name="after"/>, oldest first, at most <paramref name="count"/>.</summary>
-    Task<IReadOnlyList<MessageEntry>> ListAfterAsync(Guid channelId, long after, int count, Guid readerAccountId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MessageEntry>> ListAfterAsync(Guid channelId, long after, int count, Guid readerAccountId, long visibleFromSeq, CancellationToken cancellationToken);
 
     /// <summary>Messages whose latest change has a number above <paramref name="changedAfter"/> (tombstones included), in the order of those changes, at most <paramref name="count"/>.</summary>
-    Task<IReadOnlyList<MessageEntry>> ListChangedAfterAsync(Guid conversationId, long changedAfter, int count, Guid readerAccountId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MessageEntry>> ListChangedAfterAsync(Guid conversationId, long changedAfter, int count, Guid readerAccountId, long visibleFromSeq, CancellationToken cancellationToken);
 
     /// <summary>The live (not deleted) messages among <paramref name="messageIds"/> with their conversation and text; unknown ones are left out.</summary>
     Task<IReadOnlyList<MessagePreviewSource>> ListForPreviewAsync(IReadOnlyCollection<Guid> messageIds, CancellationToken cancellationToken);
@@ -135,5 +135,5 @@ internal interface IMessageStore
     /// The conversation's pinned messages (each carrying its pin), newest pin first by <c>(pinned_at, message_id)</c> strictly after the keyset position
     /// (<paramref name="beforeAt"/>, <paramref name="beforeId"/>), at most <paramref name="count"/>: one statement on <c>pins_conversation_idx</c> with the messages joined by primary key.
     /// </summary>
-    Task<IReadOnlyList<MessageEntry>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, Guid readerAccountId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MessageEntry>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, Guid readerAccountId, long visibleFromSeq, CancellationToken cancellationToken);
 }

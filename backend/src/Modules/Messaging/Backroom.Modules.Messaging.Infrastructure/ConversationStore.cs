@@ -161,28 +161,31 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
 
     // One conversation as the list shows it, for the opener of a DM: the caller's open membership, the read state (the position where the
     // membership started without a row) and the capped unread count only with the flag ($4), the participants for a DM kind.
-    private const string GetEntryBody = """
-        SELECT q.id, q.kind, q.name, q.created_at, COALESCE(q.last_message_at, q.created_at) AS sort_at,
+    // With the plan's visible-from moment ($5, null when nothing is hidden) the sort time and the unread count follow the boundary as in the list.
+    private static readonly string s_getEntryBody = """
+        SELECT q.id, q.kind, q.name, q.created_at, CASE WHEN q.last_message_at < $5 THEN q.created_at ELSE COALESCE(q.last_message_at, q.created_at) END AS sort_at,
             rs.last_read_seq, rs.version, unread.n, parts.ids
         FROM messaging.conversations q
         JOIN messaging.conversation_members m ON m.org_id = q.org_id AND m.conversation_id = q.id AND m.account_id = $2 AND m.left_at IS NULL
         LEFT JOIN messaging.read_states r ON r.account_id = $2 AND r.conversation_id = q.id
         CROSS JOIN LATERAL (SELECT COALESCE(r.last_read_seq, m.joined_seq) AS last_read_seq, COALESCE(r.version, 0) AS version) AS rs
+        """ + HistoryBoundarySql.BoundLateral("q", "rs.last_read_seq", 5) + """
+
         CROSS JOIN LATERAL (
             SELECT count(*)::integer AS n FROM (
                 SELECT 1 FROM messaging.messages x
-                WHERE x.conversation_id = q.id AND x.seq > rs.last_read_seq AND x.deleted_at IS NULL AND x.author_account_id <> $2
+                WHERE x.conversation_id = q.id AND x.seq > bnd.count_from AND x.deleted_at IS NULL AND x.author_account_id <> $2
                 ORDER BY x.seq
                 LIMIT 100) AS capped
-            WHERE $4 AND q.last_message_seq > rs.last_read_seq) AS unread
+            WHERE $4 AND q.last_message_seq > bnd.count_from) AS unread
         """ + ParticipantsLateral + """
 
         """;
 
-    private const string GetEntrySql = GetEntryBody + " WHERE q.org_id = $1 AND q.id = $3";
+    private static readonly string s_getEntrySql = s_getEntryBody + " WHERE q.org_id = $1 AND q.id = $3";
 
     // The same by the pair key, in the one statement that also checks the caller's open membership: a leave that commits meanwhile finds nothing.
-    private const string GetEntryByPairKeySql = GetEntryBody + " WHERE q.org_id = $1 AND q.pair_key = $3";
+    private static readonly string s_getEntryByPairKeySql = s_getEntryBody + " WHERE q.org_id = $1 AND q.pair_key = $3";
 
     // The conflict target is the partial unique index conversations_pair_key_idx. A request that races another waits for its commit and
     // inserts nothing; the caller then reads the winner in a new statement.
@@ -374,6 +377,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = query.AfterSortAt });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = query.AfterId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = query.Count });
+        command.Parameters.Add(SyncStore.VisibleFromParameter(query.VisibleFrom));
         if (built.NowParameter != 0)
         {
             command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = query.Now });
@@ -458,16 +462,16 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
     }
 
     public Task<ConversationEntry?> GetEntryAsync(
-        Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken) =>
-        ReadEntryAsync(GetEntrySql, organizationId, conversationId, accountId, withReadState, withParticipants, cancellationToken);
+        Guid organizationId, Guid conversationId, Guid accountId, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken) =>
+        ReadEntryAsync(s_getEntrySql, organizationId, conversationId, accountId, withReadState, withParticipants, visibleFrom, cancellationToken);
 
     public Task<ConversationEntry?> GetEntryByPairKeyAsync(
-        Guid organizationId, string pairKey, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken) =>
-        ReadEntryAsync(GetEntryByPairKeySql, organizationId, pairKey, accountId, withReadState, withParticipants, cancellationToken);
+        Guid organizationId, string pairKey, Guid accountId, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken) =>
+        ReadEntryAsync(s_getEntryByPairKeySql, organizationId, pairKey, accountId, withReadState, withParticipants, visibleFrom, cancellationToken);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "Only the store's own constants are passed.")]
     private async Task<ConversationEntry?> ReadEntryAsync<TKey>(
-        string sql, Guid organizationId, TKey key, Guid accountId, bool withReadState, bool withParticipants, CancellationToken cancellationToken)
+        string sql, Guid organizationId, TKey key, Guid accountId, bool withReadState, bool withParticipants, DateTimeOffset? visibleFrom, CancellationToken cancellationToken)
         where TKey : notnull
     {
         await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
@@ -475,6 +479,7 @@ internal sealed class ConversationStore(DatabaseSession session) : IConversation
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<TKey> { TypedValue = key });
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = withReadState });
+        command.Parameters.Add(SyncStore.VisibleFromParameter(visibleFrom));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {

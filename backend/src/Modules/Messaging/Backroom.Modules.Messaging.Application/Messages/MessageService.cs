@@ -9,6 +9,7 @@ using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.Modules.Messaging.Application.Channels;
 using Backroom.Modules.Messaging.Application.Conversations;
 using Backroom.Modules.Messaging.Application.Feed;
+using Backroom.Modules.Messaging.Application.History;
 using Backroom.Modules.Messaging.Application.Live;
 using Backroom.Modules.Messaging.Application.Polls;
 using Backroom.Modules.Messaging.Application.ReadStates;
@@ -59,6 +60,7 @@ internal sealed partial class MessageService(
     IOrganizationPermissionCheck permissions,
     IMemberNames memberNames,
     TimeProvider timeProvider,
+    HistoryBoundaries boundaries,
     ILogger<MessageService> logger)
 {
     public const int DefaultPageSize = 50;
@@ -175,7 +177,7 @@ internal sealed partial class MessageService(
         // then sees its row.
         if (await messages.FindAsync(conversationId, authorAccountId, clientId, cancellationToken) is { } stored)
         {
-            return new SentMessage(await WithReactionsAsync(authorAccountId, stored, cancellationToken), Created: false, epoch);
+            return new SentMessage(await WithReactionsAsync(authorAccountId, await HideQuoteAsync(conversationId, stored, cancellationToken), cancellationToken), Created: false, epoch);
         }
 
         // The quoted message (docs/contracts/phase-2.md, flow 2): one read, after the repeat check so a retry still gets its stored message
@@ -250,7 +252,7 @@ internal sealed partial class MessageService(
             await channels.RestoreLastMessageAsync(organizationId, conversationId, cancellationToken);
             var existing = await messages.FindAsync(conversationId, authorAccountId, clientId, cancellationToken)
                 ?? throw new InvalidOperationException("The message exists by its unique index but could not be read.");
-            return new SentMessage(await WithReactionsAsync(authorAccountId, existing, cancellationToken), Created: false, epoch);
+            return new SentMessage(await WithReactionsAsync(authorAccountId, await HideQuoteAsync(conversationId, existing, cancellationToken), cancellationToken), Created: false, epoch);
         }
 
         if (mentionedReaders.Count > 0)
@@ -343,28 +345,50 @@ internal sealed partial class MessageService(
             return ResyncRequired;
         }
 
+        // The plan's boundary (docs/contracts/phase-2.md, flow 12): every read below passes its number into the same statement, so no
+        // message below it is read; a cursor below it is no error (the messages exist), the page simply starts or stops at the boundary.
+        var boundary = await boundaries.GetAsync(conversationId, cancellationToken);
+        var visibleFromSeq = boundary?.VisibleFromSeq ?? 0;
+
         // One more than asked for tells whether another page follows.
         IReadOnlyList<MessageEntry> found;
         if (changedAfter is { } changed)
         {
-            found = await messages.ListChangedAfterAsync(conversationId, changed, pageSize + 1, accountId, cancellationToken);
+            found = await messages.ListChangedAfterAsync(conversationId, changed, pageSize + 1, accountId, visibleFromSeq, cancellationToken);
             var changedPage = found.Count > pageSize ? [.. found.Take(pageSize)] : found;
             return new MessagePage(
-                await WithReactionsAsync(accountId, changedPage, cancellationToken), found.Count > pageSize ? found[pageSize - 1].VersionSeq : null, current);
+                await WithReactionsAsync(accountId, HideQuotes(changedPage, boundary), cancellationToken), found.Count > pageSize ? found[pageSize - 1].VersionSeq : null, current, boundary);
         }
 
         found = after is { } forward
-            ? await messages.ListAfterAsync(conversationId, forward, pageSize + 1, accountId, cancellationToken)
-            : await messages.ListBeforeAsync(conversationId, before ?? long.MaxValue, pageSize + 1, accountId, cancellationToken);
+            ? await messages.ListAfterAsync(conversationId, forward, pageSize + 1, accountId, visibleFromSeq, cancellationToken)
+            : await messages.ListBeforeAsync(conversationId, before ?? long.MaxValue, pageSize + 1, accountId, visibleFromSeq, cancellationToken);
         var page = found.Count > pageSize ? [.. found.Take(pageSize)] : found;
+
+        // Backwards, the boundary is reached when the page ends with hidden messages below it; forwards, when the cursor lay below it.
+        var reached = boundary is { HiddenExist: true }
+            && (after is { } start ? start < boundary.VisibleFromSeq - 1 : found.Count <= pageSize);
         return new MessagePage(
-            await WithReactionsAsync(accountId, page, cancellationToken), found.Count > pageSize ? found[pageSize - 1].Seq : null, current);
+            await WithReactionsAsync(accountId, HideQuotes(page, boundary), cancellationToken), found.Count > pageSize ? found[pageSize - 1].Seq : null, current, boundary, reached);
     }
+
+    /// <summary>A reply whose original the plan hides shows the quote as deleted (docs/contracts/phase-2.md, step 20): its id only, nothing of its content or author.</summary>
+    private static IReadOnlyList<MessageEntry> HideQuotes(IReadOnlyList<MessageEntry> entries, HistoryBoundary? boundary) =>
+        boundary is null || !entries.Any(entry => entry.ReplyTo is { Seq: { } seq } && boundary.Hides(seq))
+            ? entries
+            : [.. entries.Select(entry => entry.ReplyTo is { Seq: { } seq } quote && boundary.Hides(seq) ? entry with { ReplyTo = MessageQuote.OfDeleted(quote.MessageId) } : entry)];
+
+    /// <summary>The same for one message whose conversation is known.</summary>
+    private async Task<MessageEntry> HideQuoteAsync(Guid conversationId, MessageEntry entry, CancellationToken cancellationToken) =>
+        entry.ReplyTo is { Seq: { } seq } quote && await boundaries.HidesAsync(conversationId, seq, cancellationToken)
+            ? entry with { ReplyTo = MessageQuote.OfDeleted(quote.MessageId) }
+            : entry;
 
     private async Task<(Error? Refusal, MessageQuote? Quote)> ResolveQuoteAsync(Guid replyId, Guid conversationId, CancellationToken cancellationToken)
     {
+        // A message the plan hides answers as an unknown one (docs/contracts/phase-2.md, flow 12: writes that target it are refused like an unknown message).
         var source = await messages.FindQuoteSourceAsync(replyId, cancellationToken);
-        if (source is null || source.ConversationId != conversationId)
+        if (source is null || source.ConversationId != conversationId || await boundaries.HidesAsync(conversationId, source.Seq, cancellationToken))
         {
             return (ReplyInvalid.WithReason("reply.not_found"), null);
         }

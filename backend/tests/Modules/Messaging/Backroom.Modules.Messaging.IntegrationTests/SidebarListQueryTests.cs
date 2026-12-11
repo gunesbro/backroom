@@ -53,6 +53,9 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
             new("no match: q (200 other ids)", new ListShape(false, true, false, true, null, false, false, true), NoMatch: true),
             new("no match: starred (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Starred, false, false, false), NoMatch: true, AsWriter: true),
             new("no match: muted (no prefs rows)", new ListShape(false, true, false, true, ConversationFilters.Muted, false, false, false), NoMatch: true, AsWriter: true),
+            new("default with prefs, plan limit", new ListShape(false, true, false, true, null, false, false, false, Limited: true)),
+            new("filter unread, plan limit", new ListShape(false, true, false, true, ConversationFilters.Unread, false, false, false, Limited: true)),
+            new("before (no prefs join), plan limit", new ListShape(false, true, false, false, null, false, false, false, Limited: true)),
         ];
 
         var report = new StringBuilder();
@@ -62,6 +65,15 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
             var ids = scenario.NoMatch && !scenario.AsWriter ? Enumerable.Range(0, SearchIds).Select(_ => Guid.NewGuid()).ToArray() : people;
             var (plan, _) = await RunAsync(organizationId, account, scenario.Shape, ids, explain: true);
             plan.Should().NotContain("Seq Scan on messages", $"{scenario.Name}: no statement reads the whole message table");
+            if (scenario.Shape.Limited)
+            {
+                // The boundary probe runs for rows of the page (and, for the unread filter, the candidates walked to fill it), never for every membership.
+                var probes = System.Text.RegularExpressions.Regex.Matches(plan, @"messages_conversation_created_idx[^\n]*loops=(\d+)")
+                    .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+                probes.Should().NotBeEmpty($"{scenario.Name}: the boundary is a probe of the (conversation_id, created_at) index")
+                    .And.OnlyContain(count => count <= 2 * PageSize, $"{scenario.Name}: probes are bounded by the page");
+            }
+
             var timings = new List<double>();
             for (var run = 0; run < Runs; run++)
             {
@@ -163,6 +175,7 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MaxValue });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
+        command.Parameters.Add(SyncStore.VisibleFromParameter(shape.Limited ? DateTimeOffset.UtcNow.AddDays(-14) : null));
         if (shape.Prefs)
         {
             command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
@@ -227,11 +240,23 @@ public sealed class SidebarListQueryTests(PostgresDatabase database, KeycloakRea
             """
             INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
             SELECT gen_random_uuid(), $1, c.id, n, n, CASE WHEN n % 3 = 0 THEN $3 ELSE $2 END, gen_random_uuid(), 'seeded',
-                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - interval '1 day'
+                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - make_interval(hours => ($4 - n) * 4)
             FROM messaging.conversations c CROSS JOIN generate_series(1, $4) AS n
             WHERE c.org_id = $1
             """,
             organizationId, writer, reader, MessagesPerConversation);
+        // A quarter of the conversations are entirely older than a 14-day plan limit; in the others the newest 80 or so messages are inside it.
+        await ExecuteAsync(
+            """
+            UPDATE messaging.conversations SET last_message_at = last_message_at - interval '30 days' WHERE org_id = $1 AND abs(hashtext(id::text)) % 4 = 1;
+            """,
+            organizationId);
+        await ExecuteAsync(
+            """
+            UPDATE messaging.messages m SET created_at = m.created_at - interval '30 days'
+            FROM messaging.conversations c WHERE c.org_id = $1 AND m.conversation_id = c.id AND abs(hashtext(c.id::text)) % 4 = 1
+            """,
+            organizationId);
         await ExecuteAsync(
             """
             INSERT INTO messaging.read_states (org_id, account_id, conversation_id, last_read_seq, seen_seq, version, updated_at)

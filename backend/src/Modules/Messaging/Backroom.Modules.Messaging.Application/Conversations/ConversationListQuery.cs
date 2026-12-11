@@ -35,4 +35,5 @@ internal sealed record ConversationListQuery(
     string? Filter,
     string? Kind,
     IReadOnlyList<Guid>? ParticipantIds,
-    DateTimeOffset Now);
+    DateTimeOffset Now,
+    DateTimeOffset? VisibleFrom = null);

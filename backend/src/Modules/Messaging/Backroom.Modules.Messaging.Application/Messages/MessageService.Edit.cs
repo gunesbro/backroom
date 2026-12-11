@@ -156,7 +156,7 @@ internal sealed partial class MessageService
         }
 
         LogEdited(logger, messageId, head.ConversationId, organizationId, accountId);
-        return new SentMessage(await WithReactionsAsync(accountId, edited, cancellationToken), Created: false, epoch);
+        return new SentMessage(await WithReactionsAsync(accountId, await HideQuoteAsync(head.ConversationId, edited, cancellationToken), cancellationToken), Created: false, epoch);
     }
 
     /// <summary>

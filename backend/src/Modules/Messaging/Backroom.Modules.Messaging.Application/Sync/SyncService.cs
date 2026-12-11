@@ -36,6 +36,7 @@ internal sealed partial class SyncService(
     ISidebarStore sidebar,
     SidebarPrefsFeature sidebarPrefs,
     TimeProvider timeProvider,
+    Backroom.Modules.Messaging.Application.History.HistoryBoundaries boundaries,
     ILogger<SyncService> logger)
 {
     public const int DefaultPageSize = 500;
@@ -153,7 +154,8 @@ internal sealed partial class SyncService(
             cursor = resumed.FeedSeq;
         }
 
-        var found = await sync.ListConversationsAsync(organizationId, accountId, afterId, pageSize + 1, readState.Enabled, withParticipants: false, cancellationToken);
+        var found = await sync.ListConversationsAsync(
+            organizationId, accountId, afterId, pageSize + 1, readState.Enabled, withParticipants: false, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
         var hasNext = found.Count > pageSize;
         var page = await WithPrefsAsync(organizationId, accountId, hasNext ? found.Take(pageSize).ToList() : found, cancellationToken);
         var pageFlags = await sync.GetFlagsAsync(organizationId, began, cancellationToken);
@@ -211,7 +213,7 @@ internal sealed partial class SyncService(
         }
 
         var found = await sync.ListConversationsAsync(
-            organizationId, accountId, afterId, pageSize + 1, readState.Enabled, directMessages.Enabled, cancellationToken);
+            organizationId, accountId, afterId, pageSize + 1, readState.Enabled, directMessages.Enabled, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
         var hasNext = found.Count > pageSize;
         var page = await WithPrefsAsync(organizationId, accountId, hasNext ? found.Take(pageSize).ToList() : found, cancellationToken);
         IReadOnlyList<FollowedThread>? followed = null;
@@ -232,7 +234,7 @@ internal sealed partial class SyncService(
 
             if (readState.Enabled)
             {
-                mentions = await sync.ListOpenMentionsAsync(organizationId, accountId, MentionScanLimit, MaxOpenMentions, cancellationToken);
+                mentions = await sync.ListOpenMentionsAsync(organizationId, accountId, MentionScanLimit, MaxOpenMentions, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
             }
         }
 

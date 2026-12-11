@@ -35,7 +35,10 @@ internal sealed partial class MessageService
             return ResyncRequired;
         }
 
-        var anchor = await messages.FindInConversationAsync(conversationId, messageId, accountId, cancellationToken);
+        // An anchor the plan hides answers like an unknown one; the older side stops at the boundary (docs/contracts/phase-2.md, step 20).
+        var boundary = await boundaries.GetAsync(conversationId, cancellationToken);
+        var visibleFromSeq = boundary?.VisibleFromSeq ?? 0;
+        var anchor = await messages.FindInConversationAsync(conversationId, messageId, accountId, visibleFromSeq, cancellationToken);
         if (anchor is null)
         {
             return MessageNotFound;
@@ -45,8 +48,8 @@ internal sealed partial class MessageService
         var others = pageSize - 1;
         var olderWanted = others / 2;
         // Two bounded keyset reads (at most 2 * limit rows, each on the (conversation_id, seq) index) instead of one UNION: the split depends on how many rows each side has, which only the two counts tell.
-        var older = await messages.ListBeforeAsync(conversationId, anchor.Seq, others + 1, accountId, cancellationToken);
-        var newer = await messages.ListAfterAsync(conversationId, anchor.Seq, others + 1, accountId, cancellationToken);
+        var older = await messages.ListBeforeAsync(conversationId, anchor.Seq, others + 1, accountId, visibleFromSeq, cancellationToken);
+        var newer = await messages.ListAfterAsync(conversationId, anchor.Seq, others + 1, accountId, visibleFromSeq, cancellationToken);
 
         // A side that runs out hands its places to the other one.
         var takeOlder = Math.Min(older.Count, Math.Max(olderWanted, others - newer.Count));
@@ -66,6 +69,6 @@ internal sealed partial class MessageService
 
         long? olderCursor = older.Count > takeOlder ? (takeOlder > 0 ? older[takeOlder - 1].Seq : anchor.Seq) : null;
         long? newerCursor = newer.Count > takeNewer ? (takeNewer > 0 ? newer[takeNewer - 1].Seq : anchor.Seq) : null;
-        return new MessageAround(await WithReactionsAsync(accountId, items, cancellationToken), anchor, olderCursor, newerCursor, current);
+        return new MessageAround(await WithReactionsAsync(accountId, HideQuotes(items, boundary), cancellationToken), anchor, olderCursor, newerCursor, current, boundary);
     }
 }

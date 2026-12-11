@@ -70,6 +70,16 @@ internal sealed class FakePreviews : IMessagePreviews
 
     public void Add(Guid messageId, Guid conversationId, string text) => _messages[messageId] = (conversationId, text);
 
+    /// <summary>Messages the organization's plan hides (docs/contracts/phase-2.md, flow 12): no text, named in <see cref="MessagePreviewPage.Hidden"/>.</summary>
+    public HashSet<Guid> Hidden { get; } = [];
+
+    public async Task<MessagePreviewPage> ReadPageAsync(
+        Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> messageIds, int maxLength, CancellationToken cancellationToken)
+    {
+        var texts = await ReadAsync(organizationId, accountId, messageIds, maxLength, cancellationToken);
+        return new MessagePreviewPage(texts, messageIds.Where(Hidden.Contains).ToHashSet());
+    }
+
     public async Task<IReadOnlyDictionary<Guid, string>> ReadAsync(
         Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> messageIds, int maxLength, CancellationToken cancellationToken)
     {
@@ -77,7 +87,8 @@ internal sealed class FakePreviews : IMessagePreviews
         var result = new Dictionary<Guid, string>();
         foreach (var id in messageIds)
         {
-            if (_messages.TryGetValue(id, out var message)
+            if (!Hidden.Contains(id)
+                && _messages.TryGetValue(id, out var message)
                 && Access is not null
                 && await Access.CanReadAsync(organizationId, message.Conversation, accountId, cancellationToken))
             {

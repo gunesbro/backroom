@@ -34,7 +34,8 @@ internal sealed class ConversationService(
     SidebarPrefsFeature sidebarPrefs,
     Sidebar.ISidebarStore sidebarStore,
     IMemberNames memberNames,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    Backroom.Modules.Messaging.Application.History.HistoryBoundaries boundaries)
 {
     public const int DefaultPageSize = 50;
     public const int MaxPageSize = 100;
@@ -125,7 +126,7 @@ internal sealed class ConversationService(
         var found = await conversations.ListForAccountAsync(
             new ConversationListQuery(
                 organizationId, accountId, archived, cursorAt, cursorId, pageSize + 1, readState.Enabled, directMessages.Enabled, withPrefs, filter, kind, participantIds,
-                timeProvider.GetUtcNow()),
+                timeProvider.GetUtcNow(), await boundaries.VisibleFromAsync(cancellationToken)),
             cancellationToken);
         return found.Count > pageSize
             ? new ConversationPage([.. found.Take(pageSize)], ConversationCursor.Encode(found[pageSize - 1].SortAt, found[pageSize - 1].Id), epoch)
