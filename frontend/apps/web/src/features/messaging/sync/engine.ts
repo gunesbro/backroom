@@ -18,7 +18,7 @@ import type { DeltaPage, SnapshotConversation, SyncConversation, SyncReadState }
 // cache and to the device cache in one go, and only then stores the cursor, so a run that fails halfway is simply
 // repeated. Live events that arrive while a run is under way wait for it (`defer`).
 
-export type SyncTrigger = 'start' | 'reconnect' | 'visible' | 'manual';
+export type SyncTrigger = 'start' | 'reconnect' | 'visible' | 'manual' | 'boundary';
 
 /** A `pending` answer is asked again after this long, at most `MAX_PENDING_RETRIES` times (the writer is catching up). */
 export const PENDING_RETRY_MS = 2000;
@@ -178,6 +178,9 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
   let unavailable = false;
   let deferred: (() => void)[] = [];
   let overflowed = false;
+  // A run asked for by the event of a plan change (not by time passing): every original may be hidden by it.
+  let planChangePending = false;
+  let planChangeRun = false;
 
   async function purgeIds(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return;
@@ -349,6 +352,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
           historyBoundary: item.historyBoundary,
         })),
         meta,
+        { planChange: planChangeRun },
       );
       settleBoundaryBookkeeping(next, cleared, links);
       options.onCleared?.(cleared);
@@ -438,6 +442,7 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
           historyBoundary: item.historyBoundary,
         })),
         meta,
+        { planChange: planChangeRun },
       );
       settleBoundaryBookkeeping(next, cleared, links);
       options.onCleared?.(cleared);
@@ -463,6 +468,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
   }
 
   async function runOnce(signal: AbortSignal): Promise<void> {
+    planChangeRun = planChangePending;
+    planChangePending = false;
     const cursors = await store.getCursors(scope);
     // What is known now, before any page is asked for: only these can be found missing from the answer.
     const known = await knownIds(await readMeta(store, scope));
@@ -541,7 +548,8 @@ export function createSyncEngine(options: EngineOptions): SyncEngine {
   }
 
   return {
-    run: () => {
+    run: (trigger) => {
+      if (trigger === 'boundary') planChangePending = true;
       if (current) {
         again = true;
         return current;

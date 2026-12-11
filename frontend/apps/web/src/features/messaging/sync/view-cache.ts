@@ -172,6 +172,9 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
   const written = new Map<string, { min: number; max: number }>();
   /** The message objects already written, so only what changed is written again. */
   const saved = new Map<string, WeakSet<Message>>();
+  /** Bumped when a conversation's device page is emptied: a write that was already running must not leave its content. */
+  const generations = new Map<string, number>();
+  const generationOf = (conversationId: string) => generations.get(conversationId) ?? 0;
   let stoppedFlag = false;
   const isStopped = () => stoppedFlag;
 
@@ -229,6 +232,7 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
       const newest = messages[0];
       const oldest = messages.at(-1);
       if (!newest || !oldest) return;
+      const generation = generationOf(conversationId);
       const last = written.get(conversationId);
       const seen = saved.get(conversationId) ?? new WeakSet<Message>();
       saved.set(conversationId, seen);
@@ -243,6 +247,15 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
       } else {
         await store.putPage(scope, conversationId, messages);
         written.set(conversationId, { min: oldest.seq, max: newest.seq });
+      }
+
+      // The page was emptied while this was being written (a copy it holds may be hidden now): empty it again, and
+      // remember nothing of this write.
+      if (generationOf(conversationId) !== generation) {
+        await store.putPage(scope, conversationId, []);
+        written.delete(conversationId);
+        saved.delete(conversationId);
+        return;
       }
 
       // Access ended while this was being written (the list no longer has it), or the epoch moved: nothing of it
@@ -320,6 +333,7 @@ export function watchAndPersist({ queryClient, store, scope, orgId }: Scope): {
       unsubscribe();
     },
     forget: (conversationId) => {
+      generations.set(conversationId, generationOf(conversationId) + 1);
       written.delete(conversationId);
       saved.delete(conversationId);
     },

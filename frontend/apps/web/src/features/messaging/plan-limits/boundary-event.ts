@@ -49,7 +49,7 @@ async function run(
   refreshHiddenViews(queryClient, orgId);
   if (config.syncEnabled && sync.active === true) {
     // The sync carries each conversation's boundary and applies it (screen and device cache).
-    await sync.run('manual');
+    await sync.run('boundary');
     return;
   }
 

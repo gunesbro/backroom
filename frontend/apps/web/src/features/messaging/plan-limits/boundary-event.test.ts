@@ -35,7 +35,7 @@ describe('scheduleBoundarySync', () => {
     await vi.advanceTimersByTimeAsync(14_999);
     expect(run).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(run).toHaveBeenCalledExactlyOnceWith('manual');
+    expect(run).toHaveBeenCalledExactlyOnceWith('boundary');
   });
 
   it('Schedule_TheLargestRandom_StaysBelowThirtySeconds', async () => {
@@ -126,7 +126,7 @@ describe('the run itself', () => {
 
     await vi.advanceTimersByTimeAsync(15_000);
 
-    expect(late).toHaveBeenCalledExactlyOnceWith('manual');
+    expect(late).toHaveBeenCalledExactlyOnceWith('boundary');
   });
 
   it('Run_NoEngineIsRunning_ReadsTheListsAgainAndForgetsWhatNobodyShows', async () => {

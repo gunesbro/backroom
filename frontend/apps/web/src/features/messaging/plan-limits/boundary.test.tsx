@@ -25,8 +25,8 @@ import { createSyncEngine, type SyncEngine } from '../sync/engine';
 import { seedMessages, watchAndPersist } from '../sync/view-cache';
 import type { DeltaPage, SyncConversation } from '../sync/types';
 import { applyBoundaries } from './boundary-sync';
-import { hasNoVisibleMessages, withoutHiddenBelow } from './boundary';
-import { cutAtFloor, floorOf, forgetFloors, hideBelow, setFloor } from './floors';
+import { blankPossiblyHidden, hasNoVisibleMessages, withoutHiddenBelow } from './boundary';
+import { copyPossiblyHidden, cutAtFloor, floorOf, forgetFloors, hideBelow, setFloor } from './floors';
 
 // The client side of the plan's history boundary: what is dropped from the screen and the device cache when a sync
 // carries a boundary, what is read again when it moves back, and the states of a conversation list row.
@@ -657,6 +657,138 @@ describe('The persister after a page was emptied', () => {
 
     await waitFor(async () => {
       expect((await store.getMessages(SCOPE, 'a'))?.map((item) => item.seq)).toEqual([3, 4]);
+    });
+    persist.stop();
+  });
+});
+
+describe('Copies with no link, and bookkeeping that is read late', () => {
+  const privateCopy = (seq: number, postedAt: string): Message => ({
+    ...message(seq),
+    forward: { source: { kind: 'dm' }, deleted: false, text: 'original', createdAt: postedAt },
+  });
+  const scope = { moved: new Set(['a']), cutoff: Date.parse('2026-11-27T10:00:00Z'), own: 'a' };
+
+  it('CopyPossiblyHidden_OriginalPostedAfterTheCutoff_IsResolvedByTimeAlone', () => {
+    const fresh = privateCopy(3, '2026-11-28T10:00:00Z').forward;
+    const old = privateCopy(3, '2026-11-20T10:00:00Z').forward;
+    const nearCutoff = privateCopy(3, '2026-11-27T10:03:00Z').forward;
+    if (!fresh || !old || !nearCutoff) throw new Error('no copy');
+
+    expect(copyPossiblyHidden(fresh, scope)).toBe(false);
+    expect(copyPossiblyHidden(old, scope)).toBe(true);
+    // Within the skew margin of the cutoff: still counted.
+    expect(copyPossiblyHidden(nearCutoff, scope)).toBe(true);
+    // After a plan change the cutoff is not known: everything counts.
+    expect(copyPossiblyHidden(fresh, { moved: scope.moved, own: 'a' })).toBe(true);
+    // No time on the copy: counted.
+    expect(copyPossiblyHidden({ source: { kind: 'dm' }, deleted: false }, scope)).toBe(true);
+  });
+
+  it('Run_UnlinkedCopyOfARecentOriginal_KeepsItsPageOnATimeOnlyMove', async () => {
+    await prime();
+    const held = [1, 2, 3].map(message).concat(privateCopy(4, '2026-12-01T10:00:00Z'));
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'b'), {
+      pages: [{ messages: held.toReversed(), next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await store.putPage(SCOPE, 'b', held);
+    await writeMeta(store, SCOPE, {
+      a: { changeSeq: 4, lastMessageSeq: 4, synced: 4 },
+      b: { changeSeq: 4, lastMessageSeq: 4, synced: 4, links: true },
+    });
+    syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(2) }), conv('b')]));
+    await start().run('start');
+
+    expect((await store.getMessages(SCOPE, 'b'))?.map((item) => item.seq)).toEqual([1, 2, 3, 4]);
+    expect(queryClient.getQueryData(messagesKey(ORG, 'b'))).toBeDefined();
+  });
+
+  it('Run_AfterAPlanChange_CountsTheSameCopyAsPossiblyHidden', async () => {
+    await prime();
+    const held = [1, 2, 3].map(message).concat(privateCopy(4, '2026-12-01T10:00:00Z'));
+    await store.putPage(SCOPE, 'b', held);
+    await writeMeta(store, SCOPE, {
+      a: { changeSeq: 4, lastMessageSeq: 4, synced: 4 },
+      b: { changeSeq: 4, lastMessageSeq: 4, synced: 4, links: true },
+    });
+    syncDelta.mockResolvedValueOnce(delta([conv('a', { historyBoundary: boundary(2) }), conv('b')]));
+    await start().run('boundary');
+
+    expect(await store.getMessages(SCOPE, 'b')).toEqual([]);
+  });
+
+  it('BlankPossiblyHidden_OnlyTheLinksThatQualify_AreBlanked', () => {
+    const mixed: Message = {
+      ...message(5),
+      replyTo: { messageId: 'm2', deleted: false, authorAccountId: 'a', text: 'held quote' },
+      forward: { source: { kind: 'dm' }, deleted: false, text: 'secret', createdAt: '2026-11-20T10:00:00Z' },
+    };
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'a'), {
+      pages: [{ messages: [mixed, message(2)], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+
+    blankPossiblyHidden(queryClient, ORG, 'a', {
+      moved: new Set(['a']),
+      cutoff: Date.parse('2026-11-27T10:00:00Z'),
+    });
+
+    const shown = queryClient.getQueryData<MessagePages>(messagesKey(ORG, 'a'))?.pages[0]?.messages[0];
+    expect(shown?.replyTo).toMatchObject({ deleted: false, text: 'held quote' });
+    expect(shown?.forward).toEqual({ source: { kind: 'dm' }, deleted: false, hidden: true });
+  });
+
+  it('Run_AWriteCreatedTheEntryAfterTheSyncReadTheBookkeeping_IsStillCut', async () => {
+    await prime();
+    // The bookkeeping the sync read is stale: the persister has made the entry since, and the device has everything.
+    await writeMeta(store, SCOPE, { a: { changeSeq: 0, lastMessageSeq: 0, synced: 0 } });
+    await applyBoundaries(
+      { queryClient, store, scope: SCOPE, orgId: ORG },
+      [{ id: 'a', lastMessageSeq: 4, historyBoundary: boundary(3) }],
+      {},
+    );
+
+    expect((await store.getMessages(SCOPE, 'a'))?.map((item) => item.seq)).toEqual([3, 4]);
+  });
+
+  it('Persist_APageIsEmptiedWhileAWriteIsRunning_IsEmptiedAgainWhenTheWriteEnds', async () => {
+    await prime();
+    await store.setCursors(SCOPE, { epoch: 'e1' });
+    await store.putPage(SCOPE, 'a', []);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = false;
+    const slow: SyncStore = {
+      ...store,
+      putPage: async (...args) => {
+        if (!started) {
+          started = true;
+          await gate;
+        }
+
+        return store.putPage(...args);
+      },
+    };
+    setFloor(ORG, 'a', 0);
+    const persist = watchAndPersist({ queryClient, store: slow, scope: SCOPE, orgId: ORG });
+    queryClient.setQueryData<MessagePages>(messagesKey(ORG, 'a'), {
+      pages: [{ messages: [privateCopy(4, '2026-11-20T10:00:00Z'), message(3)], next: null, epoch: 'e1' }],
+      pageParams: [undefined],
+    });
+    await waitFor(() => {
+      expect(started).toBe(true);
+    });
+
+    // The sync empties the page and tells the persister, while the first write is still on its way.
+    await store.putPage(SCOPE, 'a', []);
+    persist.forget('a');
+    release();
+
+    await waitFor(async () => {
+      expect(await store.getMessages(SCOPE, 'a')).toEqual([]);
     });
     persist.stop();
   });

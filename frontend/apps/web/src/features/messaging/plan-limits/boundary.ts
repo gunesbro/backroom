@@ -2,7 +2,14 @@ import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { config } from '@/config';
 import type { Channel, Message, MessageCursor, MessagePage } from '../api';
 import { messagesKey } from '../queries';
-import { hideBelow, showsPossiblyHidden, type MovedScope } from './floors';
+import {
+  copyPossiblyHidden,
+  hideBelow,
+  quotePossiblyHidden,
+  showsPossiblyHidden,
+  type Moved,
+  type MovedScope,
+} from './floors';
 import type { HistoryBoundary } from './types';
 
 // The client side of the plan's history boundary (docs/contracts/phase-2.md, "Sequence numbers", "History boundary"):
@@ -70,7 +77,7 @@ export async function evictFromView(
   orgId: string,
   conversationId: string,
   boundary: HistoryBoundary,
-  moved: ReadonlySet<string>,
+  moved: Moved,
 ): Promise<{ changed: boolean; unresolved: boolean }> {
   const queryKey = messagesKey(orgId, conversationId);
   if (!queryClient.getQueryData(queryKey)) return { changed: false, unresolved: false };
@@ -84,7 +91,7 @@ export async function evictFromView(
     unresolved = hideBelow(
       next.pages.flatMap((page) => page.messages),
       boundary.visibleFromSeq,
-      { moved, own: conversationId },
+      { ...moved, own: conversationId },
     ).unresolved;
     return next;
   });
@@ -96,13 +103,13 @@ export function viewShowsPossiblyHidden(
   queryClient: QueryClient,
   orgId: string,
   conversationId: string,
-  moved: ReadonlySet<string>,
+  moved: Moved,
 ): boolean {
   const data = queryClient.getQueryData<Pages>(messagesKey(orgId, conversationId));
   if (!data) return false;
   const messages = data.pages.flatMap((page) => page.messages);
   const held = new Set(messages.map((message) => message.id));
-  const scope: MovedScope = { moved, own: conversationId };
+  const scope: MovedScope = { ...moved, own: conversationId };
   return messages.some((message) => showsPossiblyHidden(message, held, scope));
 }
 
@@ -115,23 +122,22 @@ export function blankPossiblyHidden(
   queryClient: QueryClient,
   orgId: string,
   conversationId: string,
-  moved: ReadonlySet<string>,
+  moved: Moved,
 ): void {
-  const scope: MovedScope = { moved, own: conversationId };
+  const scope: MovedScope = { ...moved, own: conversationId };
   queryClient.setQueryData<Pages>(messagesKey(orgId, conversationId), (data) => {
     if (!data) return data;
     const held = new Set(data.pages.flatMap((page) => page.messages.map((message) => message.id)));
     const blank = (message: Message): Message => {
-      if (!showsPossiblyHidden(message, held, scope)) return message;
       const { replyTo, forward } = message;
+      const blankQuote =
+        replyTo !== undefined && replyTo !== null && quotePossiblyHidden(replyTo, held, scope);
+      const blankCopy = forward !== undefined && forward !== null && copyPossiblyHidden(forward, scope);
+      if (!blankQuote && !blankCopy) return message;
       return {
         ...message,
-        ...(replyTo && !replyTo.deleted && !held.has(replyTo.messageId)
-          ? { replyTo: { messageId: replyTo.messageId, deleted: true } }
-          : {}),
-        ...(forward && !forward.deleted && forward.hidden !== true
-          ? { forward: { source: forward.source, deleted: false, hidden: true } }
-          : {}),
+        ...(blankQuote ? { replyTo: { messageId: replyTo.messageId, deleted: true } } : {}),
+        ...(blankCopy ? { forward: { source: forward.source, deleted: false, hidden: true } } : {}),
       };
     };
     return { ...data, pages: data.pages.map((page) => ({ ...page, messages: page.messages.map(blank) })) };

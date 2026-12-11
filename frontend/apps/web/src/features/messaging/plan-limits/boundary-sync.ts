@@ -3,10 +3,10 @@ import { allDmsScopeKey } from '../all-dms/list';
 import type { Message } from '../api';
 import { conversationsKey } from '../queries';
 import { savedScopeKey } from '../saved/saved-cache';
-import type { MetaMap, SyncStore } from '../sync/cache';
+import { readMeta, type MetaMap, type SyncStore } from '../sync/cache';
 import { threadsScopeKey } from '../threads-list';
 import { blankPossiblyHidden, evictFromView, refetchHistory, viewShowsPossiblyHidden } from './boundary';
-import { hasLink, hideBelow, setFloor } from './floors';
+import { hasLink, hideBelow, setFloor, type Moved } from './floors';
 import { refreshHiddenViews } from './stale-views';
 import type { HistoryBoundary } from './types';
 
@@ -95,18 +95,34 @@ export async function applyBoundaries(
   { queryClient, store, scope, orgId }: Context,
   items: readonly BoundaryItem[],
   meta: MetaMap,
+  /** `planChange`: the sync that follows a change of the plan's limit (not a plain passing of time): every original may be hidden. */
+  options: { planChange?: boolean } = {},
 ): Promise<BoundaryResult> {
   const movedForward = (item: BoundaryItem) => {
     const next = item.historyBoundary?.visibleFromSeq;
     const previous = meta[item.id]?.boundarySeq;
     return next !== undefined && (previous === undefined || next > previous);
   };
-  const moved = new Set(items.filter(movedForward).map((item) => item.id));
+  const movedItems = items.filter(movedForward);
+  const cutoffs = movedItems.map((item) => Date.parse(item.historyBoundary?.visibleFrom ?? ''));
+  const moved: Moved = {
+    moved: new Set(movedItems.map((item) => item.id)),
+    // Plain time passing: an original posted after the new cutoff cannot be newly hidden.
+    cutoff:
+      options.planChange === true || cutoffs.length === 0 || cutoffs.some(Number.isNaN)
+        ? undefined
+        : Math.max(...cutoffs),
+  };
   const floors = new Map<string, number>();
   for (const item of items) {
-    if (moved.has(item.id) && item.historyBoundary) floors.set(item.id, item.historyBoundary.visibleFromSeq);
+    if (moved.moved.has(item.id) && item.historyBoundary)
+      floors.set(item.id, item.historyBoundary.visibleFromSeq);
   }
 
+  // The floors first, before the bookkeeping is looked at again: a write that finishes after this sees them, one that
+  // finished before is in the bookkeeping read below.
+  for (const item of items) setFloor(orgId, item.id, item.historyBoundary?.visibleFromSeq ?? 0);
+  const current = await readMeta(store, scope);
   let refreshList = false;
   const handled = new Set<string>();
   const cleared = new Set<string>();
@@ -121,7 +137,6 @@ export async function applyBoundaries(
     const before = meta[item.id];
     const previous = before?.boundarySeq;
     const next = item.historyBoundary?.visibleFromSeq;
-    setFloor(orgId, item.id, next ?? 0);
     const hidden = next !== undefined && item.lastMessageSeq > 0 && item.lastMessageSeq < next;
     const wasHidden =
       previous !== undefined && (before?.lastMessageSeq ?? 0) > 0 && (before?.lastMessageSeq ?? 0) < previous;
@@ -140,10 +155,10 @@ export async function applyBoundaries(
     }
 
     // Only a conversation that has cached messages is read from the device (a read counts as an access).
-    if (before?.synced !== undefined) await prune(item.id, next);
+    if (current[item.id]?.synced !== undefined) await prune(item.id, next);
   }
 
-  if (moved.size > 0) {
+  if (moved.moved.size > 0) {
     if (holdsBelowFloor(queryClient, orgId, floors)) refreshHiddenViews(queryClient, orgId);
     // Copies elsewhere: a conversation whose own boundary did not move may hold a copy of an original that did.
     for (const query of queryClient.getQueryCache().findAll({ queryKey: ['orgs', orgId, 'conversations'] })) {
@@ -155,7 +170,7 @@ export async function applyBoundaries(
     }
 
     for (const item of items) {
-      const entry = meta[item.id];
+      const entry = current[item.id];
       // A page cached before the flag existed (`links` unknown) is looked at once, like one that has links.
       if (handled.has(item.id) || entry?.synced === undefined || entry.links === false) continue;
       await prune(item.id, item.historyBoundary?.visibleFromSeq ?? 0);
@@ -171,7 +186,7 @@ export async function applyBoundaries(
 }
 
 /** An open conversation shows no content that may be hidden while it is read again; one that is not open is forgotten. */
-function forgetOrRead(queryClient: QueryClient, orgId: string, id: string, moved: ReadonlySet<string>): void {
+function forgetOrRead(queryClient: QueryClient, orgId: string, id: string, moved: Moved): void {
   blankPossiblyHidden(queryClient, orgId, id, moved);
   refetchHistory(queryClient, orgId, id);
 }
@@ -186,11 +201,11 @@ async function pruneDevice(
   scope: string,
   id: string,
   floor: number,
-  moved: ReadonlySet<string>,
+  moved: Moved,
 ): Promise<{ cleared: boolean; links: boolean } | undefined> {
   const cached = await store.getMessages(scope, id);
   if (!cached) return undefined;
-  const { kept, dropped, unresolved } = hideBelow(cached, floor, { moved, own: id });
+  const { kept, dropped, unresolved } = hideBelow(cached, floor, { ...moved, own: id });
   if (unresolved) {
     await store.putPage(scope, id, []);
     return { cleared: true, links: false };

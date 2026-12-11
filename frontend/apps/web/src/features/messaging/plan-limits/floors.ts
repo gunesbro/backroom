@@ -9,24 +9,48 @@ export const hasLink = (message: Message): boolean =>
   (message.replyTo !== undefined && message.replyTo !== null && !message.replyTo.deleted) ||
   (message.forward !== undefined && message.forward !== null && !message.forward.deleted);
 
-/** The conversations whose boundary moved forward in this sync, and the one whose messages are looked at. */
-export type MovedScope = { moved: ReadonlySet<string>; own: string };
+/**
+ * What a sync moved: the conversations whose boundary moved forward, and the time the visible history starts now (ms;
+ * undefined when it is not known to be a plain passing of time, e.g. after a plan change: then every original may be hidden).
+ */
+export type Moved = { moved: ReadonlySet<string>; cutoff?: number | undefined };
+
+/** The conversations that moved, and the one whose messages are looked at. */
+export type MovedScope = Moved & { own: string };
+
+/** Originals this much newer than the cutoff still count as possibly hidden (clock skew between devices and server). */
+export const CUTOFF_SKEW_MS = 5 * 60_000;
+
+/** Whether a quote may show a message the move hid: it is not held and its conversation moved. */
+export function quotePossiblyHidden(
+  quote: NonNullable<Message['replyTo']>,
+  held: ReadonlySet<string>,
+  scope: MovedScope,
+): boolean {
+  return !quote.deleted && !held.has(quote.messageId) && scope.moved.has(scope.own);
+}
 
 /**
- * Whether a kept message may show something a boundary move hid: a copy of an original that lies in a conversation that
- * moved (an original that is not linked, a private one, may be in any: it counts as moved), or a quote of a message that
- * is not held, in a conversation that moved. Only a read from the server knows.
+ * Whether a copy may show an original the move hid: the original lies in a conversation that moved (or is not linked,
+ * a private one, and may be in any), and it was posted before the new cutoff (with a margin for skew) or its time is
+ * not known. An original posted after the cutoff cannot have been hidden by a plain passing of time.
  */
-export function showsPossiblyHidden(message: Message, held: ReadonlySet<string>, scope: MovedScope): boolean {
-  const quote = message.replyTo;
-  if (quote && !quote.deleted && !held.has(quote.messageId) && scope.moved.has(scope.own)) return true;
-  const copy = message.forward;
-  if (copy && !copy.deleted && copy.hidden !== true) {
-    const original = copy.originalConversationId;
-    return !original || scope.moved.has(original);
-  }
+export function copyPossiblyHidden(copy: NonNullable<Message['forward']>, scope: MovedScope): boolean {
+  if (copy.deleted || copy.hidden === true) return false;
+  const original = copy.originalConversationId;
+  if (original && !scope.moved.has(original)) return false;
+  if (scope.cutoff === undefined) return true;
+  const postedAt = copy.createdAt ? Date.parse(copy.createdAt) : Number.NaN;
+  return Number.isNaN(postedAt) || postedAt < scope.cutoff + CUTOFF_SKEW_MS;
+}
 
-  return false;
+/** Whether a kept message may show something a boundary move hid. Only a read from the server knows. */
+export function showsPossiblyHidden(message: Message, held: ReadonlySet<string>, scope: MovedScope): boolean {
+  const { replyTo, forward } = message;
+  return (
+    (replyTo !== undefined && replyTo !== null && quotePossiblyHidden(replyTo, held, scope)) ||
+    (forward !== undefined && forward !== null && copyPossiblyHidden(forward, scope))
+  );
 }
 
 /**
