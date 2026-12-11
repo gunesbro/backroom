@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using AwesomeAssertions;
+using Npgsql;
 using Microsoft.Extensions.DependencyInjection;
 using Backroom.Modules.Files.Application.Scanning;
 using Backroom.Modules.Files.Infrastructure.Scanning;
@@ -118,6 +119,7 @@ public sealed class ScanTests(PostgresDatabase database, KeycloakRealm keycloak,
         {
             await job.RunBatchAsync(connection, claim, CancellationToken);
             await claim.CommitAsync(CancellationToken);
+            await job.AfterCommitAsync(connection, CancellationToken);
         }
 
         var deadline = DateTimeOffset.UtcNow.AddSeconds(60);
@@ -137,6 +139,7 @@ public sealed class ScanTests(PostgresDatabase database, KeycloakRealm keycloak,
         {
             await job.RunBatchAsync(connection, next, CancellationToken);
             await next.CommitAsync(CancellationToken);
+            await job.AfterCommitAsync(connection, CancellationToken);
         }
 
         while (job.PendingWork > 0 && DateTimeOffset.UtcNow < deadline)
@@ -145,6 +148,77 @@ public sealed class ScanTests(PostgresDatabase database, KeycloakRealm keycloak,
         }
 
         Live.Rejected.Should().BeEmpty("a rejection the database never committed is not announced");
+    }
+
+    [Fact]
+    public async Task Scan_RightAfterTheCommitThatSettlesIt_TellsTheUploaderWithoutAnotherRunAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var channelId = await CreateChannelAsync(organizationId, Alice);
+        var clean = await CompleteUnscannedAsync(organizationId, channelId, TestFiles.Pdf(), "application/pdf");
+        var infected = await CompleteUnscannedAsync(organizationId, channelId, TestFiles.Text(ClamAvServer.Eicar), "text/plain");
+        using var job = NewScanJob();
+        await using var connection = NewMaintenanceConnection();
+        await connection.OpenAsync(CancellationToken);
+        await CommitBatchAsync(job, connection); // claims both
+        await WaitForOutcomesAsync(job, 2);
+
+        await CommitBatchAsync(job, connection); // settles both and, after its commit, announces them: no further batch is run
+
+        await WaitForAsync(() => Live.Ready.Count == 1 && Live.Rejected.Count == 1);
+        Live.Ready.Single().FileId.Should().Be(clean);
+        Live.Rejected.Single().FileId.Should().Be(infected);
+    }
+
+    [Fact]
+    public async Task Scan_WhenTheNoticeCheckFails_KeepsTheNoticeForTheNextRunAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var channelId = await CreateChannelAsync(organizationId, Alice);
+        var clean = await CompleteUnscannedAsync(organizationId, channelId, TestFiles.Pdf(), "application/pdf");
+        using var job = NewScanJob();
+        await using var connection = NewMaintenanceConnection();
+        await connection.OpenAsync(CancellationToken);
+        await CommitBatchAsync(job, connection);
+        await WaitForOutcomesAsync(job, 1);
+        await using (var transaction = await connection.BeginTransactionAsync(CancellationToken))
+        {
+            await job.RunBatchAsync(connection, transaction, CancellationToken);
+            await transaction.CommitAsync(CancellationToken);
+        }
+
+        await using var closed = NewMaintenanceConnection(); // never opened: the check cannot run
+        await Assert.ThrowsAnyAsync<Exception>(async () => await job.AfterCommitAsync(closed, CancellationToken));
+
+        Live.Ready.Should().BeEmpty();
+        job.PendingWork.Should().BeGreaterThan(0, "the notice is queued again");
+        await CommitBatchAsync(job, connection);
+        await WaitForAsync(() => Live.Ready.Count == 1);
+        Live.Ready.Single().FileId.Should().Be(clean);
+    }
+
+    private static async Task CommitBatchAsync(FileScanJob job, NpgsqlConnection connection)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+        await job.RunBatchAsync(connection, transaction, CancellationToken);
+        await transaction.CommitAsync(CancellationToken);
+        await job.AfterCommitAsync(connection, CancellationToken);
+    }
+
+    private static async Task WaitForOutcomesAsync(FileScanJob job, int count)
+    {
+        await WaitForAsync(() => job.OutcomesReady >= count);
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(60);
+        while (!condition() && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(50, CancellationToken);
+        }
+
+        condition().Should().BeTrue();
     }
 
     [Fact]

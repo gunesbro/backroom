@@ -47,14 +47,14 @@ internal sealed class AddFileDeletion : Migration
             -- Deleted and expired files whose object is still in storage, oldest first (the purge job).
             CREATE INDEX files_purge_idx ON files.files (deleted_at) WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL;
             """);
-        migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["deleted_at", "object_deleted_at", "purge_attempts", "purge_next_at", "kind"], ["deleted_at", "object_deleted_at", "purge_attempts", "purge_next_at"]);
+        migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["deleted_at", "object_deleted_at", "purge_attempts", "purge_next_at"], ["deleted_at", "object_deleted_at", "purge_attempts", "purge_next_at"]);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
         migrationBuilder.Sql($"""
-            REVOKE SELECT (deleted_at, object_deleted_at, purge_attempts, purge_next_at, kind), UPDATE (deleted_at, object_deleted_at, purge_attempts, purge_next_at) ON files.files FROM {DatabaseRoles.Maintenance};
+            REVOKE SELECT (deleted_at, object_deleted_at, purge_attempts, purge_next_at), UPDATE (deleted_at, object_deleted_at, purge_attempts, purge_next_at) ON files.files FROM {DatabaseRoles.Maintenance};
             SET LOCAL lock_timeout = '5s';
 
             DROP INDEX files.files_purge_idx;
