@@ -16,7 +16,7 @@ public sealed class SeaweedFsServer : IAsyncLifetime
     public const string Version = "4.50";
 
     /// <summary>The origins the store allows (exact, as the AppHost sets them for development).</summary>
-    public static readonly string[] AllowedOrigins = ["http://localhost:5173", "http://localhost:5174", "tauri://localhost", "http://tauri.localhost"];
+    public static readonly string[] AllowedOrigins = ["http://localhost:5173", "tauri://localhost", "http://tauri.localhost"];
 
     private const string Image = "chrislusf/seaweedfs:" + Version;
     private const int S3Port = 8333;

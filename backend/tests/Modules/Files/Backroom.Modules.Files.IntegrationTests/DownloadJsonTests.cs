@@ -42,6 +42,35 @@ public sealed class DownloadJsonTests(PostgresDatabase database, KeycloakRealm k
         Logs.Entries.Should().NotContain(entry => entry.Contains("X-Amz-Signature", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("application/json;q=0")]
+    [InlineData("*/*")]
+    [InlineData("text/html,application/json;q=0.0")]
+    public async Task Download_WhenJsonIsNotAskedFor_StaysARedirectAsync(string accept)
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, TestFiles.Png());
+
+        using var response = await SendAsync(HttpMethod.Get, $"/api/v1/orgs/{org}/files/{file}/download", Alice, null,
+            request => request.Headers.TryAddWithoutValidation("Accept", accept));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Redirect);
+    }
+
+    [Fact]
+    public async Task Download_WithAcceptJsonAmongOthers_AnswersJsonAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, TestFiles.Png());
+
+        using var response = await SendAsync(HttpMethod.Get, $"/api/v1/orgs/{org}/files/{file}/download", Alice, null,
+            request => request.Headers.TryAddWithoutValidation("Accept", "text/html, application/json;q=0.5"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
     [Fact]
     public async Task Download_WithoutAcceptJson_StaysARedirectAsync()
     {

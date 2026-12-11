@@ -250,6 +250,7 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
             await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
             var handled = await job.RunBatchAsync(connection, transaction, CancellationToken);
             await transaction.CommitAsync(CancellationToken);
+            await job.AfterCommitAsync(connection, CancellationToken);
             if (handled == 0 && job.PendingWork == 0)
             {
                 break;

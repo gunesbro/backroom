@@ -60,7 +60,7 @@ public static class FilesEndpoints
     {
         var result = await files.DownloadAsync(account.AccountId, fileId, cancellationToken);
         // A client that asks for JSON fetches the object itself (a browser script cannot follow a cross-origin redirect to the store); everyone else is redirected.
-        var json = request.GetTypedHeaders().Accept.Any(type => type.MediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase));
+        var json = request.GetTypedHeaders().Accept.Any(type => type.MediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) && type.Quality is null or > 0);
         return result.ToHttpResult(download => json ? new SignedUrlJson(download.Url, download.ExpiresAt) : new SignedUrlRedirect(download.Url));
     }
 }
