@@ -113,7 +113,8 @@ internal static class DevelopmentServices
             persist: true);
         var seaweedFs = builder.AddContainer("seaweedfs", SeaweedFsImage, SeaweedFsImageTag);
         seaweedFs
-            .WithArgs("server", "-dir=/data", "-s3", $"-s3.port={SeaweedFsContainerS3Port}")
+            // Exact origins, never the default "*": the browser PUTs uploads straight to presigned URLs of this store (flow 6, step 2).
+            .WithArgs("server", "-dir=/data", "-s3", $"-s3.port={SeaweedFsContainerS3Port}", $"-s3.allowedOrigins={string.Join(',', WebOrigins.All)}")
             .WithEnvironment("AWS_ACCESS_KEY_ID", seaweedFsAccessKeyId)
             .WithEnvironment("AWS_SECRET_ACCESS_KEY", seaweedFsSecretAccessKey)
             .WithVolume(VolumeNameGenerator.Generate(seaweedFs, "data"), "/data")
