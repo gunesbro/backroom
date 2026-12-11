@@ -16,6 +16,8 @@ export type UploadItem = {
   name: string;
   size: number;
   status: 'uploading' | 'checking' | 'ready' | 'failed';
+  /** 0 to 1 while uploading, when the browser reports it. */
+  progress?: number;
   fileId?: string;
   kind?: string;
   failure?: UploadFailure;
@@ -142,8 +144,17 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
           if (controller.signal.aborted) return;
           switch (progress.phase) {
             case 'uploading':
+              dispatch({
+                type: 'change',
+                key: item.key,
+                change: {
+                  status: 'uploading',
+                  ...(progress.progress === undefined ? {} : { progress: progress.progress }),
+                },
+              });
+              break;
             case 'checking':
-              dispatch({ type: 'change', key: item.key, change: { status: progress.phase } });
+              dispatch({ type: 'change', key: item.key, change: { status: 'checking' } });
               break;
             case 'ready':
               running.current.delete(item.key);

@@ -5,7 +5,7 @@ import { attachmentMessages, type AttachmentKey } from './attachments-messages';
 import { useAttachments } from './attachments-context';
 import { sizeParts } from './format';
 import { KindTile } from './kind-tile';
-import { saveBlob } from './save-file';
+import { startDownload } from './save-file';
 import type { Attachment } from './types';
 import './attachments.css';
 
@@ -57,7 +57,7 @@ export function AttachmentList({
     setProblem(undefined);
     setStatus(t('downloading'));
     try {
-      saveBlob(await context.api.download(context.orgId, file.fileId), file.name);
+      startDownload((await context.api.downloadUrl(context.orgId, file.fileId)).url, file.name);
       setStatus('');
     } catch (error) {
       setStatus('');

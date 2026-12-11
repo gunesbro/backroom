@@ -5,6 +5,8 @@ import { Alert, Button, Icon, Spinner, Status } from '@backroom/ui';
 import { config } from '@/config';
 import { EmojiText } from '@/features/emoji';
 import { useTranslate } from '@/shared/locale';
+import { attachmentMessages } from './attachments/attachments-messages';
+import { textOrFiles } from './attachments/file-summary';
 import type { Channel, FollowedThread, MessagingApi } from './api';
 import { ChannelMark } from './channel-mark';
 import { messages } from './messages';
@@ -191,6 +193,7 @@ const ThreadItem = memo(function ThreadItem({
 }) {
   const t = useTranslate(messages);
   const tp = useTranslate(planLimitsMessages);
+  const ta = useTranslate(attachmentMessages);
   const hidden = config.planLimitsEnabled && thread.rootHidden === true;
   const root = useThreadRoot(api, orgId, thread, !hidden);
   const unread = thread.readState.unreadCount;
@@ -232,7 +235,7 @@ const ThreadItem = memo(function ThreadItem({
           <span className="bm-threads__author">{authorName(rootMessage.authorAccountId)}</span>
           {/* Plain text, never markup: React escapes it; emoji are drawn as images of our set. */}
           <span className="bm-threads__text">
-            <EmojiText text={rootMessage.text} />
+            <EmojiText text={textOrFiles(rootMessage, rootMessage.text, ta)} />
           </span>
         </>
       ) : (

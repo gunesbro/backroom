@@ -1,57 +1,67 @@
 import { ApiError } from '@/shared/http';
 import { uploadFailure, type UploadFailure } from './upload-errors';
+import { onFileOutcome, type FileOutcome } from './file-events';
 import type { CompletedFile, FilesApi } from './types';
 
 /** Loaded only when the first file is added: the calls of one upload, from the start to a file that is `ready`. */
 
 const OCTET_STREAM = 'application/octet-stream';
 
-/** How long after the upload the scan's answer is asked again, then every `LATER_POLL_MS`, until `GIVE_UP_MS`. */
-export const POLL_STEPS_MS: readonly number[] = [1500, 3000, 5000, 8000];
-export const LATER_POLL_MS = 10_000;
+/** The scan's outcome comes as a live event; this slow poll only covers a missed one: after 30 s, then every 30 s. */
+export const POLL_MS = 30_000;
 export const GIVE_UP_MS = 10 * 60_000;
 
 export type UploadProgress =
-  | { phase: 'uploading' }
+  | { phase: 'uploading'; progress?: number }
   | { phase: 'checking' }
   | { phase: 'ready'; fileId: string; kind: string }
   | { phase: 'failed'; failure: UploadFailure };
 
-function wait(milliseconds: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
+/** Waits `milliseconds`; `cancel` ends the wait early without rejecting, an abort of `signal` rejects. */
+function pause(milliseconds: number, signal: AbortSignal): { done: Promise<'tick'>; cancel: () => void } {
+  let cancel: () => void = () => undefined;
+  const done = new Promise<'tick'>((resolve, reject) => {
     if (signal.aborted) {
       reject(signal.reason as Error);
       return;
     }
     const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
+      cleanup();
+      resolve('tick');
     }, milliseconds);
-    function onAbort() {
-      clearTimeout(timer);
+    const onAbort = () => {
+      cleanup();
       reject(signal.reason as Error);
+    };
+    function cleanup() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
     }
     signal.addEventListener('abort', onAbort, { once: true });
+    cancel = cleanup;
   });
+  return { done, cancel };
 }
 
-/** The scan's answer is read by completing again: a repeat answers the stored file, and a rejected one is unknown (404). */
+/**
+ * Waits for the scan: the live event of the file ends it at once; meanwhile the answer is also read by completing
+ * again (a repeat answers the stored file, and a rejected one is unknown, 404), slowly.
+ */
 async function untilReady(
   api: FilesApi,
   orgId: string,
   first: CompletedFile,
+  outcome: Promise<FileOutcome>,
   signal: AbortSignal,
 ): Promise<CompletedFile> {
   let file = first;
-  let waited = 0;
-  for (let step = 0; file.status !== 'ready'; step++) {
-    const pause = POLL_STEPS_MS[step] ?? LATER_POLL_MS;
-    if (waited + pause > GIVE_UP_MS) {
-      throw new ApiError(0, 'files.scan_pending');
-    }
-    await wait(pause, signal);
-    waited += pause;
-    file = await api.complete(orgId, file.id, signal);
+  for (let waited = 0; file.status !== 'ready'; waited += POLL_MS) {
+    if (waited + POLL_MS > GIVE_UP_MS) throw new ApiError(0, 'files.scan_pending');
+    const wait = pause(POLL_MS, signal);
+    const result = await Promise.race([outcome, wait.done]);
+    wait.cancel();
+    if (result === 'rejected') throw new ApiError(404, 'files.not_found');
+    file = result === 'ready' ? { ...file, status: 'ready' } : await api.complete(orgId, file.id, signal);
   }
   return file;
 }
@@ -80,6 +90,7 @@ export async function uploadFile({
   report: (progress: UploadProgress) => void;
   onStarted: (fileId: string) => void;
 }): Promise<void> {
+  let stopListening: () => void = () => undefined;
   try {
     report({ phase: 'uploading' });
     const declared = file.type !== '' ? file.type : OCTET_STREAM;
@@ -97,12 +108,28 @@ export async function uploadFile({
       }
     }
     onStarted(started.fileId);
-    await api.put(started, file, signal);
+    // Listen from here on, so an outcome that comes before the first wait is not missed.
+    let heard: (value: FileOutcome) => void = () => undefined;
+    const outcome = new Promise<FileOutcome>((resolve) => {
+      heard = resolve;
+    });
+    stopListening = onFileOutcome(started.fileId, heard);
+    await api.put(started, file, signal, (progress) => {
+      report({ phase: 'uploading', progress });
+    });
     report({ phase: 'checking' });
-    const done = await untilReady(api, orgId, await api.complete(orgId, started.fileId, signal), signal);
+    const done = await untilReady(
+      api,
+      orgId,
+      await api.complete(orgId, started.fileId, signal),
+      outcome,
+      signal,
+    );
     report({ phase: 'ready', fileId: done.id, kind: done.kind });
   } catch (error) {
     if (signal.aborted) return;
     report({ phase: 'failed', failure: uploadFailure(error) });
+  } finally {
+    stopListening();
   }
 }

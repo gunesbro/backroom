@@ -15,6 +15,8 @@ export type {
   ConversationUpdated,
   CustomStatus,
   LiveBroadcast,
+  FileReady,
+  FileRejected,
   LiveAttachment,
   LiveForward,
   LiveMessage,

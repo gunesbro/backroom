@@ -39,10 +39,22 @@ export type FilesApi = {
     signal?: AbortSignal,
   ) => Promise<StartedUpload>;
   /** Uploads the bytes to the presigned URL of `start` (a `fetch` PUT straight to object storage). */
-  put: (upload: StartedUpload, file: Blob, signal?: AbortSignal) => Promise<void>;
+  put: (
+    upload: StartedUpload,
+    file: Blob,
+    signal?: AbortSignal,
+    onProgress?: (fraction: number) => void,
+  ) => Promise<void>;
   /** Idempotent: a repeat answers the stored file, so it is also how the scan's outcome is read. */
   complete: (orgId: string, fileId: string, signal?: AbortSignal) => Promise<CompletedFile>;
-  /** Downloads through the API (access is checked again, `302` to a 60-second signed URL) and answers the bytes. */
-  download: (orgId: string, fileId: string, signal?: AbortSignal) => Promise<Blob>;
+  /**
+   * Asks the API for a 60-second signed URL (`Accept: application/json`; access is checked again). The URL goes to the
+   * browser's download at once and is never stored or logged.
+   */
+  downloadUrl: (
+    orgId: string,
+    fileId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ url: string; expiresAt: string }>;
   remove: (orgId: string, fileId: string) => Promise<void>;
 };

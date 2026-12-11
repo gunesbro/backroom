@@ -93,7 +93,15 @@ function TrayRow({
         <span className="bm-file__meta ph-muted">
           {t(size.key, { value: size.value })} · {statusText}
         </span>
-        {working && <progress className="bm-file__progress" aria-label={item.name} />}
+        {working && (
+          <progress
+            className="bm-file__progress"
+            aria-label={item.name}
+            {...(item.status === 'uploading' && item.progress !== undefined
+              ? { value: Math.round(item.progress * 100), max: 100 }
+              : {})}
+          />
+        )}
       </span>
       {item.status === 'failed' && item.failure?.final !== true && (
         <button

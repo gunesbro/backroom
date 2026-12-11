@@ -6,6 +6,7 @@ import { LocaleProvider } from '@/shared/locale-provider';
 import { Composer } from '../composer';
 import type { FilesApi, StartedUpload } from './types';
 import { MAX_FILE_BYTES } from './format';
+import { noteFileOutcome } from './file-events';
 
 function required<T>(value: T | null | undefined): T {
   if (value === null || value === undefined) throw new Error('Expected a value.');
@@ -28,7 +29,7 @@ function fakeFiles(overrides: Partial<FilesApi> = {}) {
     complete: vi.fn((_org: string, fileId: string) =>
       Promise.resolve({ id: fileId, status: 'ready' as const, kind: 'document', size: 5, name: 'x' }),
     ),
-    download: vi.fn(),
+    downloadUrl: vi.fn(),
     remove: vi.fn(() => Promise.resolve()),
     ...overrides,
   } satisfies FilesApi;
@@ -143,6 +144,33 @@ describe('Composer attachments', () => {
     });
   });
 
+  it('Upload_WhileBytesGoOut_ShowsThePercentOnTheProgressBar', async () => {
+    let finish: () => void = () => undefined;
+    const api = fakeFiles({
+      put: vi.fn(
+        (
+          _upload: StartedUpload,
+          _blob: Blob,
+          _signal?: AbortSignal,
+          onProgress?: (fraction: number) => void,
+        ) => {
+          onProgress?.(0.4);
+          return new Promise<void>((resolve) => (finish = resolve));
+        },
+      ),
+    });
+    const { container } = renderComposer(api);
+
+    choose(container, textFile());
+
+    const bar = await screen.findByRole('progressbar');
+    await waitFor(() => {
+      expect(bar).toHaveAttribute('value', '40');
+    });
+    expect(bar).toHaveAttribute('max', '100');
+    finish();
+  });
+
   it('Upload_WhenTheBrowserTypeIsNotAllowed_IsStartedAgainAsOctetStream', async () => {
     const api = fakeFiles({
       start: vi
@@ -164,42 +192,78 @@ describe('Composer attachments', () => {
     );
   });
 
-  it('Upload_WhileTheScanRuns_ShowsCheckingAndAsksAgainUntilReady', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const complete = vi
-      .fn<FilesApi['complete']>()
-      .mockResolvedValueOnce({ id: 'file-1', status: 'scanning', kind: 'document', size: 5, name: 'n' })
-      .mockResolvedValueOnce({ id: 'file-1', status: 'scanning', kind: 'document', size: 5, name: 'n' })
-      .mockResolvedValue({ id: 'file-1', status: 'ready', kind: 'document', size: 5, name: 'n' });
+  const scanning = { id: 'file-1', status: 'scanning' as const, kind: 'document', size: 5, name: 'n' };
+
+  it('Upload_WhileTheScanRuns_ShowsCheckingUntilTheReadyEventArrives', async () => {
+    const complete = vi.fn<FilesApi['complete']>().mockResolvedValue(scanning);
     const { container } = renderComposer(fakeFiles({ complete }));
 
     choose(container, textFile());
 
     expect(await screen.findByText(/Checking…/)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
+    act(() => {
+      noteFileOutcome('file-1', 'ready');
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Ready/)).toBeInTheDocument();
+    });
+    expect(complete).toHaveBeenCalledOnce();
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it('Upload_WhenTheEventIsMissed_AsksAgainAfter30SecondsAndThenEvery30', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const complete = vi
+      .fn<FilesApi['complete']>()
+      .mockResolvedValueOnce(scanning)
+      .mockResolvedValueOnce(scanning)
+      .mockResolvedValue({ ...scanning, status: 'ready' });
+    const { container } = renderComposer(fakeFiles({ complete }));
+
+    choose(container, textFile());
+    expect(await screen.findByText(/Checking…/)).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_000);
+    });
+    expect(complete).toHaveBeenCalledTimes(1);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500);
     });
     expect(complete).toHaveBeenCalledTimes(2);
     expect(screen.getByText(/Checking…/)).toBeInTheDocument();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(30_000);
     });
     expect(complete).toHaveBeenCalledTimes(3);
     expect(screen.getByText(/Ready/)).toBeInTheDocument();
   });
 
-  it('Upload_WhenTheScanRejectsTheFile_ShowsItAndKeepsSendingOff', async () => {
+  it('Upload_WhenTheScanNeverAnswers_GivesUpAfterTenMinutesWithARetry', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const complete = vi
-      .fn<FilesApi['complete']>()
-      .mockResolvedValueOnce({ id: 'file-1', status: 'scanning', kind: 'document', size: 5, name: 'n' })
-      .mockRejectedValue(new ApiError(404, 'files.not_found'));
+    const complete = vi.fn<FilesApi['complete']>().mockResolvedValue(scanning);
     const { container } = renderComposer(fakeFiles({ complete }));
 
     choose(container, textFile());
+    await screen.findByText(/Checking…/);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1600);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+    });
+
+    expect(await screen.findByText(/security check is taking longer than usual/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    // Slow: one read per 30 seconds, not one per second.
+    expect(complete.mock.calls.length).toBeLessThanOrEqual(21);
+  });
+
+  it('Upload_WhenTheRejectedEventArrives_ShowsItAndKeepsSendingOff', async () => {
+    const complete = vi.fn<FilesApi['complete']>().mockResolvedValue(scanning);
+    const { container } = renderComposer(fakeFiles({ complete }));
+
+    choose(container, textFile());
+    await screen.findByText(/Checking…/);
+    act(() => {
+      noteFileOutcome('file-1', 'rejected');
     });
 
     expect(await screen.findByText(/This file was blocked by the security check\./)).toBeInTheDocument();
@@ -208,6 +272,23 @@ describe('Composer attachments', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove notes.txt' }));
     expect(screen.queryByText('notes.txt')).not.toBeInTheDocument();
+  });
+
+  it('Upload_WhenAPollFindsTheFileGone_ShowsItAsBlocked', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const complete = vi
+      .fn<FilesApi['complete']>()
+      .mockResolvedValueOnce(scanning)
+      .mockRejectedValue(new ApiError(404, 'files.not_found'));
+    const { container } = renderComposer(fakeFiles({ complete }));
+
+    choose(container, textFile());
+    await screen.findByText(/Checking…/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_100);
+    });
+
+    expect(await screen.findByText(/This file was blocked by the security check\./)).toBeInTheDocument();
   });
 
   it('Upload_WhenRateLimited_SaysHowLongToWaitAndOffersToTryAgain', async () => {

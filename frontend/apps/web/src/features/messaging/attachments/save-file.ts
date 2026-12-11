@@ -1,21 +1,16 @@
-/** How long the object URL of a saved file lives: the download starts at once, the URL is only the way there. */
-const REVOKE_AFTER_MS = 60_000;
-
 /**
- * Hands bytes to the browser's download manager under the given name. The bytes came from our own API call (the signed
- * storage URL stays inside it and is never shown, stored or logged); the object URL is local to this page.
+ * Hands a signed URL to the browser's download manager under the given name. The URL (valid 60 seconds, answered with
+ * `Content-Disposition: attachment`) is used once and dropped: never stored, shown or logged.
  */
-export function saveBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
+export function startDownload(url: string, name: string): void {
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
-  link.rel = 'noopener';
+  // No referrer and no opener for the store; a new tab only if the browser ignores the attachment header.
+  link.rel = 'noopener noreferrer';
+  link.referrerPolicy = 'no-referrer';
   link.hidden = true;
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, REVOKE_AFTER_MS);
 }

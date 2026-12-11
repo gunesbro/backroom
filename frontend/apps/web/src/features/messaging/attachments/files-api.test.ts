@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/shared/http';
 import { createFilesApi, isUploadUrlAllowed } from './files-api';
 
@@ -23,6 +23,43 @@ describe('isUploadUrlAllowed', () => {
   });
 });
 
+/** An XMLHttpRequest that records what was sent and lets the test finish it. */
+class FakeXhr {
+  static last: FakeXhr | undefined;
+  method = '';
+  url = '';
+  headers = new Map<string, string>();
+  withCredentials = true;
+  body: unknown;
+  aborted = false;
+  status = 0;
+  upload: {
+    onprogress: ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) | null;
+  } = {
+    onprogress: null,
+  };
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  constructor() {
+    FakeXhr.last = this;
+  }
+  open(method: string, url: string) {
+    this.method = method;
+    this.url = url;
+  }
+  setRequestHeader(name: string, value: string) {
+    this.headers.set(name.toLowerCase(), value);
+  }
+  send(body: unknown) {
+    this.body = body;
+  }
+  abort() {
+    this.aborted = true;
+    this.onabort?.();
+  }
+}
+
 describe('createFilesApi put', () => {
   const upload = {
     fileId: 'f1',
@@ -32,72 +69,145 @@ describe('createFilesApi put', () => {
     expiresAt: '2026-12-11T10:15:00Z',
   };
 
-  it('Put_SendsOnlyTheSignedHeaders_WithoutCredentialsOrReferrer', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+  beforeEach(() => {
+    FakeXhr.last = undefined;
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const sent = () => {
+    const request = FakeXhr.last;
+    if (!request) throw new Error('No request was made.');
+    return request;
+  };
+
+  it('Put_SendsOnlyTheSignedHeaders_WithoutCredentials', async () => {
     const blob = new Blob(['hello']);
+    const done = createFilesApi(org, token, false).put(upload, blob);
 
-    await createFilesApi(org, token, false).put(upload, blob);
+    const request = sent();
+    request.status = 200;
+    request.onload?.();
+    await done;
 
-    const [url, init] = fetchSpy.mock.calls[0] ?? [];
-    expect(url).toBe(upload.uploadUrl);
-    expect(init?.method).toBe('PUT');
-    expect(init?.body).toBe(blob);
-    expect(init?.credentials).toBe('omit');
-    expect(init?.referrerPolicy).toBe('no-referrer');
-    const headers = new Headers(init?.headers);
-    expect(headers.get('content-type')).toBe('text/plain');
-    expect(headers.get('if-none-match')).toBe('*');
-    expect(headers.has('x-evil')).toBe(false);
-    expect(headers.has('content-length')).toBe(false);
-    expect(headers.has('authorization')).toBe(false);
+    expect(request.method).toBe('PUT');
+    expect(request.url).toBe(upload.uploadUrl);
+    expect(request.body).toBe(blob);
+    expect(request.withCredentials).toBe(false);
+    expect(request.headers.get('content-type')).toBe('text/plain');
+    expect(request.headers.get('if-none-match')).toBe('*');
+    expect(request.headers.has('x-evil')).toBe(false);
+    expect(request.headers.has('content-length')).toBe(false);
+    expect(request.headers.has('authorization')).toBe(false);
   });
 
-  it('Put_ToAnInsecureAddress_FailsWithoutCallingTheNetwork', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  it('Put_ReportsTheShareSentSoFar', async () => {
+    const progress = vi.fn();
+    const done = createFilesApi(org, token, false).put(upload, new Blob(['hello']), undefined, progress);
+
+    const request = sent();
+    request.upload.onprogress?.({ lengthComputable: true, loaded: 25, total: 100 });
+    request.upload.onprogress?.({ lengthComputable: false, loaded: 50, total: 0 });
+    request.status = 200;
+    request.onload?.();
+    await done;
+
+    expect(progress.mock.calls).toEqual([[0.25]]);
+  });
+
+  it('Put_WhenCancelled_AbortsTheRequestAndRejects', async () => {
+    const controller = new AbortController();
+    const done = createFilesApi(org, token, false).put(upload, new Blob(['x']), controller.signal);
+    const assertion = expect(done).rejects.toBeDefined();
+
+    controller.abort();
+    await assertion;
+
+    expect(sent().aborted).toBe(true);
+  });
+
+  it('Put_ToAnInsecureAddress_FailsWithoutAnyRequest', async () => {
     const bad = { ...upload, uploadUrl: 'http://store.example.test/key' };
 
     await expect(createFilesApi(org, token, false).put(bad, new Blob(['x']))).rejects.toMatchObject({
       code: 'client.upload_url',
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(FakeXhr.last).toBeUndefined();
   });
 
   it('Put_WhenStorageRefuses_ThrowsAnApiErrorWithoutTheUrl', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('denied', { status: 403 }));
+    const done = createFilesApi(org, token, false).put(upload, new Blob(['x']));
+    const request = sent();
+    request.status = 403;
+    request.onload?.();
 
-    const failure = await createFilesApi(org, token, false)
-      .put(upload, new Blob(['x']))
-      .catch((error: unknown) => error);
+    const failure = await done.catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(ApiError);
     expect((failure as ApiError).message).not.toContain('secret');
   });
+
+  it('Put_WhenTheNetworkFails_ThrowsAnApiError', async () => {
+    const done = createFilesApi(org, token, false).put(upload, new Blob(['x']));
+    sent().onerror?.();
+
+    await expect(done).rejects.toMatchObject({ code: 'client.upload_failed' });
+  });
 });
 
-describe('createFilesApi download', () => {
-  it('Download_AsksTheApiWithTheTokenAndFollowsTheRedirect', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('bytes', { status: 200 }));
+describe('createFilesApi downloadUrl', () => {
+  it('DownloadUrl_AsksTheApiForJsonWithTheToken', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ url: 'https://store.example.test/b/k?sig=1', expiresAt: '2026-12-11T10:01:00Z' }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    );
 
-    const blob = await createFilesApi(org, token, false).download('org-1', 'file-1');
+    const answer = await createFilesApi(org, token, false).downloadUrl('org-1', 'file-1');
 
-    expect(await blob.text()).toBe('bytes');
+    expect(answer).toEqual({
+      url: 'https://store.example.test/b/k?sig=1',
+      expiresAt: '2026-12-11T10:01:00Z',
+    });
     const [url, init] = fetchSpy.mock.calls[0] ?? [];
     expect(url).toBe('https://cell.example.test/api/v1/orgs/org-1/files/file-1/download');
-    expect(init?.redirect).toBe('follow');
-    expect(init?.cache).toBe('no-store');
-    expect(init?.credentials).toBe('omit');
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer cell-token');
+    expect(init?.method).toBe('GET');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('accept')).toBe('application/json');
+    expect(headers.get('authorization')).toBe('Bearer cell-token');
   });
 
-  it.each([
-    [404, 'files.not_found'],
-    [409, 'client.download_failed'],
-    [500, 'client.download_failed'],
-  ])('Download_When%sIsAnswered_Throws%s', async (status, code) => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status }));
+  it.each(['http://store.example.test/b/k', 'javascript:alert(1)', 'not a url', undefined])(
+    'DownloadUrl_WhenTheAnswerIs%s_IsRefusedAndNeverHandedOn',
+    async (bad) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ url: bad }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
 
-    await expect(createFilesApi(org, token, false).download('org-1', 'file-1')).rejects.toMatchObject({
-      code,
-    });
+      await expect(createFilesApi(org, token, false).downloadUrl('org-1', 'file-1')).rejects.toMatchObject({
+        code: 'client.download_failed',
+      });
+    },
+  );
+
+  it('DownloadUrl_WhenTheFileIsGone_ThrowsNotFound', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ code: 'files.not_found', title: 'x', status: 404 }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/problem+json' },
+      }),
+    );
+
+    await expect(createFilesApi(org, token, false).downloadUrl('org-1', 'file-1')).rejects.toBeInstanceOf(
+      ApiError,
+    );
   });
 });

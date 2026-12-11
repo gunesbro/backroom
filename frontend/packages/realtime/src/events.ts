@@ -101,6 +101,12 @@ export type ThreadSummaryChanged = {
   epoch: string;
 };
 
+/** To the uploader's own account group: the scan of an uploaded file finished clean (`status` `ready`). */
+export type FileReady = { orgId: string; fileId: string; status: string; kind: string };
+
+/** To the uploader's own account group: the scan found malware or could not be completed (`reason`); never the name. */
+export type FileRejected = { orgId: string; accountId?: string; fileId: string; reason: string };
+
 export type ChannelCreated = { orgId: string; channel: { id: string; name: string; createdAt: string } };
 export type SessionRevoked = { reason: string };
 /** To the account's own group (docs/contracts/phase-2.md); `removed` also stops delivery of that conversation's events. */
@@ -326,6 +332,8 @@ export type RealtimeEvents = {
   PollChanged: PollChanged;
   HistoryBoundaryChanged: HistoryBoundaryChanged;
   UserTyping: UserTyping;
+  FileReady: FileReady;
+  FileRejected: FileRejected;
 };
 
 export type RealtimeEventName = keyof RealtimeEvents;
@@ -352,6 +360,8 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'PollChanged',
   'HistoryBoundaryChanged',
   'UserTyping',
+  'FileReady',
+  'FileRejected',
 ];
 
 /** What a client reports about its person's input; the server takes one report per 10 s per connection. */

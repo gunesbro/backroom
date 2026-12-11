@@ -8,6 +8,8 @@ import { useTranslate } from '@/shared/locale';
 import type { Message, MessagingApi } from './api';
 import { messages, type MessageKey } from './messages';
 import { usePins } from './queries';
+import { attachmentMessages } from './attachments/attachments-messages';
+import { textOrFiles } from './attachments/file-summary';
 
 /** A row before it is measured: its pinned-by line, the author line and up to three lines of text. */
 const ESTIMATED_ITEM_HEIGHT = 112;
@@ -19,11 +21,16 @@ const excerpt = (text: string): string =>
 const LOAD_AHEAD = 4;
 
 /** What a pinned message says: a copy shows the original's text (or that it was deleted) after its note. */
-function pinText(message: Message, t: (key: MessageKey) => string): string {
+function pinText(
+  message: Message,
+  t: (key: MessageKey) => string,
+  ta: Parameters<typeof textOrFiles>[2],
+): string {
   const forward = message.forward;
-  if (!forward) return message.text;
+  if (!forward) return textOrFiles(message, message.text, ta);
   const original = forward.deleted ? t('forwardedDeleted') : (forward.text ?? '');
-  return message.text === '' ? original : `${message.text} · ${original}`;
+  const shown = original === '' && !forward.deleted ? textOrFiles(message, '', ta) : original;
+  return message.text === '' ? shown : `${message.text} · ${shown}`;
 }
 
 /**
@@ -56,6 +63,7 @@ export function PinsPanel({
   onClose: (returnFocus: boolean) => void;
 }) {
   const t = useTranslate(messages);
+  const ta = useTranslate(attachmentMessages);
   const query = usePins(api, orgId, conversationId);
   const items = query.data?.pages.flatMap((page) => page.messages) ?? [];
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -172,7 +180,7 @@ export function PinsPanel({
                     className="bm-pins__open"
                     aria-label={t('pinOpenLabel', {
                       name: nameOf(message.authorAccountId),
-                      text: excerpt(pinText(message, t)),
+                      text: excerpt(pinText(message, t, ta)),
                     })}
                     title={t('goToMessage')}
                     onClick={() => {
@@ -187,7 +195,7 @@ export function PinsPanel({
                     </span>
                     {/* Plain text, never markup: React escapes it; emoji are drawn as images of our set. */}
                     <span className="bm-pins__text">
-                      <EmojiText text={pinText(message, t)} />
+                      <EmojiText text={pinText(message, t, ta)} />
                     </span>
                   </button>
                 </li>

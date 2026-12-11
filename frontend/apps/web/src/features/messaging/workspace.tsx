@@ -99,6 +99,8 @@ import { HistoryBoundaryNotice } from './plan-limits/history-boundary-notice';
 import { useVisibleHistoryDays } from './plan-limits/use-plan-limits';
 import { PollsContext, PollsOnContext, type PollsContextValue } from './polls/polls-context';
 import { AttachmentsContext } from './attachments/attachments-context';
+import { attachmentMessages } from './attachments/attachments-messages';
+import { textOrFiles } from './attachments/file-summary';
 import { useAttachmentsContextValue, useComposerAttachments } from './attachments/use-attachments-wiring';
 import { useComposerPolls } from './polls/use-composer-polls';
 import { useComposerSchedule } from './scheduled/use-composer-schedule';
@@ -1653,9 +1655,10 @@ function ChannelView({
     onReplyTargetChange(channel.id, undefined);
     setFocusRequest((count) => count + 1);
   }, [onReplyTargetChange, channel.id]);
+  const ta = useTranslate(attachmentMessages);
   const replyBar = activeReply && {
     name: activeReply.authorAccountId === ownAccountId ? user.name : authorName(activeReply.authorAccountId),
-    text: truncateQuote(activeReply.text),
+    text: truncateQuote(textOrFiles(activeReply, activeReply.text, ta)),
   };
   // Scheduling what the composer holds (Phase 2 step 18), and the warning when a DM's people are outside working hours.
   const clearReplyTarget = useCallback(() => {
@@ -2267,7 +2270,7 @@ function ChannelView({
                   messageId: activeReply.id,
                   deleted: false,
                   authorAccountId: activeReply.authorAccountId,
-                  text: truncateQuote(activeReply.text),
+                  text: truncateQuote(textOrFiles(activeReply, activeReply.text, ta)),
                 },
                 files,
               );

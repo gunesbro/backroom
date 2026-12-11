@@ -20,7 +20,7 @@ function required<T>(value: T | null | undefined): T {
 }
 
 const flags = vi.hoisted(() => ({ attachments: true }));
-const saved = vi.hoisted(() => ({ calls: [] as { name: string; text: string }[] }));
+const saved = vi.hoisted(() => ({ calls: [] as { name: string; url: string }[] }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
@@ -37,10 +37,10 @@ vi.mock('@/config', async (importOriginal) => {
   };
 });
 
-// The browser's download manager is not part of the page: the bytes handed to it are what counts.
+// The browser's download manager is not part of the page: the URL handed to it is what counts.
 vi.mock('./save-file', () => ({
-  saveBlob: (blob: Blob, name: string) => {
-    void blob.text().then((text) => saved.calls.push({ name, text }));
+  startDownload: (url: string, name: string) => {
+    saved.calls.push({ name, url });
   },
 }));
 
@@ -94,7 +94,9 @@ function fakeFiles() {
     complete: vi.fn((_org: string, fileId: string) =>
       Promise.resolve({ id: fileId, status: 'ready' as const, kind: 'document', size: 5, name: 'x' }),
     ),
-    download: vi.fn(() => Promise.resolve(new Blob(['pdf bytes']))),
+    downloadUrl: vi.fn(() =>
+      Promise.resolve({ url: 'https://store.example.test/b/k?sig=1', expiresAt: '2026-12-11T10:01:00Z' }),
+    ),
     remove: vi.fn(() => Promise.resolve()),
   } satisfies FilesApi;
 }
@@ -277,16 +279,16 @@ describe('Attachments in the workspace', () => {
     expect(document.querySelector('.bm-message__body .bm-text')).toBeNull();
   });
 
-  it('Download_ThroughTheApi_HandsTheBytesToTheBrowserUnderTheFileName', async () => {
+  it('Download_ThroughTheApi_HandsTheSignedUrlToTheBrowserUnderTheFileName', async () => {
     const files = fakeFiles();
     renderWorkspace(fakeApi(files, [withFiles('m-1', OTHER_ID, [REPORT])]));
 
     fireEvent.click(await screen.findByRole('button', { name: 'Download tasarim-v2.pdf' }));
 
     await waitFor(() => {
-      expect(saved.calls).toEqual([{ name: 'tasarim-v2.pdf', text: 'pdf bytes' }]);
+      expect(saved.calls).toEqual([{ name: 'tasarim-v2.pdf', url: 'https://store.example.test/b/k?sig=1' }]);
     });
-    expect(files.download).toHaveBeenCalledWith('org-1', 'f-report');
+    expect(files.downloadUrl).toHaveBeenCalledWith('org-1', 'f-report');
   });
 
   it.each([
@@ -295,7 +297,7 @@ describe('Attachments in the workspace', () => {
     [new ApiError(500, 'server.error'), 'The file could not be downloaded.'],
   ])('Download_WhenTheApiAnswers%s_SaysSoWithoutSaving', async (error, text) => {
     const files = fakeFiles();
-    files.download.mockRejectedValue(error);
+    files.downloadUrl.mockRejectedValue(error);
     renderWorkspace(fakeApi(files, [withFiles('m-1', OTHER_ID, [REPORT])]));
 
     fireEvent.click(await screen.findByRole('button', { name: 'Download tasarim-v2.pdf' }));
@@ -514,7 +516,7 @@ describe('Attachments in the workspace', () => {
     expect(await screen.findByText('New version is ready.')).toBeInTheDocument();
     expect(screen.queryByText('tasarim-v2.pdf')).toBeNull();
     expect(screen.getByRole('button', { name: 'Attach file' })).toHaveAttribute('aria-disabled', 'true');
-    expect(files.download).not.toHaveBeenCalled();
+    expect(files.downloadUrl).not.toHaveBeenCalled();
     expect(files.start).not.toHaveBeenCalled();
   });
 
@@ -600,5 +602,35 @@ describe('Attachments in the workspace', () => {
 
     const results = await axe.run(container, { rules: { 'color-contrast': { enabled: false } } });
     expect(results.violations).toEqual([]);
+  });
+});
+
+describe('Live scan outcomes in the workspace', () => {
+  it.each([
+    ['FileReady', { status: 'ready', kind: 'document' }, /Ready/],
+    ['FileRejected', { reason: 'malware' }, /blocked by the security check/],
+  ])('LiveEvent_%s_EndsTheWaitOfTheUpload', async (event, extra, text) => {
+    const files = fakeFiles();
+    files.complete.mockResolvedValue({
+      id: 'up-notes.txt',
+      status: 'scanning',
+      kind: 'document',
+      size: 5,
+      name: 'x',
+    } as never);
+    const { container } = renderWorkspace(fakeApi(files, []));
+    await screen.findByRole('textbox', { name: 'Message #general' });
+
+    fireEvent.change(required(container.querySelector<HTMLInputElement>('input[type="file"]')), {
+      target: { files: [new File(['hello'], 'notes.txt', { type: 'text/plain' })] },
+    });
+    await screen.findByText(/Checking…/);
+    // An event of another organization or another file changes nothing.
+    emit(event, { orgId: 'org-2', fileId: 'up-notes.txt', ...extra });
+    emit(event, { orgId: 'org-1', fileId: 'someone-else', ...extra });
+    expect(screen.getByText(/Checking…/)).toBeInTheDocument();
+    emit(event, { orgId: 'org-1', fileId: 'up-notes.txt', ...extra });
+
+    expect(await screen.findByText(text)).toBeInTheDocument();
   });
 });

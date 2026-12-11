@@ -53,7 +53,8 @@ export type AttachmentKey =
   | 'sizeKb'
   | 'sizeMb'
   | 'sizeGb'
-  | 'forwardNote';
+  | 'forwardNote'
+  | 'fileOnlyMore';
 
 export const attachmentMessages: Messages<AttachmentKey> = {
   en: {
@@ -105,6 +106,7 @@ export const attachmentMessages: Messages<AttachmentKey> = {
     sizeMb: '{value} MB',
     sizeGb: '{value} GB',
     forwardNote: 'The attached files will be shared too.',
+    fileOnlyMore: '{name} and {count} more',
   },
   tr: {
     download: 'İndir',
@@ -156,5 +158,6 @@ export const attachmentMessages: Messages<AttachmentKey> = {
     sizeMb: '{value} MB',
     sizeGb: '{value} GB',
     forwardNote: 'Ekli dosya da paylaşılacak.',
+    fileOnlyMore: '{name} ve {count} dosya daha',
   },
 };
