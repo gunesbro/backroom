@@ -1,0 +1,153 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using AwesomeAssertions;
+using Npgsql;
+using Backroom.Modules.Messaging.Infrastructure;
+using Backroom.Testing.Keycloak;
+using Backroom.Testing.Postgres;
+
+namespace Backroom.Modules.Messaging.IntegrationTests;
+
+/// <summary>
+/// The Links tab's and the Files tab's visibility statements on a busy conversation (docs/contracts/phase-2.md, "Server details (step 25, tabs)"): 60,000 messages with
+/// links (two thirds with one, a third with three) in the conversation, a plan limit that hides nine in ten of them, and noise in other conversations. Every statement
+/// runs as the application role under row-level security, like a request, on analyzed tables; the plan must walk <c>message_links_conversation_idx</c>, read no
+/// table sequentially and stay bounded by the page, and the timings are written to the test output and reported in the PR.
+/// </summary>
+[Collection(CellCollection.Name)]
+public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
+{
+    private const int Messages = 60_000;
+    private const int PageSize = 51;
+    private const int Runs = 30;
+
+    [Fact]
+    public async Task Links_OnABusyConversation_WalkTheIndexAndStayBoundedAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var conversationId = await CreateChannelAsync(organizationId, Alice, "busy");
+        var author = await AccountAsync(Alice);
+        await SeedAsync(organizationId, conversationId, author);
+        var report = new StringBuilder();
+        var visibleFromSeq = 54_000L;
+        // The plan's moment is when message 54,000 was sent; the floor keeps the hour of slack below it.
+        var floor = DateTimeOffset.UtcNow.AddMinutes(-(Messages - visibleFromSeq)).AddHours(-1);
+
+        foreach (var (name, cursorAt, cursorId, position, seq, lower, deep) in new[]
+        {
+            ("first page", DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, 0L, DateTimeOffset.MinValue, false),
+            ("deep page", DateTimeOffset.UtcNow.AddMinutes(-30_000), Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, 0L, DateTimeOffset.MinValue, true),
+            ("inside a message", DateTimeOffset.UtcNow.AddMinutes(-100), Guid.Empty, 1, 0L, DateTimeOffset.MinValue, false),
+            ("first page, plan limit", DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, visibleFromSeq, floor, false),
+            ("last visible page, plan limit", DateTimeOffset.UtcNow.AddMinutes(-(Messages - visibleFromSeq) + 3), Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, visibleFromSeq, floor, true),
+        })
+        {
+            var (plan, _) = await RunAsync(organizationId, conversationId, cursorAt, cursorId, position, seq, lower, explain: true);
+            plan.Should().Contain("message_links_conversation_idx", name);
+            plan.Should().NotContain("Seq Scan on message_links", name);
+            plan.Should().NotContain("Seq Scan on messages", name);
+            // Bounded work: the message is read by primary key once per link row the walk looks at, and the walk stops at the page (plus the rows the plan limit drops).
+            var lookups = Regex.Matches(plan, @"messages_pkey on messages m [^\n]*loops=(\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+            lookups.Should().NotBeEmpty(name).And.OnlyContain(count => count <= PageSize + 100, name);
+            var removed = Regex.Matches(plan, @"Rows Removed by (?:Join )?Filter: (\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).DefaultIfEmpty(0).Max();
+            removed.Should().BeLessThan(200, $"{name}: the walk drops few rows, the time floor stops it at the boundary");
+
+            var timings = new List<double>();
+            var rows = 0;
+            for (var run = 0; run < Runs; run++)
+            {
+                var watch = Stopwatch.StartNew();
+                (_, rows) = await RunAsync(organizationId, conversationId, cursorAt, cursorId, position, seq, lower, explain: false);
+                timings.Add(watch.Elapsed.TotalMilliseconds);
+            }
+
+            if (!deep)
+            {
+                rows.Should().Be(PageSize, $"{name}: a full page");
+            }
+
+            timings.Sort();
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{name}: p50 {timings[Runs / 2]:F2} ms, p95 {timings[(Runs * 95 / 100) - 1]:F2} ms, max {timings[^1]:F2} ms, {lookups.Max()} message lookups, {removed} rows removed"));
+            timings[(Runs * 95 / 100) - 1].Should().BeLessThan(500, name);
+            TestContext.Current.TestOutputHelper?.WriteLine(name + Environment.NewLine + plan);
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
+        File.AppendAllText(Path.Combine(Path.GetTempPath(), "tabs-perf.txt"), "links: " + report.ToString().Replace(Environment.NewLine, " | ", StringComparison.Ordinal) + Environment.NewLine);
+    }
+
+    private async Task<(string Plan, int Rows)> RunAsync(
+        Guid organizationId, Guid conversationId, DateTimeOffset cursorAt, Guid cursorId, int position, long visibleFromSeq, DateTimeOffset floor, bool explain)
+    {
+        await using var connection = new NpgsqlConnection(Database.ApplicationConnectionString());
+        await connection.OpenAsync(CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+        await using (var context = new NpgsqlCommand("SELECT set_config('app.org_id', $1, true)", connection, transaction))
+        {
+            context.Parameters.Add(new NpgsqlParameter<string> { TypedValue = organizationId.ToString() });
+            await context.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        var statement = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + ConversationTabStore.ListLinksSql : ConversationTabStore.ListLinksSql;
+#pragma warning disable CA2100 // The statement is the store's constant.
+        await using var command = new NpgsqlCommand(statement, connection, transaction);
+#pragma warning restore CA2100
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = cursorAt });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursorId });
+        command.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)position });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = visibleFromSeq });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = floor });
+        var plan = new StringBuilder();
+        var rows = 0;
+        await using (var result = await command.ExecuteReaderAsync(CancellationToken))
+        {
+            while (await result.ReadAsync(CancellationToken))
+            {
+                if (explain)
+                {
+                    plan.AppendLine(result.GetString(0));
+                }
+                else
+                {
+                    rows++;
+                }
+            }
+        }
+
+        await transaction.RollbackAsync(CancellationToken);
+        return (plan.ToString(), rows);
+    }
+
+    private async Task SeedAsync(Guid organizationId, Guid conversationId, Guid author)
+    {
+        // Message n is Messages - n minutes old, numbered 1 to Messages in time order (seq 1 the oldest), so the plan's number 54,000 hides the oldest 54,000
+        // messages and the newest 6,000 stay visible. A second conversation of 20,000 messages shares the tables, so the index must be the way in.
+        var other = await CreateChannelAsync(organizationId, Alice, "noise");
+        foreach (var (conversation, count) in new[] { (conversationId, Messages), (other, 20_000) })
+        {
+            await ExecuteAsync(
+                """
+                INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
+                SELECT gen_random_uuid(), $1, $2, n, n, $3, gen_random_uuid(), 'seeded', '[]'::jsonb, now() - make_interval(mins => ($4 - n)::int)
+                FROM generate_series(1, $4) AS n
+                """,
+                organizationId, conversation, author, count);
+            await ExecuteAsync(
+                """
+                INSERT INTO messaging.message_links (org_id, conversation_id, message_id, position, url, host, created_at)
+                SELECT m.org_id, m.conversation_id, m.id, p, 'https://host' || (m.seq % 500) || '.example.test/page/' || m.seq || '/' || p, 'host' || (m.seq % 500) || '.example.test', m.created_at
+                FROM messaging.messages m CROSS JOIN generate_series(1, 3) AS p
+                WHERE m.conversation_id = $1 AND (p = 1 OR m.seq % 3 = 0)
+                """,
+                conversation);
+        }
+
+        await ExecuteAsync("VACUUM ANALYZE messaging.messages");
+        await ExecuteAsync("VACUUM ANALYZE messaging.message_links");
+    }
+}

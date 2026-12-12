@@ -129,7 +129,7 @@ internal sealed partial class MessageService
 
         if (parsed.Links.Count > 0)
         {
-            await messages.AddLinksAsync(organizationId, head.ConversationId, messageId, parsed.Links, now, cancellationToken);
+            await messages.AddLinksAsync(organizationId, head.ConversationId, messageId, parsed.Links, edited.CreatedAt, cancellationToken);
         }
 
         var added = readers.Where(reader => !before.Contains(reader)).ToArray();
