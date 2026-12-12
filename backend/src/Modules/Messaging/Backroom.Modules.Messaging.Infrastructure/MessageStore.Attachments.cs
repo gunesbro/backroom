@@ -31,6 +31,8 @@ internal sealed partial class MessageStore
         LIMIT $3
         """;
 
+    private const string FindAttachmentMessageSql = "SELECT message_id FROM messaging.message_attachments WHERE org_id = $1 AND file_id = $2";
+
     private const string RemoveAttachmentSql = "DELETE FROM messaging.message_attachments WHERE org_id = $1 AND file_id = $2 RETURNING message_id";
 
     public async Task AddAttachmentsAsync(Guid organizationId, Guid messageId, IReadOnlyList<Guid> fileIds, CancellationToken cancellationToken)
@@ -79,6 +81,14 @@ internal sealed partial class MessageStore
         }
 
         return rows;
+    }
+
+    public async Task<Guid?> FindAttachmentMessageAsync(Guid organizationId, Guid fileId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(FindAttachmentMessageSql, session.Connection, session.Transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = fileId });
+        return await command.ExecuteScalarAsync(cancellationToken) as Guid?;
     }
 
     public async Task<Guid?> RemoveAttachmentAsync(Guid organizationId, Guid fileId, CancellationToken cancellationToken)
