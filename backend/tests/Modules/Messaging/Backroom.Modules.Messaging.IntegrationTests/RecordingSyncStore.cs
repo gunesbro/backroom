@@ -14,8 +14,8 @@ internal sealed class RecordingSyncStore(SyncStore inner, DatabaseSession sessio
         return await inner.GetFeedPositionAsync(organizationId, accountId, cancellationToken);
     }
 
-    public Task<IReadOnlyList<SyncActivity>> ListActivityAsync(Guid organizationId, Guid accountId, long afterSeq, int count, CancellationToken cancellationToken) =>
-        inner.ListActivityAsync(organizationId, accountId, afterSeq, count, cancellationToken);
+    public Task<IReadOnlyList<SyncActivity>> ListActivityAsync(Guid organizationId, Guid accountId, long afterSeq, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken) =>
+        inner.ListActivityAsync(organizationId, accountId, afterSeq, count, visibleFrom, cancellationToken);
 
     public Task<IReadOnlySet<Guid>> OpenMembershipsAmongAsync(Guid organizationId, Guid accountId, IReadOnlyCollection<Guid> conversationIds, CancellationToken cancellationToken) =>
         inner.OpenMembershipsAmongAsync(organizationId, accountId, conversationIds, cancellationToken);

@@ -1,6 +1,7 @@
 using Npgsql;
 using NpgsqlTypes;
 using Backroom.Modules.Messaging.Application.Saved;
+using Backroom.Modules.Messaging.Application.Messages;
 
 namespace Backroom.Modules.Messaging.Infrastructure;
 
@@ -64,7 +65,7 @@ internal sealed partial class MessageStore : ISavedStore
           AND (COALESCE(p.kind, c.kind) = 'public_channel' OR cm.account_id IS NOT NULL)
         """;
 
-    private const string SavedColumns = $"{Columns}, s.created_at, CASE WHEN s.reminded_at IS NULL THEN s.remind_at END, COALESCE(p.id, c.id), CASE WHEN p.id IS NOT NULL THEN c.id END";
+    private const string SavedColumns = $"{Columns}, s.created_at, CASE WHEN s.reminded_at IS NULL THEN s.remind_at END, COALESCE(p.id, c.id), CASE WHEN p.id IS NOT NULL THEN c.id END, false AS quote_hidden";
 
     // saved_items_list_idx, newest saved first.
     internal const string ListSavedSql = $"""
@@ -83,6 +84,41 @@ internal sealed partial class MessageStore : ISavedStore
         ORDER BY s.remind_at, s.message_id
         LIMIT $5
         """;
+
+    // The same lists under a plan limit ($6, the visible-from moment; docs/contracts/phase-2.md, flow 12): a saved message the plan hides is left out (and a
+    // reminder on it with it), by seq in the same statement, and a quote it shows of a hidden message is marked (quote_hidden: a quote is always of the same
+    // conversation). The boundary is the message's own conversation's (a thread reply by its thread's time), probed once per distinct conversation of the
+    // person's saved items (`bounds`, at most 5,000 items by the saved cap) before the walk, so a walk past many hidden items probes nothing more. The
+    // boundaries are one jsonb object keyed by conversation id, so each row walked looks its own up by key (a join to a set of rows here is planned as a
+    // nested loop that rescans every conversation for each row walked); a conversation missing from it compares as NULL, which hides the row.
+    private static readonly string s_savedBounds = """
+        WITH bounds AS MATERIALIZED (
+            SELECT jsonb_object_agg(bc.id::text,
+        """ + HistoryBoundarySql.VisibleFromSeq("bc", 6) + """
+        ) AS map
+            FROM messaging.conversations bc
+            WHERE bc.id IN (
+                SELECT DISTINCT (SELECT sm.conversation_id FROM messaging.messages sm WHERE sm.id = si.message_id)
+                FROM messaging.saved_items si
+                WHERE si.org_id = $1 AND si.account_id = $2))
+
+        """;
+
+    internal static readonly string ListSavedLimitedSql = Limited(ListSavedSql);
+
+    internal static readonly string ListRemindersLimitedSql = Limited(ListRemindersSql);
+
+    private static string Limited(string statement)
+    {
+        const string Where = "WHERE s.org_id = $1 AND s.account_id = $2 AND m.deleted_at IS NULL";
+        const string QuoteHidden = "false AS quote_hidden";
+        const string VisibleFromSeq = "(bnd.map ->> c.id::text)::bigint";
+        return statement.Contains(Where, StringComparison.Ordinal) && statement.Contains(QuoteHidden, StringComparison.Ordinal)
+            ? s_savedBounds + statement
+                .Replace(Where, "CROSS JOIN bounds bnd\n" + Where + " AND m.seq >= " + VisibleFromSeq, StringComparison.Ordinal)
+                .Replace(QuoteHidden, "COALESCE(q.seq < " + VisibleFromSeq + ", false) AS quote_hidden", StringComparison.Ordinal)
+            : throw new InvalidOperationException("The saved list statement has changed; update the plan-limit variant.");
+    }
 
     private const string HasFiredSql = """
         SELECT 1 FROM messaging.saved_items
@@ -151,16 +187,22 @@ internal sealed partial class MessageStore : ISavedStore
     }
 
     public async Task<IReadOnlyList<SavedItem>> ListAsync(
-        Guid organizationId, Guid accountId, bool reminders, DateTimeOffset cursorAt, Guid cursorId, int count, CancellationToken cancellationToken)
+        Guid organizationId, Guid accountId, bool reminders, DateTimeOffset cursorAt, Guid cursorId, int count, DateTimeOffset? visibleFrom, CancellationToken cancellationToken)
     {
-#pragma warning disable CA2100 // One of the two constant statements above.
-        await using var command = new NpgsqlCommand(reminders ? ListRemindersSql : ListSavedSql, session.Connection, session.Transaction);
+        var sql = visibleFrom is null ? (reminders ? ListRemindersSql : ListSavedSql) : (reminders ? ListRemindersLimitedSql : ListSavedLimitedSql);
+#pragma warning disable CA2100 // One of the four fixed statements above.
+        await using var command = new NpgsqlCommand(sql, session.Connection, session.Transaction);
 #pragma warning restore CA2100
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = accountId });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = cursorAt });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursorId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = count });
+        if (visibleFrom is { } from)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = from });
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var items = new List<SavedItem>(Math.Min(count, 101));
         while (await reader.ReadAsync(cancellationToken))
@@ -170,6 +212,12 @@ internal sealed partial class MessageStore : ISavedStore
             DateTimeOffset? remindAt = reader.IsDBNull(30) ? null : reader.GetFieldValue<DateTimeOffset>(30);
             Guid? threadId = reader.IsDBNull(32) ? null : reader.GetGuid(32);
             // A message of the list carries its own saved state: the page needs no second statement for it.
+            // A quote of a message the plan hides shows as deleted (docs/contracts/phase-2.md, flow 12), from the same statement.
+            if (reader.GetBoolean(33) && entry.ReplyTo is { } quote)
+            {
+                entry = entry with { ReplyTo = MessageQuote.OfDeleted(quote.MessageId) };
+            }
+
             items.Add(new SavedItem(entry with { Saved = new SavedState(remindAt) }, reader.GetGuid(31), threadId, savedAt, remindAt));
         }
 

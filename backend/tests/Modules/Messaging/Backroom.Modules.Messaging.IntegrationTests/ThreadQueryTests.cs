@@ -96,6 +96,41 @@ public sealed class ThreadQueryTests(PostgresDatabase database, KeycloakRealm ke
         loops.Should().NotBeEmpty("the count uses an index on (conversation_id, seq)").And.OnlyContain(count => count <= PageSize, "the count runs once per row of the page");
     }
 
+    /// <summary>
+    /// The same page under a 14-day plan limit (docs/contracts/phase-2.md, "Server details (step 20, history boundary)"): the thread's boundary and the root's
+    /// boundary in its parent are one probe each of messages_conversation_created_idx per row of the page, never per followed thread.
+    /// </summary>
+    [Fact]
+    public async Task FollowedThreads_UnderAPlanLimit_ProbeTheBoundariesForThePageOnlyAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var alice = await AccountAsync(Alice);
+        var reader = Guid.CreateVersion7();
+        await SeedThreadsAsync(organizationId, alice, reader);
+        var visibleFrom = DateTimeOffset.UtcNow.AddDays(-14);
+
+        var plan = await RunAsync(organizationId, reader, explain: true, visibleFrom);
+        var limited = new List<double>();
+        var unlimited = new List<double>();
+        for (var run = 0; run < 30; run++)
+        {
+            var watch = Stopwatch.StartNew();
+            await RunAsync(organizationId, reader, explain: false, visibleFrom);
+            limited.Add(watch.Elapsed.TotalMilliseconds);
+            watch.Restart();
+            await RunAsync(organizationId, reader, explain: false);
+            unlimited.Add(watch.Elapsed.TotalMilliseconds);
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(plan);
+        Report($"Followed threads page under a plan limit ({PageSize - 1} of {FollowedThreads})", limited);
+        Report($"Followed threads page without a limit, same data ({PageSize - 1} of {FollowedThreads})", unlimited);
+        plan.Should().NotContain("Seq Scan on messages");
+        var probes = System.Text.RegularExpressions.Regex.Matches(plan, @"messages_conversation_created_idx[^\n]*loops=(\d+)")
+            .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+        probes.Should().NotBeEmpty().And.OnlyContain(count => count <= PageSize, "the probes run for the rows of the page only");
+    }
+
     private Task<HttpResponseMessage> ReplyAsync(Guid organizationId, Guid channelId, Guid rootId, string text, bool alsoSendToChannel) =>
         PostAsync(
             $"/api/v1/orgs/{organizationId}/conversations/{channelId}/messages/{rootId}/replies",
@@ -159,7 +194,7 @@ public sealed class ThreadQueryTests(PostgresDatabase database, KeycloakRealm ke
         await ExecuteAsync(
             """
             INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
-            SELECT gen_random_uuid(), $1, $2, n, n, $3, gen_random_uuid(), 'root', '[{"type":"paragraph","children":[{"type":"text","text":"root"}]}]'::jsonb, now() - interval '1 day'
+            SELECT gen_random_uuid(), $1, $2, n, n, $3, gen_random_uuid(), 'root', '[{"type":"paragraph","children":[{"type":"text","text":"root"}]}]'::jsonb, now() - make_interval(hours => ($4 - n)::int)
             FROM generate_series(1, $4) AS n
             """,
             organizationId, channelId, writer, FollowedThreads);
@@ -180,7 +215,7 @@ public sealed class ThreadQueryTests(PostgresDatabase database, KeycloakRealm ke
             """
             INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
             SELECT gen_random_uuid(), $1, t.id, n, n, CASE WHEN n % 3 = 0 THEN $3 ELSE $2 END, gen_random_uuid(), 'reply',
-                '[{"type":"paragraph","children":[{"type":"text","text":"reply"}]}]'::jsonb, now() - interval '1 day'
+                '[{"type":"paragraph","children":[{"type":"text","text":"reply"}]}]'::jsonb, now() - make_interval(days => 21 - n)
             FROM messaging.conversations t CROSS JOIN generate_series(1, 20) AS n
             WHERE t.parent_conversation_id = $4
             """,
@@ -202,7 +237,7 @@ public sealed class ThreadQueryTests(PostgresDatabase database, KeycloakRealm ke
     }
 
     [SuppressMessage("Security", "CA2100", Justification = "The statement is the store's constant.")]
-    private async Task<string> RunAsync(Guid organizationId, Guid reader, bool explain)
+    private async Task<string> RunAsync(Guid organizationId, Guid reader, bool explain, DateTimeOffset? visibleFrom = null)
     {
         await using var connection = new NpgsqlConnection(Database.ApplicationConnectionString());
         await connection.OpenAsync(CancellationToken);
@@ -213,7 +248,8 @@ public sealed class ThreadQueryTests(PostgresDatabase database, KeycloakRealm ke
             await context.ExecuteNonQueryAsync(CancellationToken);
         }
 
-        var sql = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + ThreadStore.ListFollowedSql : ThreadStore.ListFollowedSql;
+        var statement = visibleFrom is null ? ThreadStore.ListFollowedSql : ThreadStore.ListFollowedLimitedSql;
+        var sql = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + statement : statement;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = reader });
@@ -221,6 +257,11 @@ public sealed class ThreadQueryTests(PostgresDatabase database, KeycloakRealm ke
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = false });
+        if (visibleFrom is { } from)
+        {
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = from });
+        }
+
         var output = new StringBuilder();
         var rows = 0;
         await using (var result = await command.ExecuteReaderAsync(CancellationToken))

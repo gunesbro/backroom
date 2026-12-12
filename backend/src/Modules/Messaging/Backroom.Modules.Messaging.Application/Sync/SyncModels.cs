@@ -5,9 +5,9 @@ namespace Backroom.Modules.Messaging.Application.Sync;
 
 /// <summary>
 /// A person's feed row as sync returns it (ids only). <see cref="ConversationId"/> and <see cref="MessageId"/> are absent for kinds that
-/// name neither (<c>invitation_accepted</c>).
+/// name neither (<c>invitation_accepted</c>). <see cref="Hidden"/>: the message lies below the plan boundary (the row is left out of every answer).
 /// </summary>
-internal sealed record SyncActivity(long FeedSeq, string Kind, Guid? ConversationId, Guid? MessageId, Guid ActorAccountId, DateTimeOffset CreatedAt);
+internal sealed record SyncActivity(long FeedSeq, string Kind, Guid? ConversationId, Guid? MessageId, Guid ActorAccountId, DateTimeOffset CreatedAt, bool Hidden = false);
 
 /// <summary>The account's place in its feed: the highest number written (0 without a cursor row) and the lowest one still stored.</summary>
 internal readonly record struct FeedPosition(long LastSeq, long? OldestSeq);

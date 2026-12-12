@@ -63,6 +63,15 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
             command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = 0 });
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 501 });
         }));
+        // Under a plan limit each feed row's message is read by primary key and the boundary probed once per distinct conversation.
+        var limitedActivityPlan = await PlanAsync(organizationId, reader, SyncStore.ListActivityLimitedSql, command =>
+        {
+            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = 0 });
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 501 });
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow.AddDays(-14) });
+        });
+        output?.WriteLine(limitedActivityPlan);
+        limitedActivityPlan.Should().NotContain("Seq Scan on messages").And.NotContain("Seq Scan on activity");
         var conversationsPlan = await PlanAsync(organizationId, reader, SyncStore.ReadStateOrdered, command =>
         {
             command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Empty });
@@ -85,7 +94,8 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
         output?.WriteLine(flagsPlan);
 
         conversationsPlan.Should().Contain("conversation_members_account_idx", "the memberships are walked in conversation id order from the account's index");
-        conversationsPlan.Should().Contain("messages_unread_idx").And.NotContain("Seq Scan on messages");
+        conversationsPlan.Should().NotContain("Seq Scan on messages");
+        AssertCountsBounded(conversationsPlan);
         mentionsPlan.Should().Contain("message_mentions_account_idx").And.NotContain("Seq Scan on messages");
         flagsPlan.Should().Contain("feed_pending_created_idx").And.NotContain("Seq Scan");
 
@@ -106,7 +116,8 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
         });
         output?.WriteLine(limitedConversationsPlan);
         output?.WriteLine(limitedMentionsPlan);
-        limitedConversationsPlan.Should().Contain("messages_conversation_created_idx").And.Contain("messages_unread_idx").And.NotContain("Seq Scan on messages");
+        limitedConversationsPlan.Should().Contain("messages_conversation_created_idx").And.NotContain("Seq Scan on messages");
+        AssertCountsBounded(limitedConversationsPlan);
         limitedMentionsPlan.Should().Contain("message_mentions_account_idx").And.NotContain("Seq Scan on messages");
 
         // The budgets (p95): delta 150 ms, snapshot page 400 ms; doubled here so a busy machine does not make the test flaky.
@@ -163,6 +174,15 @@ public sealed class SyncQueryTests(PostgresDatabase database, KeycloakRealm keyc
 
         delta.P95.Should().BeLessThan(300, "the contract's p95 for a delta is 150 ms");
         snapshot.P95.Should().BeLessThan(800, "the contract's p95 for a snapshot page of 500 conversations is 400 ms");
+    }
+
+    // The unread count reads a conversation's messages after the read position by (conversation_id, seq): on messages_unread_idx or, which the planner
+    // picks on the small table shared by the suite, on messages_conversation_seq_key; either way at most one bounded scan per row of the page (501).
+    private static void AssertCountsBounded(string plan)
+    {
+        var counts = System.Text.RegularExpressions.Regex.Matches(plan, @"(?:messages_unread_idx|messages_conversation_seq_key)(?: on messages x)? \(actual[^\n]*loops=(\d+)")
+            .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+        counts.Should().NotBeEmpty("the unread count runs on an index by conversation and seq").And.OnlyContain(loops => loops <= 501, "one count per row of the page");
     }
 
     private static string Describe(string what, Timings timings) =>

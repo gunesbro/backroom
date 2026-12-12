@@ -308,7 +308,7 @@ public static partial class MessagingEndpoints
         var result = await messages.ListPinsAsync(account.AccountId, conversationId, after, limit, cancellationToken);
         return IsEpochUnconfirmed(result)
             ? EpochUnconfirmed(httpContext)
-            : result.ToHttpResult(page => TypedResults.Ok(new PinsResponse([.. page.Messages.Select(ToResponse)], page.Next, page.Epoch)));
+            : result.ToHttpResult(page => TypedResults.Ok(new PinsResponse([.. page.Messages.Select(ToResponse)], page.Next, page.Epoch, ToBoundary(page.Boundary))));
     }
 
     private static async Task<IResult> ListChannelsAsync(Guid? after, int? limit, ChannelService channels, CancellationToken cancellationToken)
@@ -338,7 +338,8 @@ public static partial class MessagingEndpoints
                     item.ParticipantAccountIds,
                     ToResponse(item.Prefs),
                     item.LastMessageAt,
-                    item.Preview is { } preview ? new ConversationPreviewResponse(preview.MessageId, preview.AuthorAccountId, preview.Text) : null))],
+                    item.Preview is { } preview ? new ConversationPreviewResponse(preview.MessageId, preview.AuthorAccountId, preview.Text) : null,
+                    item.NoVisibleMessages ? true : null))],
                 page.Next,
                 page.Epoch)));
     }
@@ -392,7 +393,7 @@ public static partial class MessagingEndpoints
                     ? null
                     : [.. page.FollowedThreads.Select(item => new FollowedThreadResponse(
                         item.ThreadId, item.ConversationId, item.RootMessageId, item.ReplyCount, item.LastReplyAt,
-                        new ConversationReadStateResponse(item.ReadState.LastReadSeq, item.ReadState.Version, item.ReadState.UnreadCount)))],
+                        new ConversationReadStateResponse(item.ReadState.LastReadSeq, item.ReadState.Version, item.ReadState.UnreadCount), item.RootHidden ? true : null))],
                 page.OpenMentions is null ? null : [.. page.OpenMentions.Select(mention => new OpenMentionResponse(mention.ConversationId, mention.MessageId, mention.Seq))],
                 SectionsOnSync.Of(page.Sections))));
     }
@@ -509,7 +510,7 @@ public static partial class MessagingEndpoints
             : result.ToHttpResult(page => TypedResults.Ok(new FollowedThreadsResponse(
                 [.. page.Items.Select(item => new FollowedThreadResponse(
                     item.ThreadId, item.ConversationId, item.RootMessageId, item.ReplyCount, item.LastReplyAt,
-                    new ConversationReadStateResponse(item.ReadState.LastReadSeq, item.ReadState.Version, item.ReadState.UnreadCount)))],
+                    new ConversationReadStateResponse(item.ReadState.LastReadSeq, item.ReadState.Version, item.ReadState.UnreadCount), item.RootHidden ? true : null))],
                 page.Next,
                 page.Epoch)));
     }

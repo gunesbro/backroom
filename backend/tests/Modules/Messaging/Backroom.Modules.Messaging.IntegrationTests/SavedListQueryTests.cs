@@ -37,12 +37,18 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
             ("saved tab, first page", MessageStore.ListSavedSql, (DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")), false),
             ("saved tab, deep page", MessageStore.ListSavedSql, (DateTimeOffset.UtcNow.AddHours(-40), Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")), true),
             ("reminders tab, first page", MessageStore.ListRemindersSql, (DateTimeOffset.MinValue, Guid.Empty), false),
+            ("saved tab, first page, plan limit", MessageStore.ListSavedLimitedSql, (DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")), false),
+            ("reminders tab, first page, plan limit", MessageStore.ListRemindersLimitedSql, (DateTimeOffset.MinValue, Guid.Empty), false),
         })
         {
             var (plan, rows) = await RunAsync(organizationId, reader, sql, first.Item1, first.Item2, explain: true);
             plan.Should().NotContain("Seq Scan on messages", name);
             plan.Should().NotContain("Seq Scan on saved_items", name);
             plan.Should().NotContain("Seq Scan on conversation_members", name);
+            // Bounded work: the messages are read by primary key, at most once per saved item of the person (5,000 by the cap) in each place.
+            var lookups = System.Text.RegularExpressions.Regex.Matches(plan, @"messages_pkey on messages m [^\n]*loops=(\d+)")
+                .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+            lookups.Should().NotBeEmpty(name).And.OnlyContain(count => count <= 5_000, name);
             var timings = new List<double>();
             for (var run = 0; run < Runs; run++)
             {
@@ -66,6 +72,47 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
         TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
     }
 
+    /// <summary>
+    /// The worst case under a 14-day plan limit: the person is at the 5,000-item cap and nine in ten saved messages are older than the window, so the walk passes
+    /// many hidden rows. The boundary is probed once per distinct conversation of the saved items (never per row walked).
+    /// </summary>
+    [Fact]
+    public async Task List_UnderAPlanLimitWithMostItemsHidden_ProbesOncePerConversationAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var writer = await AccountAsync(Alice);
+        var reader = Guid.CreateVersion7();
+        await SeedAsync(organizationId, writer, reader, mostlyHidden: true);
+
+        var report = new StringBuilder();
+        foreach (var (name, sql, cursorAt, cursorId) in new[]
+        {
+            ("saved tab, plan limit, 9 in 10 hidden", MessageStore.ListSavedLimitedSql, DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")),
+            ("reminders tab, plan limit, 9 in 10 hidden", MessageStore.ListRemindersLimitedSql, DateTimeOffset.MinValue, Guid.Empty),
+        })
+        {
+            var (plan, _) = await RunAsync(organizationId, reader, sql, cursorAt, cursorId, explain: true);
+            plan.Should().NotContain("Seq Scan on messages", name);
+            var probes = System.Text.RegularExpressions.Regex.Matches(plan, @"messages_conversation_created_idx[^\n]*loops=(\d+)")
+                .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+            probes.Should().NotBeEmpty(name).And.OnlyContain(count => count <= Conversations, $"{name}: one probe per distinct conversation at most");
+            var timings = new List<double>();
+            for (var run = 0; run < Runs; run++)
+            {
+                var watch = Stopwatch.StartNew();
+                await RunAsync(organizationId, reader, sql, cursorAt, cursorId, explain: false);
+                timings.Add(watch.Elapsed.TotalMilliseconds);
+            }
+
+            timings.Sort();
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"{name}: p50 {timings[Runs / 2]:F2} ms, p95 {timings[(Runs * 95 / 100) - 1]:F2} ms, max {timings[^1]:F2} ms"));
+            timings[(Runs * 95 / 100) - 1].Should().BeLessThan(500, name);
+            TestContext.Current.TestOutputHelper?.WriteLine(name + Environment.NewLine + plan);
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
+    }
+
     private async Task<(string Plan, int Rows)> RunAsync(Guid organizationId, Guid reader, string sql, DateTimeOffset cursorAt, Guid cursorId, bool explain)
     {
         await using var connection = new NpgsqlConnection(Database.ApplicationConnectionString());
@@ -77,6 +124,15 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
             await context.ExecuteNonQueryAsync(CancellationToken);
         }
 
+        if (explain)
+        {
+            // The plan is checked for its index path and bounded lookups, not for the planner's scan choice: on the small test table, shared by the whole
+            // suite and analyzed while other tests write to it, a sequential scan can cost less than 5,000 key lookups, which it never does on a real
+            // table. The timings run with the planner's own choice.
+            await using var noSeqScan = new NpgsqlCommand("SET LOCAL enable_seqscan = off", connection, transaction);
+            await noSeqScan.ExecuteNonQueryAsync(CancellationToken);
+        }
+
         var statement = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + sql : sql;
 #pragma warning disable CA2100 // The statements are the store's constants.
         await using var command = new NpgsqlCommand(statement, connection, transaction);
@@ -86,6 +142,12 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = cursorAt });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursorId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
+        if (sql.Contains("bnd.map", StringComparison.Ordinal))
+        {
+            // The plan-limit variants: a 14-day window (docs/contracts/phase-2.md, "Server details (step 20, history boundary)").
+            command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow.AddDays(-14) });
+        }
+
         var plan = new StringBuilder();
         var rows = 0;
         await using (var result = await command.ExecuteReaderAsync(CancellationToken))
@@ -107,7 +169,7 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
         return (plan.ToString(), rows);
     }
 
-    private async Task SeedAsync(Guid organizationId, Guid writer, Guid reader)
+    private async Task SeedAsync(Guid organizationId, Guid writer, Guid reader, bool mostlyHidden = false)
     {
         // Two thirds are public channels (readable by everyone), one third private channels the reader is not a member of.
         await ExecuteAsync(
@@ -137,11 +199,11 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
             """
             INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
             SELECT gen_random_uuid(), $1, c.id, n, n, $2, gen_random_uuid(), 'seeded',
-                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, now() - interval '1 day'
+                '[{"type":"paragraph","content":[{"type":"text","text":"seeded"}]}]'::jsonb, CASE WHEN $4 THEN now() - make_interval(days => 60 - n) ELSE now() - interval '1 day' END
             FROM messaging.conversations c CROSS JOIN generate_series(1, $3) AS n
             WHERE c.org_id = $1
             """,
-            organizationId, writer, MessagesPerConversation);
+            organizationId, writer, MessagesPerConversation, mostlyHidden);
         // 5,000 saved: every message of the 100 first conversations by id order, saved a minute apart; a tenth with a pending reminder.
         await ExecuteAsync(
             """
@@ -150,6 +212,16 @@ public sealed class SavedListQueryTests(PostgresDatabase database, KeycloakRealm
             FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM messaging.messages WHERE org_id = $1 LIMIT 5000) m
             """,
             organizationId, reader);
+        // Other people's saved items, so the person's own are a small part of the table as in a real organization (the plan-limit statements read all
+        // of the person's items for their conversations and must do it on the index).
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.saved_items (org_id, account_id, message_id, created_at)
+            SELECT $1, a.id, m.id, now() - interval '1 hour'
+            FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 6)) a CROSS JOIN messaging.messages m
+            WHERE m.org_id = $1
+            """,
+            organizationId);
         await ExecuteAsync("VACUUM ANALYZE messaging.messages");
         await ExecuteAsync("ANALYZE messaging.conversations");
         await ExecuteAsync("ANALYZE messaging.conversation_members");

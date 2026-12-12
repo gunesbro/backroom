@@ -149,7 +149,7 @@ internal sealed partial class MessageService
         }
 
         // One more than asked for tells whether another page follows.
-        var found = await savedItems.ListAsync(OrganizationId, accountId, reminders, cursorAt, cursorId, pageSize + 1, cancellationToken);
+        var found = await savedItems.ListAsync(OrganizationId, accountId, reminders, cursorAt, cursorId, pageSize + 1, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken);
         var page = found.Count > pageSize ? found.Take(pageSize).ToArray() : found;
         string? next = null;
         if (found.Count > pageSize)
@@ -158,6 +158,7 @@ internal sealed partial class MessageService
             next = ConversationCursor.Encode(reminders ? last.RemindAt!.Value : last.SavedAt, last.Message.Id);
         }
 
+        // A quote of a message the plan hides already shows as deleted (marked by the list statement).
         var entries = await WithReactionsAsync(accountId, [.. page.Select(item => item.Message)], cancellationToken);
         return new SavedPage([.. page.Select((item, index) => item with { Message = entries[index] })], next, epoch);
     }

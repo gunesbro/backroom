@@ -24,7 +24,7 @@ internal sealed record BuiltList(string Sql, int NowParameter, int KindParameter
 /// condition of the count.</item>
 /// </list>
 /// Output columns: id, kind, name, created_at, sort_at; then (read state) last_read_seq, version, unread; then (prefs) section_id, starred, muted,
-/// muted_until, muted_forever, hidden, last_message_at, then the newest live message's id, author and text (preview_id, preview_author, preview_text); then (participants) the other members.
+/// muted_until, muted_forever, hidden, last_message_at, then the newest live message's id, author and text (preview_id, preview_author, preview_text), then no_visible_messages; then (participants) the other members.
 /// </summary>
 internal static class ConversationListSql
 {
@@ -170,7 +170,7 @@ internal static class ConversationListSql
             var readColumns = shape.ReadState ? ", w.last_read_seq, w.version, w.n" : string.Empty;
             core = $"SELECT w.id, w.kind, w.name, w.created_at, w.sort_at{readColumns}, w.section_id, w.starred, w.muted, w.muted_until, w.muted_forever, w.hidden, "
                 + $"CASE WHEN w.last_message_seq < {vfs} THEN NULL ELSE w.last_message_at END AS last_message_at, "
-                + $"pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text FROM ({core}) AS w{own}{PreviewLateral(vfs)} ORDER BY w.sort_at DESC, w.id DESC";
+                + $"pv.id AS preview_id, pv.author_account_id AS preview_author, pv.text AS preview_text, (w.last_message_seq > 0 AND w.last_message_seq < {vfs}) AS no_visible_messages FROM ({core}) AS w{own}{PreviewLateral(vfs)} ORDER BY w.sort_at DESC, w.id DESC";
         }
 
         var sql = shape.Participants

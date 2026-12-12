@@ -43,7 +43,7 @@ internal sealed class FeedStore(DatabaseSession session) : IFeedStore
 
     // The conversation whose readers see the message: a thread reply's parent.
     private const string FindMessageSql = """
-        SELECT m.author_account_id, COALESCE(c.parent_conversation_id, c.id), m.deleted_at IS NOT NULL
+        SELECT m.author_account_id, COALESCE(c.parent_conversation_id, c.id), m.deleted_at IS NOT NULL, m.conversation_id, m.seq
         FROM messaging.messages m
         JOIN messaging.conversations c ON c.org_id = m.org_id AND c.id = m.conversation_id
         WHERE m.org_id = $1 AND m.id = $2
@@ -138,7 +138,7 @@ internal sealed class FeedStore(DatabaseSession session) : IFeedStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new EditedMessageInfo(reader.GetGuid(0), reader.GetGuid(1), reader.GetBoolean(2))
+            ? new EditedMessageInfo(reader.GetGuid(0), reader.GetGuid(1), reader.GetBoolean(2), reader.GetGuid(3), reader.GetInt64(4))
             : null;
     }
 
