@@ -65,7 +65,12 @@ describe('createFilesApi put', () => {
     fileId: 'f1',
     uploadUrl: 'https://store.example.test/bucket/org/f1?sig=secret',
     method: 'PUT',
-    headers: { 'Content-Type': 'text/plain', 'If-None-Match': '*', 'Content-Length': '5', 'X-Evil': '1' },
+    headers: {
+      'Content-Type': 'text/plain',
+      'If-None-Match': '*',
+      'Content-Length': '5',
+      'Content-Disposition': "attachment; filename*=UTF-8''g%C3%BCnl%C3%BCk-%C5%9Frapor.pdf",
+    },
     expiresAt: '2026-12-11T10:15:00Z',
   };
 
@@ -82,7 +87,7 @@ describe('createFilesApi put', () => {
     return request;
   };
 
-  it('Put_SendsOnlyTheSignedHeaders_WithoutCredentials', async () => {
+  it('Put_SendsEveryReturnedHeaderUnchangedExceptTheLength_WithoutCredentials', async () => {
     const blob = new Blob(['hello']);
     const done = createFilesApi(org, token, false).put(upload, blob);
 
@@ -97,7 +102,9 @@ describe('createFilesApi put', () => {
     expect(request.withCredentials).toBe(false);
     expect(request.headers.get('content-type')).toBe('text/plain');
     expect(request.headers.get('if-none-match')).toBe('*');
-    expect(request.headers.has('x-evil')).toBe(false);
+    expect(request.headers.get('content-disposition')).toBe(
+      "attachment; filename*=UTF-8''g%C3%BCnl%C3%BCk-%C5%9Frapor.pdf",
+    );
     expect(request.headers.has('content-length')).toBe(false);
     expect(request.headers.has('authorization')).toBe(false);
   });

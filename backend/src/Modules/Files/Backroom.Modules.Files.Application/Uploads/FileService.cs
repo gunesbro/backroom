@@ -124,7 +124,7 @@ internal sealed partial class FileService(
         await files.AddAsync(file, cancellationToken);
 
         var expiresAt = WholeSeconds(now) + UploadUrlLifetime;
-        var upload = await storageProvider.ForOrganization(organizationId).CreateUploadAsync(file.StorageKey, declaredSize, type.ContentType, expiresAt, cancellationToken);
+        var upload = await storageProvider.ForOrganization(organizationId).CreateUploadAsync(file.StorageKey, declaredSize, type.ContentType, DownloadDisposition.For(normalizedName), expiresAt, cancellationToken);
         LogStarted(logger, fileId, organizationId, accountId, declaredSize);
         return StartOutcome.Started(new StartedUpload(fileId, upload.Url, upload.Headers, expiresAt, quota is { } limit ? new QuotaUsage(counted, limit) : null));
     }
@@ -212,7 +212,7 @@ internal sealed partial class FileService(
 
         var expiresAt = WholeSeconds(timeProvider.GetUtcNow()) + DownloadUrlLifetime;
         var url = await storageProvider.ForOrganization(organizationId)
-            .CreateDownloadUrlAsync(file.StorageKey, file.DetectedType ?? FileTypes.OctetStream, expiresAt, cancellationToken);
+            .CreateDownloadUrlAsync(file.StorageKey, file.DetectedType ?? FileTypes.OctetStream, !file.DispositionStored, expiresAt, cancellationToken);
         LogDownload(logger, fileId, organizationId, accountId);
         return new FileDownload(url, expiresAt);
     }

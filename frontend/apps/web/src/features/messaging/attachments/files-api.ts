@@ -16,9 +16,6 @@ export function isUploadUrlAllowed(value: string, allowLoopbackHttp: boolean): b
   return url.protocol === 'http:' && allowLoopbackHttp && LOOPBACK_HOSTS.has(url.hostname);
 }
 
-/** Headers the server may ask the client to send on the PUT: the ones its signature covers, nothing else. */
-const PUT_HEADERS: ReadonlySet<string> = new Set(['content-type', 'if-none-match', 'content-length']);
-
 /**
  * The file calls of one cell. `org` builds the organization's base URL (it names an `about:blank` origin for an address a
  * token must not go to, so every request fails before a token is asked for).
@@ -57,10 +54,9 @@ export function createFilesApi(
         }
         request.open('PUT', upload.uploadUrl);
         for (const [name, value] of Object.entries(upload.headers)) {
-          // The browser sets the length itself; anything else the signature does not cover is not sent.
-          if (PUT_HEADERS.has(name.toLowerCase()) && name.toLowerCase() !== 'content-length') {
-            request.setRequestHeader(name, value);
-          }
+          // Every header the server returns is part of the signature and goes out unchanged; only the length is the
+          // browser's own (it comes from the body).
+          if (name.toLowerCase() !== 'content-length') request.setRequestHeader(name, value);
         }
         // No cookies and no token go to the store: the URL is the credential.
         request.withCredentials = false;

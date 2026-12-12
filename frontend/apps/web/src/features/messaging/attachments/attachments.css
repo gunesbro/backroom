@@ -81,7 +81,8 @@
   font-size: 13px;
 }
 
-.bm-file__button:disabled {
+.bm-file__button:disabled,
+.bm-file__button[aria-disabled='true'] {
   opacity: 0.55;
 }
 

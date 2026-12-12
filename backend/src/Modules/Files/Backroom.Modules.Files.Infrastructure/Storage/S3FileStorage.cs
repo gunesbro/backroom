@@ -1,3 +1,4 @@
+using Backroom.Modules.Files.Application.Uploads;
 using System.Net;
 using Amazon.Runtime;
 using Amazon.S3;
@@ -34,7 +35,7 @@ internal sealed class S3FileStorage : IFileStorage, IDisposable
         _clientProtocol = settings.ClientUrl.Scheme == Uri.UriSchemeHttps ? Protocol.HTTPS : Protocol.HTTP;
     }
 
-    public async Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, DateTimeOffset expiresAt, CancellationToken cancellationToken)
+    public async Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, string contentDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken)
     {
         var request = new GetPreSignedUrlRequest
         {
@@ -51,13 +52,15 @@ internal sealed class S3FileStorage : IFileStorage, IDisposable
         var length = size.ToString(System.Globalization.CultureInfo.InvariantCulture);
         request.Headers["Content-Length"] = length;
         request.Headers["If-None-Match"] = "*";
+        // Signed too: the object is stored as an attachment under the file's name (ASCII only, built by DownloadDisposition), and no other value is accepted.
+        request.Headers["Content-Disposition"] = contentDisposition;
         var url = await _signer.GetPreSignedURLAsync(request);
         return new PresignedUpload(
             new Uri(url, UriKind.Absolute),
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["Content-Type"] = contentType, ["If-None-Match"] = "*" });
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["Content-Type"] = contentType, ["If-None-Match"] = "*", ["Content-Disposition"] = contentDisposition });
     }
 
-    public async Task<Uri> CreateDownloadUrlAsync(string key, string contentType, DateTimeOffset expiresAt, CancellationToken cancellationToken)
+    public async Task<Uri> CreateDownloadUrlAsync(string key, string contentType, bool overrideDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken)
     {
         var request = new GetPreSignedUrlRequest
         {
@@ -67,9 +70,13 @@ internal sealed class S3FileStorage : IFileStorage, IDisposable
             Expires = SdkExpiry(expiresAt),
             Protocol = _clientProtocol,
         };
-        // Never inline (flow 6, step 5): the browser saves the file instead of rendering it. No file name: it would
-        // appear in the URL.
-        request.ResponseHeaderOverrides.ContentDisposition = "attachment";
+        // Never inline (flow 6, step 5). The object carries its disposition with the file's name (stored at upload), so the name is not in the URL; an
+        // object from before that has none and gets a bare attachment here.
+        if (overrideDisposition)
+        {
+            request.ResponseHeaderOverrides.ContentDisposition = DownloadDisposition.Plain;
+        }
+
         request.ResponseHeaderOverrides.ContentType = contentType;
         return new Uri(await _signer.GetPreSignedURLAsync(request), UriKind.Absolute);
     }

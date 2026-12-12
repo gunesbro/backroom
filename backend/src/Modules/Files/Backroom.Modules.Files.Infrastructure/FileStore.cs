@@ -9,12 +9,12 @@ namespace Backroom.Modules.Files.Infrastructure;
 internal sealed class FileStore(DatabaseSession session) : IFileStore
 {
     private const string AddSql = """
-        INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, kind, storage_key, status, created_at, reserved_bytes)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $6)
+        INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, kind, storage_key, status, created_at, disposition_stored, reserved_bytes)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, true, $6)
         """;
 
     private const string FindSql = """
-        SELECT id, uploader_account_id, conversation_id, name, size, declared_type, detected_type, kind, storage_key, status, created_at, message_id
+        SELECT id, uploader_account_id, conversation_id, name, size, declared_type, detected_type, kind, storage_key, status, created_at, message_id, disposition_stored
         FROM files.files
         WHERE org_id = $1 AND id = $2
         """;
@@ -73,7 +73,8 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
             reader.GetString(8),
             ParseStatus(reader.GetString(9)),
             reader.GetFieldValue<DateTimeOffset>(10),
-            await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11));
+            await reader.IsDBNullAsync(11, cancellationToken) ? null : reader.GetGuid(11),
+            reader.GetBoolean(12));
     }
 
     public async Task<bool> MarkScanningAsync(Guid organizationId, Guid fileId, string detectedType, FileKind kind, CancellationToken cancellationToken)

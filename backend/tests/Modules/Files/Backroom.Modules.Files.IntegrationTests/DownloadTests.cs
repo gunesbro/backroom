@@ -59,7 +59,7 @@ public sealed class DownloadTests(PostgresDatabase database, KeycloakRealm keycl
         // signs, and storage checks it against its own clock, so a two-second URL could be one second long or already
         // expired by the first request.
         var shortLived = await storageAdapter.CreateDownloadUrlAsync(
-            FileService.StorageKey(organizationId, fileId), "image/png", DateTimeOffset.UtcNow.AddSeconds(5), CancellationToken);
+            FileService.StorageKey(organizationId, fileId), "image/png", true, DateTimeOffset.UtcNow.AddSeconds(5), CancellationToken);
 
         using (var valid = await StorageClient.GetAsync(shortLived, CancellationToken))
         {
