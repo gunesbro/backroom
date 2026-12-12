@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using AwesomeAssertions;
+using Backroom.Modules.Messaging.Application.Messages;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
 
@@ -149,6 +150,8 @@ public sealed class LinkTabTests(PostgresDatabase database, KeycloakRealm keyclo
         Urls(firstPage).Should().Equal("https://h5.example.test/", "https://h4.example.test/");
         Urls(secondPage).Should().Equal("https://h3.example.test/", "https://h2.example.test/");
         firstPage["next"].Should().NotBeNull();
+        LinkCursor.TryDecode(firstPage["next"]!.GetValue<string>(), out _, out var named, out var position).Should().BeTrue();
+        (named, position).Should().Be((ids[4], 1), "the cursor names the last link shown, never a hidden message");
         secondPage["next"].Should().BeNull("the two older messages are hidden by the plan: not listed, and no empty page for them");
         all.ToJsonString().Should().NotContain("h0.example.test").And.NotContain("h1.example.test");
     }
@@ -181,6 +184,21 @@ public sealed class LinkTabTests(PostgresDatabase database, KeycloakRealm keyclo
 
         Urls(await LinkPageAsync(organizationId, channelId, Alice)).Should().Equal("https://forwarded.example.test/");
         Urls(await LinkPageAsync(organizationId, target, Alice)).Should().BeEmpty("a copy carries no content of its own, so it adds no link row");
+    }
+
+    [Fact]
+    public async Task List_AfterAForwardWithANote_ShowsTheNotesLinkInTheTargetsTabAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var target = await CreateChannelAsync(organizationId, Alice, "Elsewhere");
+        var original = await SendLinksAsync(organizationId, channelId, Alice, "https://original.example.test/");
+        using var forward = await PostAsync(
+            $"/api/v1/orgs/{organizationId}/messages/{original}/forward", Alice,
+            new { targets = new[] { new { conversationId = target } }, note = JsonNode.Parse(LinkBlocks("https://note.example.test/")), clientRequestId = Guid.NewGuid() });
+        forward.StatusCode.Should().Be(HttpStatusCode.Created, await forward.Content.ReadAsStringAsync(CancellationToken));
+
+        Urls(await LinkPageAsync(organizationId, target, Alice)).Should().Equal("https://note.example.test/");
+        Urls(await LinkPageAsync(organizationId, channelId, Alice)).Should().Equal("https://original.example.test/");
     }
 
     [Fact]

@@ -8,44 +8,59 @@ namespace Backroom.Modules.Messaging.Infrastructure;
 /// <summary>The Links and Files tabs' reads (Phase 2 step 25); row-level security limits every statement to the entered organization, and each names it too.</summary>
 internal sealed class ConversationTabStore(DatabaseSession session) : IConversationTabStore
 {
-    // Newest message first, a message's links in their order. message_links_conversation_idx (conversation_id, created_at DESC, message_id DESC, position) serves it:
-    // the plain `created_at <=` is the index condition (the walk starts at the cursor's time and the row-wise tail only drops the rows of the cursor's own time that were
-    // already sent), the live message is one primary-key probe, and the plan's boundary is its number (`m.seq`), with the time floor stopping the walk where only hidden
-    // messages remain. The filter is in the statement, so LIMIT still returns a full page. A deleted message has no link rows; the check is a second line.
+    // Newest message first, a message's links in their order. message_links_conversation_idx (conversation_id, created_at DESC, message_id DESC, position) serves it.
+    // The keyset is one row-wise range condition on the index's own columns (`(created_at, message_id) <= cursor`, which the index scan takes as its start) plus a tail
+    // that drops only the cursor message's own links already sent (`position <= cursor`); both parts are needed, since the planner cannot see through an OR and would
+    // read every older link of the conversation (or choose a parallel plan). The live message is a LATERAL primary-key probe with LIMIT 1, so the planner never
+    // treats the messages table as a join side to scan or hash: it costs one probe per link row looked at. The plan's boundary is the message's number (`m.seq`), the time
+    // floor stops the walk where only hidden messages remain, and the filter is in the statement, so LIMIT still returns a full page. A deleted message has no link
+    // rows; the check is a second line. The message probe names the organization too (row-level security applies as well).
     internal const string ListLinksSql = """
         SELECT l.message_id, l.position, l.url, l.host, l.created_at, m.author_account_id
         FROM messaging.message_links l
-        JOIN messaging.messages m ON m.id = l.message_id
+        CROSS JOIN LATERAL (
+            SELECT mm.author_account_id, mm.seq, mm.deleted_at
+            FROM messaging.messages mm
+            WHERE mm.id = l.message_id AND mm.org_id = $1
+            LIMIT 1) m
         WHERE l.org_id = $1 AND l.conversation_id = $2
-          AND l.created_at <= $3 AND l.created_at >= $8
-          AND ((l.created_at, l.message_id) < ($3, $4) OR ((l.created_at, l.message_id) = ($3, $4) AND l.position > $5))
+          AND (l.created_at, l.message_id) <= ($3, $4)
+          AND NOT (l.created_at = $3 AND l.message_id = $4 AND l.position <= $5)
+          AND l.created_at >= $8
           AND m.deleted_at IS NULL AND m.seq >= $7
         ORDER BY l.created_at DESC, l.message_id DESC, l.position
         LIMIT $6
         """;
 
-    // The carriers of the files (messages_attachments_file_key serves the lookup), each in a live message of the conversation or of one of its threads, and the plan's
-    // boundary of the carrier's own conversation (a thread reply by its thread's time), probed once per distinct carrier conversation of the batch into one jsonb object
-    // that each row looks up by key (as the saved list does, so many carriers cost no more probes); a conversation missing from it compares as NULL, which hides the row.
+    // The carriers of the files, resolved once: the attachments by file id (message_attachments_file_key), each carrier message by primary key (a LATERAL probe with
+    // LIMIT 1, so a stale statistic of the messages table can never turn it into a scan) and live. Both the bounds and the answer read this one result. The plan's
+    // boundary is probed once per distinct carrier conversation that is the asked conversation or a thread of it (a thread reply by its thread's time), into one jsonb
+    // object that each row looks up by key (as the saved list does, so many carriers cost no more probes); a conversation missing from it compares as NULL, which hides
+    // the row, so a carrier outside the conversation is hidden and never probed.
     internal static readonly string FilterFilesSql = """
-        WITH bounds AS MATERIALIZED (
+        WITH carriers AS MATERIALIZED (
+            SELECT a.file_id, m.id AS message_id, m.conversation_id, m.seq
+            FROM messaging.message_attachments a
+            CROSS JOIN LATERAL (
+                SELECT mm.id, mm.conversation_id, mm.seq
+                FROM messaging.messages mm
+                WHERE mm.id = a.message_id AND mm.org_id = $1 AND mm.deleted_at IS NULL
+                LIMIT 1) m
+            WHERE a.org_id = $1 AND a.file_id = ANY($2)),
+        bounds AS MATERIALIZED (
             SELECT jsonb_object_agg(bc.id::text,
         """ + HistoryBoundarySql.VisibleFromSeq("bc", 3) + """
         ) AS map
-            FROM messaging.conversations bc
-            WHERE bc.id IN (
-                SELECT cm.conversation_id
-                FROM messaging.message_attachments ca
-                JOIN messaging.messages cm ON cm.id = ca.message_id
-                WHERE ca.org_id = $1 AND ca.file_id = ANY($2)))
-        SELECT a.file_id, m.id
-        FROM messaging.message_attachments a
-        JOIN messaging.messages m ON m.id = a.message_id AND m.deleted_at IS NULL
-        JOIN messaging.conversations mc ON mc.id = m.conversation_id
+            FROM (SELECT DISTINCT conversation_id FROM carriers) cc
+            CROSS JOIN LATERAL (
+                SELECT c.id, c.change_seq
+                FROM messaging.conversations c
+                WHERE c.id = cc.conversation_id AND c.org_id = $1 AND (c.id = $4 OR c.parent_conversation_id = $4)
+                LIMIT 1) bc)
+        SELECT r.file_id, r.message_id
+        FROM carriers r
         CROSS JOIN bounds bnd
-        WHERE a.org_id = $1 AND a.file_id = ANY($2)
-          AND (m.conversation_id = $4 OR mc.parent_conversation_id = $4)
-          AND m.seq >= (bnd.map ->> m.conversation_id::text)::bigint
+        WHERE r.seq >= (bnd.map ->> r.conversation_id::text)::bigint
         """;
 
     public async Task<IReadOnlyList<LinkRow>> ListLinksAsync(

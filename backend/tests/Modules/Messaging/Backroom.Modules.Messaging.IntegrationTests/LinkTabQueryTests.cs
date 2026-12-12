@@ -35,10 +35,10 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
         // The plan's moment is when message 54,000 was sent; the floor keeps the hour of slack below it.
         var floor = DateTimeOffset.UtcNow.AddMinutes(-(Messages - visibleFromSeq)).AddHours(-1);
 
-        foreach (var (name, cursorAt, cursorId, position, seq, lower, deep) in new[]
+        foreach (var (name, cursorAt, cursorId, position, seq, lower, lastPage) in new[]
         {
             ("first page", DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, 0L, DateTimeOffset.MinValue, false),
-            ("deep page", DateTimeOffset.UtcNow.AddMinutes(-30_000), Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, 0L, DateTimeOffset.MinValue, true),
+            ("deep page", DateTimeOffset.UtcNow.AddMinutes(-30_000), Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, 0L, DateTimeOffset.MinValue, false),
             ("inside a message", DateTimeOffset.UtcNow.AddMinutes(-100), Guid.Empty, 1, 0L, DateTimeOffset.MinValue, false),
             ("first page, plan limit", DateTimeOffset.MaxValue, Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, visibleFromSeq, floor, false),
             ("last visible page, plan limit", DateTimeOffset.UtcNow.AddMinutes(-(Messages - visibleFromSeq) + 3), Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff"), 0, visibleFromSeq, floor, true),
@@ -49,9 +49,11 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
             plan.Should().Contain("message_links_conversation_idx", name);
             plan.Should().NotContain("Seq Scan on message_links", name);
             plan.Should().NotContain("Seq Scan on messages", name);
-            // Bounded work (independent of the 60,000 messages; one full-suite run under load saw 153 lookups once, so the bound is three pages): the message is read by primary key once per link row the walk looks at, and the walk stops at the page (plus the rows the plan limit drops).
-            var lookups = Regex.Matches(plan, @"messages_pkey on messages m [^\n]*loops=(\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
-            lookups.Should().NotBeEmpty(name).And.OnlyContain(count => count <= (PageSize * 3) + 10, name);
+            plan.Should().NotContain("Gather", name).And.NotContain("Sort", name).And.NotContain("Hash", name);
+            plan.Should().NotContain("Parallel", name);
+            // Bounded work: the message is read by primary key once per link row the walk looks at, and the walk stops at the page (plus the rows the plan limit drops).
+            var lookups = Regex.Matches(plan, @"messages_pkey on messages mm [^\n]*loops=(\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+            lookups.Should().NotBeEmpty(name).And.OnlyContain(count => count <= PageSize + 100, name);
             var removed = Regex.Matches(plan, @"Rows Removed by (?:Join )?Filter: (\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).DefaultIfEmpty(0).Max();
             removed.Should().BeLessThan(200, $"{name}: the walk drops few rows, the time floor stops it at the boundary");
 
@@ -64,7 +66,11 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
                 timings.Add(watch.Elapsed.TotalMilliseconds);
             }
 
-            if (!deep)
+            if (lastPage)
+            {
+                rows.Should().BeInRange(1, PageSize - 1, $"{name}: the last visible rows, a short page");
+            }
+            else
             {
                 rows.Should().Be(PageSize, $"{name}: a full page");
             }
@@ -75,7 +81,6 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
         }
 
         TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
-        File.AppendAllText(Path.Combine(Path.GetTempPath(), "tabs-perf.txt"), "links: " + report.ToString().Replace(Environment.NewLine, " | ", StringComparison.Ordinal) + Environment.NewLine);
     }
 
     [Fact]
@@ -92,7 +97,6 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
             SELECT m.org_id, m.id, gen_random_uuid(), p FROM messaging.messages m CROSS JOIN generate_series(1, 2) AS p WHERE m.conversation_id = $1 AND m.seq % 3 = 0
             """,
             conversationId);
-        await ExecuteAsync("VACUUM ANALYZE messaging.message_attachments");
         var files = new List<Guid>();
         await using (var connection = new NpgsqlConnection(Database.SuperuserConnectionString))
         {
@@ -109,8 +113,15 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
 
         files.Add(Guid.NewGuid());
         var report = new StringBuilder();
-        foreach (var (name, visibleFrom) in new[] { ("no limit", (DateTimeOffset?)null), ("plan limit", DateTimeOffset.UtcNow.AddMinutes(-6000)) })
+        // Twice: first with the statistics of message_attachments and conversations as the bulk load left them (never analyzed: a stale statistic must not matter), then analyzed.
+        foreach (var (name, visibleFrom) in new[] { ("no limit", (DateTimeOffset?)null), ("plan limit", DateTimeOffset.UtcNow.AddMinutes(-6000)), ("no limit, analyzed", (DateTimeOffset?)null), ("plan limit, analyzed", DateTimeOffset.UtcNow.AddMinutes(-6000)) })
         {
+            if (name.EndsWith("analyzed", StringComparison.Ordinal))
+            {
+                await ExecuteAsync("VACUUM ANALYZE messaging.message_attachments");
+                await ExecuteAsync("VACUUM ANALYZE messaging.conversations");
+            }
+
             var (plan, rows) = await RunFilterAsync(organizationId, conversationId, files, visibleFrom, explain: true);
             plan.Should().Contain("message_attachments_file_key", name);
             plan.Should().NotContain("Seq Scan on message_attachments", name);
@@ -132,7 +143,6 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
         }
 
         TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
-        File.AppendAllText(Path.Combine(Path.GetTempPath(), "tabs-perf.txt"), "file filter: " + report.ToString().Replace(Environment.NewLine, " | ", StringComparison.Ordinal) + Environment.NewLine);
     }
 
     private async Task<(string Plan, int Rows)> RunFilterAsync(Guid organizationId, Guid conversationId, IReadOnlyList<Guid> files, DateTimeOffset? visibleFrom, bool explain)
@@ -244,6 +254,25 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
                 conversation);
         }
 
+        // Other organizations share the tables, as in production: 1,000 organizations with a conversation of 50 messages and about 100 links each, spread over the same
+        // 50,000 minutes. The statement must reach its rows by the conversation's index, whatever the statistics say of org_id. The inserts skip the foreign keys of the
+        // conversations these organizations do not have (session_replication_role, superuser only), which does not matter to the reads.
+        await ExecuteAsync(
+            """
+            DO $$
+            BEGIN
+                SET LOCAL session_replication_role = replica;
+                WITH o AS (SELECT gen_random_uuid() AS org, gen_random_uuid() AS conv FROM generate_series(1, 1000)),
+                m AS (
+                    INSERT INTO messaging.messages (id, org_id, conversation_id, seq, version_seq, author_account_id, client_message_id, text, blocks, created_at)
+                    SELECT gen_random_uuid(), o.org, o.conv, n, n, gen_random_uuid(), gen_random_uuid(), 'noise', '[]'::jsonb, now() - make_interval(mins => n * 1000)
+                    FROM o CROSS JOIN generate_series(1, 50) AS n
+                    RETURNING id, org_id, conversation_id, seq, created_at)
+                INSERT INTO messaging.message_links (org_id, conversation_id, message_id, position, url, host, created_at)
+                SELECT m.org_id, m.conversation_id, m.id, p, 'https://noise.example.test/' || m.seq, 'noise.example.test', m.created_at
+                FROM m CROSS JOIN generate_series(1, 2) AS p;
+            END $$;
+            """);
         await ExecuteAsync("VACUUM ANALYZE messaging.messages");
         await ExecuteAsync("VACUUM ANALYZE messaging.message_links");
     }

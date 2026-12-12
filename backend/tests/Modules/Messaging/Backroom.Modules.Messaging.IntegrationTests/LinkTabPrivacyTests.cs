@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using AwesomeAssertions;
+using Backroom.Modules.Permissions.Contracts;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
 
@@ -121,6 +122,28 @@ public sealed class LinkTabPrivacyTests(PostgresDatabase database, KeycloakRealm
         Limits.Set(organizationId, null);
 
         Urls(await LinkPageAsync(organizationId, channelId, Bob)).Should().Equal("https://old.example.test/");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task List_ForADirectConversationAnOwnerOrAdminIsNotIn_AnswersNotFoundAsync(bool ownerIsOutsider)
+    {
+        // Alice provisions the organization, so she is its Owner; Bob is an Admin. The one who is not in the conversation is the outsider.
+        var organizationId = await ProvisionForAsync(Alice);
+        await AddMemberAsync(organizationId, Bob, SystemRoles.Admin);
+        var (creator, outsider) = ownerIsOutsider ? (Bob, Alice) : (Alice, Bob);
+        var other = await AddSilentMemberAsync(organizationId);
+        using var opened = await PostAsync($"/api/v1/orgs/{organizationId}/dms", creator, new { accountIds = new[] { other } });
+        opened.StatusCode.Should().Be(HttpStatusCode.Created);
+        var dm = (await ReadJsonAsync(opened))["id"]!.GetValue<Guid>();
+        await SendLinksAsync(organizationId, dm, creator, Secret);
+
+        Urls(await LinkPageAsync(organizationId, dm, creator)).Should().Equal([Secret], "a member of the direct conversation sees its links");
+        using var refused = await LinksAsync(organizationId, dm, outsider);
+        refused.StatusCode.Should().Be(HttpStatusCode.NotFound, "no role, owner included, reads a direct conversation it is not in");
+        (await ErrorCodeAsync(refused)).Should().Be("messaging.conversation_not_found");
+        (await refused.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain("secret-launch");
     }
 
     [Fact]
