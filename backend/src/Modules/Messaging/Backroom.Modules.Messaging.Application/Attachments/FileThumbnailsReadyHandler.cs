@@ -33,13 +33,14 @@ internal sealed partial class FileThumbnailsReadyHandler(
             return;
         }
 
+        // Only a filter (no lock is held yet): the list that is sent is read by the announcer after the conversation's lock.
         var files = await attachments.OfAsync(messageId, cancellationToken);
         if (!files.Any(file => file.FileId == integrationEvent.FileId && file.HasThumbnail))
         {
             return;
         }
 
-        await announcer.AnnounceAsync(organizationId, head, files, cancellationToken);
+        await announcer.AnnounceAsync(organizationId, head, cancellationToken);
         LogAnnounced(logger, integrationEvent.FileId, messageId, organizationId);
     }
 

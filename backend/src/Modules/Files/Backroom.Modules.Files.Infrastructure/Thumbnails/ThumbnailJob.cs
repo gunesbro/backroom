@@ -447,8 +447,8 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
                 await storage.PutAsync(ThumbnailSizes.Key(claim.StorageKey, thumbnail.WidthKey), thumbnail.Content, "image/webp", timeout.Token);
             }
         }
-#pragma warning disable CA1031 // Storage may fail in any way; the attempt is given back and the file is tried again.
-        catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+#pragma warning disable CA1031 // Storage may fail in any way; the same rule as for reads decides (IsOutage): an outage gives the attempt back, any other failure surfaces and uses it.
+        catch (Exception exception) when (IsOutage(exception, cancellationToken))
 #pragma warning restore CA1031
         {
             LogFailed(_logger, claim.Id, claim.OrganizationId, exception.GetType().Name);
@@ -519,10 +519,12 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         {
             OutOfMemoryException or FileNotFoundException or InvalidDataException or EndOfStreamException => false,
             Amazon.S3.AmazonS3Exception { StatusCode: System.Net.HttpStatusCode.NotFound } => false,
-            // A refusal that repeating cannot change (access denied, a bad request): the request is wrong, not the store down, so it uses an attempt. Throttling and timeouts are outages.
-            Amazon.S3.AmazonS3Exception { StatusCode: var code } when (int)code is >= 400 and < 500
-                && code is not (System.Net.HttpStatusCode.RequestTimeout or System.Net.HttpStatusCode.TooManyRequests) => false,
-            UnauthorizedAccessException => false,
+            // The deployment is wrong or the store is struggling, not the image: bad or expired credentials, a skewed clock, access denied, timeouts and throttling are outages (refunded, bounded by MaxRefunds).
+            Amazon.S3.AmazonS3Exception { ErrorCode: "InvalidAccessKeyId" or "SignatureDoesNotMatch" or "RequestTimeTooSkewed" or "ExpiredToken" or "AccessDenied" } => true,
+            Amazon.S3.AmazonS3Exception { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.RequestTimeout or System.Net.HttpStatusCode.TooManyRequests } => true,
+            UnauthorizedAccessException => true,
+            // Any other 4xx (a bad request) is about this request and repeating it changes nothing: it uses the attempt.
+            Amazon.S3.AmazonS3Exception { StatusCode: var code } when (int)code is >= 400 and < 500 => false,
             // The stop and the work limit are not an outage; the read's own time limit is.
             OperationCanceledException => !cancellationToken.IsCancellationRequested,
             _ => true,

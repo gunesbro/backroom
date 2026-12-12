@@ -20,6 +20,7 @@ namespace Backroom.Modules.Messaging.Application.Attachments;
 internal sealed partial class AttachmentChangeAnnouncer(
     IMessageStore messages,
     IConversationStore conversations,
+    MessageAttachments attachments,
     History.HistoryBoundaries boundaries,
     ForwardedCopyRefresher copies,
     ICellEpoch cellEpoch,
@@ -27,16 +28,20 @@ internal sealed partial class AttachmentChangeAnnouncer(
     AfterCommitActions afterCommit,
     ILogger<AttachmentChangeAnnouncer> logger)
 {
-    /// <summary>Moves the version of the message (and of its reference row and copies) and queues the live event for after the commit. <paramref name="files"/> is the message's current list.</summary>
-    public async Task AnnounceAsync(Guid organizationId, MessageHead head, IReadOnlyList<FileAttachment> files, CancellationToken cancellationToken)
+    /// <summary>
+    /// Moves the version of the message (and of its reference row and copies) and queues the live event for after the commit. The message's list is read here, after
+    /// <see cref="IConversationStore.TouchAsync"/> has taken the conversation's lock, never before: two announcements of one message are then ordered like their versions, and a list that was read
+    /// earlier cannot go out under a newer version (a deleted file's name would stay on the clients).
+    /// </summary>
+    public async Task AnnounceAsync(Guid organizationId, MessageHead head, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(head);
-        ArgumentNullException.ThrowIfNull(files);
         var messageId = head.Id;
 
         // A reply: the thread's row first (the message), the parent's second (its reference row), like every change of a reply.
         var change = await conversations.TouchAsync(organizationId, head.ConversationId, cancellationToken);
         await messages.SetVersionAsync(messageId, change.ChangeSeq, cancellationToken);
+        var files = await attachments.OfAsync(messageId, cancellationToken);
         var entry = await messages.FindInConversationAsync(head.ConversationId, messageId, Guid.Empty, 0, cancellationToken);
         var liveFiles = MessageAttachments.ToLive(files);
         var epoch = await cellEpoch.ConfirmedEpochAsync(cancellationToken) is { } confirmed ? confirmed.ToString(CultureInfo.InvariantCulture) : null;
@@ -54,6 +59,7 @@ internal sealed partial class AttachmentChangeAnnouncer(
         {
             var rowChange = await conversations.TouchAsync(organizationId, rowParent, cancellationToken);
             await messages.SetVersionAsync(rowId, rowChange.ChangeSeq, cancellationToken);
+            liveFiles = MessageAttachments.ToLive(await attachments.OfAsync(messageId, cancellationToken)); // after this conversation's lock too
             var row = await messages.FindInConversationAsync(rowParent, rowId, Guid.Empty, 0, cancellationToken);
             if (!hidden && row is not null && !await boundaries.HidesAsync(rowParent, row.Seq, cancellationToken)
                 && entry is { Blocks: not null, Text: not null } && epoch is not null)

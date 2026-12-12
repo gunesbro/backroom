@@ -32,7 +32,7 @@ internal sealed partial class FileDeletedHandler(
             return;
         }
 
-        await announcer.AnnounceAsync(organizationId, head, await attachments.OfAsync(messageId, cancellationToken), cancellationToken);
+        await announcer.AnnounceAsync(organizationId, head, cancellationToken);
         LogRemoved(logger, integrationEvent.FileId, messageId, organizationId);
     }
 

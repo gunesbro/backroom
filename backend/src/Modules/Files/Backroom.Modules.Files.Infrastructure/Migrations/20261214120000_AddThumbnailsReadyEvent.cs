@@ -10,7 +10,7 @@ namespace Backroom.Modules.Files.Infrastructure.Migrations;
 /// cannot write another event or an event for an arbitrary id. The role gets no privilege on <c>files.outbox</c>.
 /// </summary>
 [DbContext(typeof(FilesDbContext))]
-[Migration("20261214110000_AddThumbnailsReadyEvent")]
+[Migration("20261214120000_AddThumbnailsReadyEvent")]
 internal sealed class AddThumbnailsReadyEvent : Migration
 {
     // The function runs as its owner, which is subject to the forced row-level security of the outbox and of the tables it reads: it sets the organization of each row
