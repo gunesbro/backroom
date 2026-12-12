@@ -65,12 +65,27 @@ internal sealed class AddFileQuota : Migration
         migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "org_usage", ["org_id", "used_bytes", "reserved_bytes"], ["used_bytes", "reserved_bytes"]);
         // A job that finds a counter row missing recreates it from the files (QuotaCounters).
         migrationBuilder.Sql($"GRANT INSERT (org_id, used_bytes, reserved_bytes) ON files.org_usage TO {DatabaseRoles.Maintenance};");
+        migrationBuilder.Sql("""
+            -- A file whose upload never completed may still receive a late PUT (the URL is valid for 15 minutes and a slow transfer outlives it): its object
+            -- is deleted a second time at final_purge_at (24 hours after creation), and object_deleted_at is set only after that.
+            ALTER TABLE files.files ADD COLUMN final_purge_at timestamptz, ADD COLUMN first_purged_at timestamptz;
+
+            -- The first (or only) purge: files whose object was not deleted yet. The late purge has its own small index.
+            DROP INDEX files.files_purge_idx;
+            CREATE INDEX files_purge_idx ON files.files (deleted_at) WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NULL;
+            CREATE INDEX files_late_purge_idx ON files.files (final_purge_at) WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL;
+            """);
+        migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["final_purge_at", "first_purged_at"], ["final_purge_at", "first_purged_at"]);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
         migrationBuilder.Sql($"""
+            DROP INDEX files.files_late_purge_idx;
+            DROP INDEX files.files_purge_idx;
+            CREATE INDEX files_purge_idx ON files.files (deleted_at) WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL;
+            ALTER TABLE files.files DROP COLUMN final_purge_at, DROP COLUMN first_purged_at;
             REVOKE SELECT (reserved_bytes), UPDATE (reserved_bytes) ON files.files FROM {DatabaseRoles.Maintenance};
             SET LOCAL lock_timeout = '5s';
 

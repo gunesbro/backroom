@@ -118,7 +118,8 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
     // The inner select locks the row, the update finds the file once; what it held (reserved bytes of a pending upload, used bytes of any other counted
     // state) is freed afterwards.
     private const string MarkDeletedSql = """
-        UPDATE files.files f SET status = 'deleted', deleted_at = $3, reserved_bytes = 0
+        UPDATE files.files f SET status = 'deleted', deleted_at = $3, reserved_bytes = 0,
+            final_purge_at = CASE WHEN old.status = 'pending' THEN f.created_at + interval '24 hours' END
         FROM (SELECT id, status, size FROM files.files WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'scanning', 'ready', 'attached') FOR UPDATE) old
         WHERE f.org_id = $1 AND f.id = old.id
         RETURNING f.message_id, old.status, old.size

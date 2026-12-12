@@ -8,6 +8,7 @@ using Backroom.Modules.Files.Application.Storage;
 using Backroom.Modules.Files.Infrastructure;
 using Backroom.Modules.Files.Infrastructure.Cleanup;
 using Backroom.Modules.Files.Infrastructure.Migrations;
+using Backroom.Modules.Files.Infrastructure.Scanning;
 using Backroom.Testing.ClamAv;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
@@ -332,6 +333,250 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
         pending.Should().NotBeNull();
         scanning.Should().NotBeEmpty();
         ready.Should().NotBeEmpty();
+    }
+
+    [Fact]
+    public async Task Purge_WhenAPutFinishesAfterTheFirstDeleteOfANeverCompletedFile_DeletesTheObjectAgainAfterADayAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var expired = await StartAsync(org, channel, Alice, "a.png", 600, "image/png");
+        var deletedWhilePending = await StartAsync(org, channel, Alice, "b.png", 500, "image/png");
+        var completed = await UploadAsync(org, channel, Alice, TestFiles.Png(400));
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '2 hours' WHERE id = ANY($1)", new[] { expired.FileId, deletedWhilePending.FileId });
+        (await DeleteFileAsync(org, deletedWhilePending.FileId, Alice)).Should().Be(HttpStatusCode.NoContent);
+        await RunExpiryAsync(500);
+        (await DeleteFileAsync(org, completed, Alice)).Should().Be(HttpStatusCode.NoContent);
+        (await ScalarAsync("SELECT count(*) FROM files.files WHERE id = ANY($1) AND final_purge_at = created_at + interval '24 hours'", new[] { expired.FileId, deletedWhilePending.FileId })).Should().Be(2L);
+        (await ScalarAsync("SELECT final_purge_at IS NULL FROM files.files WHERE id = $1", completed)).Should().Be(true, "a completed file has no late upload to wait for");
+
+        // The first purge, with the late PUT of both uploads still to come.
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '2 hours' WHERE id = $1", completed);
+        await RunPurgeAsync();
+        var keys = new Dictionary<Guid, string>();
+        foreach (var id in new[] { expired.FileId, deletedWhilePending.FileId, completed })
+        {
+            keys[id] = (string)(await ScalarAsync("SELECT storage_key FROM files.files WHERE id = $1", id))!;
+        }
+
+        var storage = Services.GetRequiredService<IFileStorageProvider>().ForOrganization(org);
+        foreach (var key in keys.Values)
+        {
+            (await storage.GetSizeAsync(key, CancellationToken)).Should().BeNull("the first purge removes the object");
+        }
+
+        (await ScalarAsync("SELECT object_deleted_at IS NULL AND first_purged_at IS NOT NULL FROM files.files WHERE id = $1", expired.FileId)).Should().Be(true, "the file is not done after its first delete");
+        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", completed)).Should().Be(true, "a completed file needs one delete");
+
+        // The slow PUT finishes now, after the purge.
+        await PutObjectDirectlyAsync(org, expired.FileId, TestFiles.Png(600));
+        await PutObjectDirectlyAsync(org, deletedWhilePending.FileId, TestFiles.Png(500));
+        await RunPurgeAsync();
+        (await storage.GetSizeAsync(keys[expired.FileId], CancellationToken)).Should().NotBeNull("the second delete is not due before 24 hours after creation");
+
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '25 hours', final_purge_at = now() - interval '1 minute' WHERE id = $1", expired.FileId);
+        await RunPurgeAsync();
+        (await storage.GetSizeAsync(keys[expired.FileId], CancellationToken)).Should().BeNull("the second delete removes what the late PUT left");
+        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", expired.FileId)).Should().Be(true);
+        (await storage.GetSizeAsync(keys[deletedWhilePending.FileId], CancellationToken)).Should().NotBeNull("its own second delete is still not due");
+        (await ScalarAsync("SELECT object_deleted_at IS NULL FROM files.files WHERE id = $1", deletedWhilePending.FileId)).Should().Be(true);
+    }
+
+    [Fact]
+    public async Task Recompute_WhenTwoRepairsOfAMissingRowRace_SeesTheOthersCommittedChangeAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var first = await UploadAsync(org, channel, Alice, TestFiles.Png(700));
+        var second = await UploadAsync(org, channel, Alice, TestFiles.Png(800));
+        await UploadAsync(org, channel, Alice, TestFiles.Png(900));
+        await ExecuteAsync("DELETE FROM files.org_usage WHERE org_id = $1", org);
+
+        await using var one = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await using var two = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await one.OpenAsync(CancellationToken);
+        await two.OpenAsync(CancellationToken);
+        await using var oneTransaction = await one.BeginTransactionAsync(CancellationToken);
+        await using var twoTransaction = await two.BeginTransactionAsync(CancellationToken);
+        await DeleteRowAsync(one, oneTransaction, first);
+        await DeleteRowAsync(two, twoTransaction, second);
+        await QuotaCounters.RecomputeAsync(one, oneTransaction, org, CancellationToken);
+
+        // The second repair waits for the first one's row, and counts after the first has committed.
+        var waiting = Task.Run(() => QuotaCounters.RecomputeAsync(two, twoTransaction, org, CancellationToken), CancellationToken);
+        await Task.Delay(750, CancellationToken);
+        waiting.IsCompleted.Should().BeFalse("the row is locked by the first repair");
+        await oneTransaction.CommitAsync(CancellationToken);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken);
+        await twoTransaction.CommitAsync(CancellationToken);
+
+        (await CountersAsync(org)).Should().Be((900L, 0L));
+    }
+
+    [Fact]
+    public async Task StartUpload_WhenTheCounterRowWasMissing_CountsTheExistingFilesInsteadOfStartingFromZeroAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        await UploadAsync(org, channel, Alice, TestFiles.Png(700));
+        await StartAsync(org, channel, Alice, "p.png", 50, "image/png");
+        await ExecuteAsync("DELETE FROM files.org_usage WHERE org_id = $1", org);
+        Limits.Set(org, null, 800);
+
+        using var refused = await StartUploadAsync(org, Alice, new { conversationId = channel, name = "f.png", size = 100, contentType = "image/png" });
+        refused.StatusCode.Should().Be(HttpStatusCode.Conflict, "700 used and 50 reserved leave no room for 100 more of 800");
+
+        Limits.Set(org, null, 10_000);
+        (await StartAsync(org, channel, Alice, "g.png", 100, "image/png")).FileId.Should().NotBeEmpty();
+        (await CountersAsync(org)).Should().Be((700L, 150L));
+    }
+
+    [Fact]
+    public async Task ScanBatch_WhenAFileOfALaterOutcomeIsHeldByADelete_LocksFilesBeforeTheCounterAndDoesNotDeadlockAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var early = await CompleteUnscannedAsync(org, channel, TestFiles.Text(ClamAvServer.Eicar));
+        var late = await CompleteUnscannedAsync(org, channel, TestFiles.Png(900));
+        var lateSize = Convert.ToInt64(await ScalarAsync("SELECT size FROM files.files WHERE id = $1", late), System.Globalization.CultureInfo.InvariantCulture);
+        using var job = NewScanJob(new InfectedAfterSizeScanner(lateSize));
+        await using var connection = NewMaintenanceConnection();
+        await connection.OpenAsync(CancellationToken);
+
+        // The first batch claims both files and starts their scans; the larger one answers last, so its outcome is applied second.
+        await RunBatchAsync(job, connection);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        while (job.OutcomesReady < 2 && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(50, CancellationToken);
+        }
+
+        job.OutcomesReady.Should().Be(2);
+
+        // A delete holds the second file, then needs the counter row: the order of a real delete.
+        await using var holder = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await holder.OpenAsync(CancellationToken);
+        await using var holding = await holder.BeginTransactionAsync(CancellationToken);
+        await DeleteRowAsync(holder, holding, late);
+        var applying = Task.Run(() => RunBatchAsync(job, connection), CancellationToken);
+        await Task.Delay(1_500, CancellationToken);
+        applying.IsCompleted.Should().BeFalse("the batch waits for the file the delete holds");
+        var deleting = Task.Run(
+            async () =>
+            {
+                await using var counter = new NpgsqlCommand("UPDATE files.org_usage SET used_bytes = used_bytes - $2 WHERE org_id = $1", holder, holding);
+                counter.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = org });
+                counter.Parameters.Add(new NpgsqlParameter<long> { TypedValue = lateSize });
+                await counter.ExecuteNonQueryAsync(CancellationToken);
+                await holding.CommitAsync(CancellationToken);
+            },
+            CancellationToken);
+        await Task.WhenAll(applying, deleting).WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
+
+        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", early)).Should().Be("rejected");
+        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", late)).Should().Be("deleted");
+        (await CountersAsync(org)).Should().Be((0L, 0L));
+        await AssertCountersMatchFilesAsync(org);
+    }
+
+    [Fact]
+    public async Task ExpiryBatch_WhenTheLowestOrganizationsCounterIsHeld_WaitsWithoutHoldingAnyOtherCounterAsync()
+    {
+        var orgs = new List<Guid>();
+        var files = new List<Guid>();
+        for (var i = 0; i < 12; i++)
+        {
+            var org = await ProvisionForAsync(Alice);
+            orgs.Add(org);
+            files.Add((await StartAsync(org, await CreateChannelAsync(org, Alice), Alice, "e.png", 300 + i, "image/png")).FileId);
+        }
+
+        orgs.Sort();
+        // The counter rows are rewritten from the highest id down, so a statement that visits them in table order meets the highest one first.
+        foreach (var org in Enumerable.Reverse(orgs))
+        {
+            await ExecuteAsync("UPDATE files.org_usage SET used_bytes = used_bytes WHERE org_id = $1", org);
+        }
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '30 hours' WHERE id = ANY($1)", files.ToArray());
+
+        // Guard of the lock order: the earlier statement happened to visit the rows in organization order too (verified: this test passes against it), so the
+        // deadlock of the earlier code needed the scan job's arbitrary order; ScanBatch_WhenAFileOfALaterOutcome... fails against that code with a deadlock.
+        // Another batch (or any path that follows the order) holds the lowest counter and takes the others next, in organization order. A batch that
+        // takes them in any other order (the files' or a plan's) holds one of them while it waits, and the two deadlock.
+        await using var holder = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await holder.OpenAsync(CancellationToken);
+        await using var holding = await holder.BeginTransactionAsync(CancellationToken);
+        await using (var lockFirst = new NpgsqlCommand("SELECT 1 FROM files.org_usage WHERE org_id = $1 FOR UPDATE", holder, holding))
+        {
+            lockFirst.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = orgs[0] });
+            await lockFirst.ExecuteScalarAsync(CancellationToken);
+        }
+
+        var expiring = Task.Run(() => RunExpiryAsync(500), CancellationToken);
+        await Task.Delay(1_500, CancellationToken);
+        expiring.IsCompleted.Should().BeFalse("the batch waits for the lowest counter");
+        var rest = Task.Run(
+            async () =>
+            {
+                await using var lockRest = new NpgsqlCommand("SELECT org_id FROM files.org_usage WHERE org_id = ANY($1) ORDER BY org_id FOR UPDATE", holder, holding);
+                lockRest.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. orgs.Skip(1)] });
+                await lockRest.ExecuteNonQueryAsync(CancellationToken);
+                await holding.CommitAsync(CancellationToken);
+            },
+            CancellationToken);
+        await Task.WhenAll(expiring, rest).WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
+
+        foreach (var org in orgs)
+        {
+            (await CountersAsync(org)).Should().Be((0L, 0L));
+        }
+
+        (await ScalarAsync("SELECT count(*) FROM files.files WHERE id = ANY($1) AND status = 'expired'", files.ToArray())).Should().Be(12L);
+    }
+
+    private static async Task DeleteRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid fileId)
+    {
+        await using var command = new NpgsqlCommand("UPDATE files.files SET status = 'deleted', deleted_at = now() WHERE id = $1", connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = fileId });
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task RunBatchAsync(FileScanJob job, NpgsqlConnection connection)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+        await job.RunBatchAsync(connection, transaction, CancellationToken);
+        await transaction.CommitAsync(CancellationToken);
+        await job.AfterCommitAsync(connection, CancellationToken);
+    }
+
+    private async Task RunPurgeAsync()
+    {
+        await using var connection = NewMaintenanceConnection();
+        await connection.OpenAsync(CancellationToken);
+        var job = new FileObjectPurgeJob(Services.GetRequiredService<IFileStorageProvider>(), TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<FileObjectPurgeJob>.Instance);
+        // Other tests of the shared database may have files due as well: run until nothing is due (a batch takes 50).
+        int handled;
+        do
+        {
+            await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+            handled = await job.RunBatchAsync(connection, transaction, CancellationToken);
+            await transaction.CommitAsync(CancellationToken);
+        }
+        while (handled > 0);
+    }
+
+    /// <summary>Answers "infected" for every file, the larger ones later, so the outcomes arrive in a known order.</summary>
+    private sealed class InfectedAfterSizeScanner(long slowFrom) : Backroom.Modules.Files.Application.Scanning.IFileScanner
+    {
+        public async Task<Backroom.Modules.Files.Application.Scanning.ScanVerdict> ScanAsync(Stream content, long length, CancellationToken cancellationToken)
+        {
+            if (length >= slowFrom)
+            {
+                await Task.Delay(700, cancellationToken);
+            }
+
+            return Backroom.Modules.Files.Application.Scanning.ScanVerdict.Infected;
+        }
     }
 
     private int Repairs(Guid org) =>

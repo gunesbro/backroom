@@ -40,6 +40,10 @@ internal sealed class FileQuotaStore(DatabaseSession session) : IFileQuotaStore
     {
         await using var command = new NpgsqlCommand(EnsureSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        // A row that did not exist starts from the files, not from 0: whatever made it go missing may have left files behind (QuotaCounters).
+        if (await command.ExecuteNonQueryAsync(cancellationToken) > 0)
+        {
+            await QuotaCounters.RecomputeAsync(session.Connection, session.Transaction, organizationId, cancellationToken);
+        }
     }
 }

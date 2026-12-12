@@ -26,14 +26,18 @@ internal static partial class QuotaCounters
         RETURNING u.org_id
         """;
 
+    // The row exists (created empty if it was missing), is locked by this transaction, and only then the numbers are computed in their own statement:
+    // under READ COMMITTED that statement sees everything committed up to now, including what a concurrent repair of the same organization just did.
+    private const string CreateEmptySql = "INSERT INTO files.org_usage (org_id, used_bytes, reserved_bytes) VALUES ($1, 0, 0) ON CONFLICT DO NOTHING";
+
+    private const string LockOneSql = "SELECT 1 FROM files.org_usage WHERE org_id = $1 FOR UPDATE";
+
     // Used = completed files (scanning, ready, attached), reserved = pending ones, as the table says now.
     private const string RecomputeSql = """
-        INSERT INTO files.org_usage (org_id, used_bytes, reserved_bytes)
-        SELECT $1,
-               COALESCE(sum(size) FILTER (WHERE status IN ('scanning', 'ready', 'attached')), 0),
-               COALESCE(sum(size) FILTER (WHERE status = 'pending'), 0)
-        FROM files.files WHERE org_id = $1
-        ON CONFLICT (org_id) DO UPDATE SET used_bytes = EXCLUDED.used_bytes, reserved_bytes = EXCLUDED.reserved_bytes
+        UPDATE files.org_usage SET
+            used_bytes = (SELECT COALESCE(sum(size), 0) FROM files.files WHERE org_id = $1 AND status IN ('scanning', 'ready', 'attached')),
+            reserved_bytes = (SELECT COALESCE(sum(size), 0) FROM files.files WHERE org_id = $1 AND status = 'pending')
+        WHERE org_id = $1
         """;
 
     /// <summary>Applies the changes (summed per organization) and repairs the rows that could not take them. <paramref name="path"/> names the caller in the error log.</summary>
@@ -77,10 +81,25 @@ internal static partial class QuotaCounters
 
         foreach (var delta in sums.Where(delta => !applied.Contains(delta.OrgId)))
         {
-            await using var recompute = new NpgsqlCommand(RecomputeSql, connection, transaction);
-            recompute.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = delta.OrgId });
-            await recompute.ExecuteNonQueryAsync(cancellationToken);
+            await RecomputeAsync(connection, transaction, delta.OrgId, cancellationToken);
             LogRepaired(logger, delta.OrgId, path);
+        }
+    }
+
+    /// <summary>Creates the organization's row if it is missing, locks it and sets both counters from the files, in three statements (see <c>CreateEmptySql</c>).</summary>
+    public static async Task RecomputeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid organizationId, CancellationToken cancellationToken)
+    {
+        await RunAsync(new NpgsqlCommand(CreateEmptySql, connection, transaction), organizationId, cancellationToken);
+        await RunAsync(new NpgsqlCommand(LockOneSql, connection, transaction), organizationId, cancellationToken);
+        await RunAsync(new NpgsqlCommand(RecomputeSql, connection, transaction), organizationId, cancellationToken);
+    }
+
+    private static async Task RunAsync(NpgsqlCommand command, Guid organizationId, CancellationToken cancellationToken)
+    {
+        await using (command)
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 

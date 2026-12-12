@@ -41,7 +41,7 @@ internal sealed partial class FileUploadExpiryJob(TimeProvider timeProvider, ILo
         """;
 
     // $1: ids (locked by this transaction), $2: now.
-    private const string ExpireSql = "UPDATE files.files SET status = 'expired', deleted_at = $2, reserved_bytes = 0 WHERE id = ANY($1)";
+    private const string ExpireSql = "UPDATE files.files SET status = 'expired', deleted_at = $2, reserved_bytes = 0, final_purge_at = CASE WHEN status = 'pending' THEN created_at + interval '24 hours' END WHERE id = ANY($1)";
 
     // $1: pending cutoff, $2: ready cutoff, $3: the bound.
     private const string BacklogSql = """
