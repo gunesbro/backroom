@@ -19,6 +19,9 @@ function required<T>(value: T | null | undefined): T {
   return value;
 }
 
+/** A failure is shown in the row and told again in the polite status, so its text is found more than once. */
+const findFirstText = async (text: string | RegExp) => required((await screen.findAllByText(text))[0]);
+
 const flags = vi.hoisted(() => ({ attachments: true }));
 const saved = vi.hoisted(() => ({ calls: [] as { name: string; url: string }[] }));
 
@@ -748,6 +751,6 @@ describe('Live scan outcomes in the workspace', () => {
     expect(screen.getByText(/Checking…/)).toBeInTheDocument();
     emit(event, { orgId: 'org-1', fileId: 'up-notes.txt', ...extra });
 
-    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(await findFirstText(text)).toBeInTheDocument();
   });
 });

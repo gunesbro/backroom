@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Locale } from '@backroom/i18n';
 import { onSignOut } from '@/shared/sign-out-hooks';
-import { sizeParts } from './format';
+import { sizeParts, sizePartsDown } from './format';
 
 /** What counts toward the organization's file quota (`usedBytes` includes the bytes of uploads not yet completed). */
 export type QuotaUsage = { usedBytes: number; quotaBytes: number };
@@ -14,6 +14,23 @@ const MAX_ORGANIZATIONS = 20;
 // The last usage the server told, per organization, in memory only: never stored, gone on sign-out and on reload.
 const known = new Map<string, QuotaUsage>();
 const listeners = new Set<() => void>();
+// The order of the requests: a start takes a ticket before it is sent, and only the newest answer counts.
+const tickets = new Map<string, number>();
+let lastTicket = 0;
+
+/** Takes the next place in the order of requests (call it before sending a start). */
+export function nextTicket(): number {
+  lastTicket += 1;
+  return lastTicket;
+}
+
+/** A file of `bytes` was deleted: what is remembered goes down by that much (never below zero). */
+export function releaseQuotaBytes(orgId: string, bytes: number): void {
+  const before = known.get(orgId);
+  if (!before) return;
+  noteQuotaUsage(orgId, { ...before, usedBytes: Math.max(0, before.usedBytes - bytes) });
+}
+
 // Registered only while something is remembered, so a sign-out with nothing to forget stays synchronous.
 let stopSignOutHook: (() => void) | undefined;
 
@@ -22,7 +39,10 @@ function changed() {
 }
 
 /** Remembers the usage an upload start (or a refusal) reported; `undefined` means the organization has no quota. */
-export function noteQuotaUsage(orgId: string, usage: QuotaUsage | undefined): void {
+export function noteQuotaUsage(orgId: string, usage: QuotaUsage | undefined, ticket = nextTicket()): void {
+  // An answer to a start older than the last one noted describes an older state: it is ignored.
+  if (ticket < (tickets.get(orgId) ?? 0)) return;
+  tickets.set(orgId, ticket);
   if (!usage) {
     if (known.delete(orgId)) changed();
     return;
@@ -60,6 +80,7 @@ export function parseQuotaUsage(value: unknown): QuotaUsage | undefined {
 /** Forgets everything (sign-out, tests). */
 export function forgetQuotaUsage(): void {
   known.clear();
+  tickets.clear();
   stopSignOutHook?.();
   stopSignOutHook = undefined;
   changed();
@@ -83,22 +104,21 @@ export function useQuotaUsageToShow(orgId: string): QuotaUsage | undefined {
 }
 
 /**
- * The numbers of the usage line, in the locale. Turkish suffixes follow the last vowel of how the size is read: "GB", "MB"
- * and "KB" are read gigabayt, megabayt and kilobayt (back vowel a: "5 GB'ın", "4,3 GB'ı"), only a plain "B" is read
- * "be" (front vowel e: "5 B'in"). The unit decides, never the digits, so every value gets the right suffix.
+ * The numbers of the usage line, in the locale. Every unit is read as a word that ends in the back vowel a (gigabayt,
+ * megabayt, kilobayt, bayt), so the Turkish suffixes are always "ın" and "ı" ("5 GB'ın", "4,3 GB'ı"), whatever the digits.
  */
 export function usageParts(
   usage: QuotaUsage,
   locale: Locale,
 ): { used: string; quota: string; quotaSuffix: string; usedSuffix: string } {
-  const used = sizeParts(usage.usedBytes, locale);
+  const used = sizePartsDown(usage.usedBytes, locale);
   const quota = sizeParts(usage.quotaBytes, locale);
   const text = (part: { key: string; value: string }) =>
     `${part.value} ${part.key === 'sizeBytes' ? 'B' : part.key === 'sizeKb' ? 'KB' : part.key === 'sizeMb' ? 'MB' : 'GB'}`;
   return {
     used: text(used),
     quota: text(quota),
-    quotaSuffix: locale === 'tr' ? (quota.key === 'sizeBytes' ? 'in' : 'ın') : '',
-    usedSuffix: locale === 'tr' ? (used.key === 'sizeBytes' ? 'i' : 'ı') : '',
+    quotaSuffix: locale === 'tr' ? 'ın' : '',
+    usedSuffix: locale === 'tr' ? 'ı' : '',
   };
 }

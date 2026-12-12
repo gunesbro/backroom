@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import type { UploadFailure } from './upload-errors';
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, nameLength, uploadName } from './format';
+import { releaseQuotaBytes } from './quota-usage';
 import type { Attachment, FilesApi } from './types';
+
+/** The longest a retry waits for the delete of the old file, whose reserved bytes the new start would count. */
+const DELETE_WAIT_MS = 3000;
 
 /** What the composer needs to take files: the calls, and where the files are going. Absent: attaching is off. */
 export type ComposerAttachments = {
@@ -28,7 +32,7 @@ export type AddNotice =
   { key: 'tooLarge' | 'empty'; name: string } | { key: 'tooMany' } | { key: 'nameInvalid' };
 
 /** The newest change of a file's state that a screen reader is told: ready or failed. */
-export type Announcement = { ready: boolean; name: string };
+export type Announcement = { ready: boolean; name: string; failure?: UploadFailure | undefined };
 
 type State = {
   items: readonly UploadItem[];
@@ -50,10 +54,13 @@ function reduce(state: State, action: Action): State {
     case 'change': {
       const before = state.items.find((item) => item.key === action.key);
       const status = action.change.status;
+      // A retry clears the old news, so a failure that repeats is announced again.
       const told =
         before && before.status !== status && (status === 'ready' || status === 'failed')
-          ? { ready: status === 'ready', name: before.name }
-          : state.announcement;
+          ? { ready: status === 'ready', name: before.name, failure: action.change.failure }
+          : status === 'uploading' && before?.status === 'failed'
+            ? undefined
+            : state.announcement;
       return {
         ...state,
         announcement: told,
@@ -114,13 +121,19 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
     taken.current = state.items.length;
   }, [state.items.length]);
 
-  const discardUploaded = useCallback((key: string) => {
+  /** Deletes the unattached file of the item (it would be removed in a day; this frees its space). Never rejects. */
+  const discardUploaded = useCallback((key: string, size = 0): Promise<void> => {
     const fileId = fileIds.current.get(key);
     fileIds.current.delete(key);
     files.current.delete(key);
     const current = target.current;
-    // The file is unattached and would be removed in a day; deleting it now frees its space. Best effort.
-    if (fileId && current) void current.api.remove(current.orgId, fileId).catch(() => undefined);
+    if (!fileId || !current) return Promise.resolve();
+    return current.api
+      .remove(current.orgId, fileId)
+      .then(() => {
+        releaseQuotaBytes(current.orgId, size);
+      })
+      .catch(() => undefined);
   }, []);
 
   const start = useCallback((item: UploadItem, file: File) => {
@@ -212,7 +225,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
     (key: string) => {
       running.current.get(key)?.abort();
       running.current.delete(key);
-      discardUploaded(key);
+      void discardUploaded(key, latest.current.items.find((item) => item.key === key)?.size);
       dispatch({ type: 'remove', key });
     },
     [discardUploaded],
@@ -223,9 +236,18 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
       const item = latest.current.items.find((candidate) => candidate.key === key);
       const file = files.current.get(key);
       if (item?.status !== 'failed' || !file) return;
-      discardUploaded(key);
+      const waiting = new AbortController();
+      running.current.set(key, waiting);
+      const deleted = discardUploaded(key, item.size);
       dispatch({ type: 'change', key, change: { status: 'uploading' } });
-      start(item, file);
+      // The old file may still hold reserved bytes: the new start waits for its delete (a short while at most), or a
+      // full quota would refuse it for a reason that is about to be gone. Removing the item meanwhile cancels the retry.
+      void Promise.race([deleted, new Promise<void>((resolve) => setTimeout(resolve, DELETE_WAIT_MS))]).then(
+        () => {
+          if (waiting.signal.aborted) return;
+          start(item, file);
+        },
+      );
     },
     [discardUploaded, start],
   );
@@ -247,7 +269,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
     return () => {
       for (const controller of controllers.values()) controller.abort();
       controllers.clear();
-      for (const key of [...uploaded.keys()]) discardUploaded(key);
+      for (const key of [...uploaded.keys()]) void discardUploaded(key);
     };
   }, [discardUploaded]);
 

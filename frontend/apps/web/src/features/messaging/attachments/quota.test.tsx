@@ -5,12 +5,21 @@ import { ApiError } from '@/shared/http';
 import { runSignOutHooks } from '@/shared/sign-out-hooks';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { Composer } from '../composer';
-import { forgetQuotaUsage, noteQuotaUsage, usageParts } from './quota-usage';
+import { forgetQuotaUsage, nextTicket, noteQuotaUsage, releaseQuotaBytes, usageParts } from './quota-usage';
 import type { FilesApi, StartedUpload } from './types';
+
+const flags = vi.hoisted(() => ({ planLimits: true }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
-  return { config: { ...original.config, planLimitsEnabled: true } };
+  return {
+    config: {
+      ...original.config,
+      get planLimitsEnabled() {
+        return flags.planLimits;
+      },
+    },
+  };
 });
 
 const GB = 1024 ** 3;
@@ -20,6 +29,9 @@ function required<T>(value: T | null | undefined): T {
   if (value === null || value === undefined) throw new Error('Expected a value.');
   return value;
 }
+
+/** A failure is shown in the row and told again in the polite status, so its text is found more than once. */
+const findFirstText = async (text: string | RegExp) => required((await screen.findAllByText(text))[0]);
 
 const started = (fileId: string, usage?: StartedUpload['usage']): StartedUpload => ({
   fileId,
@@ -58,6 +70,7 @@ const choose = (container: HTMLElement, name = 'notes.txt') => {
 };
 
 beforeEach(() => {
+  flags.planLimits = true;
   forgetQuotaUsage();
 });
 afterEach(() => {
@@ -76,7 +89,7 @@ describe('usageParts', () => {
   });
 
   it.each([
-    [900, 'B', 'i', 'in'],
+    [900, 'B', 'ı', 'ın'],
     [900 * 1024, 'KB', 'ı', 'ın'],
     [90 * MB, 'MB', 'ı', 'ın'],
     [9 * GB, 'GB', 'ı', 'ın'],
@@ -86,6 +99,34 @@ describe('usageParts', () => {
     expect(parts.used.endsWith(unit)).toBe(true);
     expect(parts.usedSuffix).toBe(usedSuffix);
     expect(parts.quotaSuffix).toBe(quotaSuffix);
+  });
+
+  it.each([
+    [4.96 * GB, '4.9 GB'],
+    [5 * GB, '5 GB'],
+    [6 * GB, '6 GB'],
+  ])('UsageParts_ForUsed%s_NeverReadsAsMoreThanItIs_%s', (used, text) => {
+    expect(usageParts({ usedBytes: used, quotaBytes: 5 * GB }, 'en')).toMatchObject({
+      used: text,
+      quota: '5 GB',
+    });
+  });
+
+  it('UsageParts_ForTurkishUsedBelowFull_RoundsDownToo', () => {
+    expect(usageParts({ usedBytes: 4.96 * GB, quotaBytes: 5 * GB }, 'tr').used).toBe('4,9 GB');
+  });
+
+  it('Line_AndRefusal_ShowTheSameFiguresAboveALoweredQuota', async () => {
+    const refusal = new ApiError(409, 'files.quota_exceeded', undefined, undefined, {
+      usedBytes: 6 * GB,
+      quotaBytes: 5 * GB,
+    });
+    const { container } = renderComposer(fakeFiles({ start: vi.fn(() => Promise.reject(refusal)) }));
+
+    choose(container);
+
+    expect(await findFirstText(/6 GB of 5 GB is used/)).toBeInTheDocument();
+    expect(screen.getByText('6 GB of 5 GB used')).toBeInTheDocument();
   });
 
   it('UsageParts_InEnglish_HasNoSuffixAndAPointForDecimals', () => {
@@ -190,7 +231,7 @@ describe('A refused upload (409 files.quota_exceeded)', () => {
     choose(container);
 
     expect(
-      await screen.findByText(/There is not enough storage space left: 4\.9 GB of 5 GB is used\./),
+      await findFirstText(/There is not enough storage space left: 4\.9 GB of 5 GB is used\./),
     ).toBeInTheDocument();
     expect(screen.getByText('notes.txt')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeInTheDocument();
@@ -210,7 +251,7 @@ describe('A refused upload (409 files.quota_exceeded)', () => {
     choose(container);
 
     expect(
-      await screen.findByText(/Depolama alanı yetmiyor: 5 GB'ın 4,9 GB'ı kullanılıyor\./),
+      await findFirstText(/Depolama alanı yetmiyor: 5 GB'ın 4,9 GB'ı kullanılıyor\./),
     ).toBeInTheDocument();
   });
 
@@ -221,7 +262,7 @@ describe('A refused upload (409 files.quota_exceeded)', () => {
 
     choose(container);
 
-    expect(await screen.findByText(/no storage space left/)).toBeInTheDocument();
+    expect(await findFirstText(/no storage space left/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 });
@@ -244,7 +285,7 @@ describe('A pending upload that expired', () => {
     choose(container);
 
     expect(
-      await screen.findByText(/The upload took too long and was cancelled\. Try again\./),
+      await findFirstText(/The upload took too long and was cancelled\. Try again\./),
     ).toBeInTheDocument();
     expect(screen.queryByText(/blocked by the security check/)).toBeNull();
 
@@ -253,5 +294,127 @@ describe('A pending upload that expired', () => {
     await screen.findByText(/Ready/);
     expect(start).toHaveBeenCalledTimes(2);
     expect(api.put).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('The remembered usage', () => {
+  it('Note_WhenTheAnswerBelongsToAnOlderStart_IsIgnored', async () => {
+    const older = nextTicket();
+    const newer = nextTicket();
+    noteQuotaUsage('org-1', { usedBytes: 4.5 * GB, quotaBytes: 5 * GB }, newer);
+    noteQuotaUsage('org-1', { usedBytes: 4 * GB, quotaBytes: 5 * GB }, older);
+    renderComposer(fakeFiles());
+
+    expect(await screen.findByText('4.5 GB of 5 GB used')).toBeInTheDocument();
+  });
+
+  it('Release_AfterADelete_LowersTheUsageAndNeverBelowZero', async () => {
+    noteQuotaUsage('org-1', { usedBytes: 4.5 * GB, quotaBytes: 5 * GB });
+    renderComposer(fakeFiles());
+    expect(await screen.findByText('4.5 GB of 5 GB used')).toBeInTheDocument();
+
+    act(() => {
+      releaseQuotaBytes('org-1', 0.6 * GB);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/used$/)).toBeNull();
+    });
+    act(() => {
+      releaseQuotaBytes('org-1', 100 * GB);
+    });
+    noteQuotaUsage('org-1', { usedBytes: 0, quotaBytes: 5 * GB });
+    expect(screen.queryByText(/used$/)).toBeNull();
+  });
+
+  it('Line_WhenPlanLimitsAreOff_StaysHidden', () => {
+    flags.planLimits = false;
+    noteQuotaUsage('org-1', { usedBytes: 5 * GB, quotaBytes: 5 * GB });
+
+    renderComposer(fakeFiles());
+
+    expect(screen.queryByText(/used$/)).toBeNull();
+  });
+});
+
+describe('Retry after a failure', () => {
+  const expiredOnce = () =>
+    vi
+      .fn<FilesApi['complete']>()
+      .mockRejectedValueOnce(new ApiError(404, 'files.not_found'))
+      .mockImplementation((_org, fileId) =>
+        Promise.resolve({ id: fileId, status: 'ready', kind: 'document', size: 5, name: 'x' }),
+      );
+
+  it('Retry_DeletesTheOldFileAndStartsTheNewUploadOnlyAfterTheDeleteSettled', async () => {
+    let settle: () => void = () => undefined;
+    const remove = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const start = vi
+      .fn<FilesApi['start']>()
+      .mockResolvedValueOnce(started('file-1'))
+      .mockResolvedValue(started('file-2'));
+    const { container } = renderComposer(fakeFiles({ start, complete: expiredOnce(), remove }));
+    choose(container);
+    await findFirstText(/took too long/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(remove).toHaveBeenCalledWith('org-1', 'file-1');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      settle();
+      await Promise.resolve();
+    });
+    await screen.findByText(/Ready/);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('Retry_WhenTheItemIsRemovedWhileWaiting_StartsNothing', async () => {
+    const remove = vi.fn(() => new Promise<void>(() => undefined));
+    const start = vi.fn<FilesApi['start']>().mockResolvedValue(started('file-1'));
+    const { container } = renderComposer(fakeFiles({ start, complete: expiredOnce(), remove }));
+    choose(container);
+    await findFirstText(/took too long/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(screen.getByRole('button', { name: /Cancel upload of notes\.txt/ }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('Failure_Announced_NamesTheReasonAndIsClearedOnRetryToBeAnnouncedAgain', async () => {
+    const refusal = new ApiError(409, 'files.quota_exceeded', undefined, undefined, {
+      usedBytes: 4.9 * GB,
+      quotaBytes: 5 * GB,
+    });
+    const { container } = renderComposer(fakeFiles({ start: vi.fn(() => Promise.reject(refusal)) }));
+    const status = () =>
+      screen
+        .getAllByRole('status')
+        .map((node) => node.textContent)
+        .join('|');
+    choose(container);
+    await waitFor(() => {
+      expect(status()).toContain(
+        'notes.txt could not be uploaded. There is not enough storage space left: 4.9 GB of 5 GB is used.',
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(status()).not.toContain('could not be uploaded');
+    await waitFor(() => {
+      expect(status()).toContain('could not be uploaded. There is not enough storage space left');
+    });
   });
 });

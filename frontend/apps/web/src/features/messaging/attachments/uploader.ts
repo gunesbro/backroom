@@ -1,7 +1,7 @@
 import { ApiError } from '@/shared/http';
 import { uploadFailure, type UploadFailure } from './upload-errors';
 import { onFileOutcome, type FileOutcome } from './file-events';
-import { noteQuotaUsage, parseQuotaUsage } from './quota-usage';
+import { nextTicket, noteQuotaUsage, parseQuotaUsage, releaseQuotaBytes } from './quota-usage';
 import type { CompletedFile, FilesApi } from './types';
 
 /** Loaded only when the first file is added: the calls of one upload, from the start to a file that is `ready`. */
@@ -92,6 +92,7 @@ export async function uploadFile({
   onStarted: (fileId: string) => void;
 }): Promise<void> {
   let stopListening: () => void = () => undefined;
+  const ticket = nextTicket();
   try {
     report({ phase: 'uploading' });
     const declared = file.type !== '' ? file.type : OCTET_STREAM;
@@ -111,10 +112,15 @@ export async function uploadFile({
     }
     if (signal.aborted) {
       // Cancelled while the start was on its way: the file exists now and nothing will use it.
-      void api.remove(orgId, started.fileId).catch(() => undefined);
+      void api
+        .remove(orgId, started.fileId)
+        .then(() => {
+          releaseQuotaBytes(orgId, file.size);
+        })
+        .catch(() => undefined);
       return;
     }
-    noteQuotaUsage(orgId, parseQuotaUsage(started.usage));
+    noteQuotaUsage(orgId, parseQuotaUsage(started.usage), ticket);
     onStarted(started.fileId);
     // Listen from here on, so an outcome that comes before the first wait is not missed.
     let heard: (value: FileOutcome) => void = () => undefined;
@@ -144,7 +150,7 @@ export async function uploadFile({
     if (signal.aborted) return;
     // A full quota tells the usage: the line of the composer follows it.
     if (error instanceof ApiError && error.code === 'files.quota_exceeded') {
-      noteQuotaUsage(orgId, parseQuotaUsage(error.extensions));
+      noteQuotaUsage(orgId, parseQuotaUsage(error.extensions), ticket);
     }
     report({ phase: 'failed', failure: uploadFailure(error) });
   } finally {
