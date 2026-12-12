@@ -51,6 +51,8 @@ internal sealed class AddThumbnails : Migration
 
             ALTER TABLE files.files
                 ADD COLUMN thumbnail_attempts smallint NOT NULL DEFAULT 0,
+                -- Attempts given back because storage failed (a bounded count, so an outage that never ends stops being retried).
+                ADD COLUMN thumbnail_refunds smallint NOT NULL DEFAULT 0,
                 ADD COLUMN thumbnail_next_at timestamptz;
 
             -- Ready images due for their thumbnails, oldest first (the thumbnail job).
@@ -62,7 +64,7 @@ internal sealed class AddThumbnails : Migration
             """);
         migrationBuilder.EnableOrganizationRowLevelSecurity(FilesDbContext.Schema, "thumbnails");
         migrationBuilder.OrganizationDataSql(FilesDbContext.Schema, ["files", "thumbnails"], BackfillSql);
-        migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["ready_at", "thumbnail_next_at", "thumbnail_attempts"], ["thumbnail_next_at", "thumbnail_attempts"]);
+        migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["ready_at", "thumbnail_next_at", "thumbnail_attempts", "thumbnail_refunds"], ["thumbnail_next_at", "thumbnail_attempts", "thumbnail_refunds"]);
         migrationBuilder.Sql($"""
             GRANT INSERT (org_id, file_id, width_key, storage_key, width, height) ON files.thumbnails TO {DatabaseRoles.Maintenance};
             GRANT SELECT (file_id) ON files.thumbnails TO {DatabaseRoles.Maintenance};
@@ -74,13 +76,13 @@ internal sealed class AddThumbnails : Migration
     {
         ArgumentNullException.ThrowIfNull(migrationBuilder);
         migrationBuilder.Sql($"""
-            REVOKE SELECT (ready_at, thumbnail_next_at, thumbnail_attempts), UPDATE (thumbnail_next_at, thumbnail_attempts) ON files.files FROM {DatabaseRoles.Maintenance};
+            REVOKE SELECT (ready_at, thumbnail_next_at, thumbnail_attempts, thumbnail_refunds), UPDATE (thumbnail_next_at, thumbnail_attempts, thumbnail_refunds) ON files.files FROM {DatabaseRoles.Maintenance};
             SET LOCAL lock_timeout = '5s';
 
             DROP INDEX files.files_late_purge_idx;
             CREATE INDEX files_late_purge_idx ON files.files (final_purge_at) WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL;
             DROP INDEX files.files_thumbnail_due_idx;
-            ALTER TABLE files.files DROP COLUMN thumbnail_next_at, DROP COLUMN thumbnail_attempts;
+            ALTER TABLE files.files DROP COLUMN thumbnail_next_at, DROP COLUMN thumbnail_attempts, DROP COLUMN thumbnail_refunds;
             DROP TABLE files.thumbnails;
             """);
     }

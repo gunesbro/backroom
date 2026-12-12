@@ -27,8 +27,10 @@ internal interface IThumbnailGenerator
     /// <summary>
     /// Reads only the header: the dimensions, and the memory a decode needs (so the caller can wait for room before it decodes). Nothing is decoded. A source that is not a
     /// supported image, is over <see cref="MaxPixels"/> or has a damaged header is a failure.
+    /// <paramref name="partial"/> says that <paramref name="source"/> is only the start of the file: what is stored after the pixels (the orientation of a WebP) is unknown, so the answer
+    /// covers every possibility (it refuses only what no orientation could accept and estimates the larger need).
     /// </summary>
-    ThumbnailInspection Inspect(ReadOnlyMemory<byte> source);
+    ThumbnailInspection Inspect(ReadOnlyMemory<byte> source, bool partial = false);
 }
 
 /// <summary>One finished thumbnail: the requested width (<see cref="WidthKey"/>), its real size and the WebP bytes.</summary>

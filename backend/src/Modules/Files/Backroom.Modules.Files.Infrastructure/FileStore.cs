@@ -105,7 +105,7 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
         """;
 
     // A separate statement after the update: inside the update a probe would see the snapshot from before a wait on the row lock (a thumbnail the worker committed meanwhile).
-    private const string HasThumbnailsSql = "SELECT file_id FROM files.thumbnails WHERE org_id = $1 AND file_id = ANY($2) AND width_key = 64";
+    internal const string HasThumbnailsSql = "SELECT file_id FROM files.thumbnails WHERE org_id = $1 AND file_id = ANY($2) AND width_key = 64";
 
     // The second delete of a file (final_purge_at; $3 is the time it leaves): a file that may still receive an upload (it leaves within 24 hours of its creation) or a thumbnail object
     // (an image without thumbnail rows: the worker may be writing them as it leaves; its background work ends well within the hour, ThumbnailJob.WorkTimeout) is purged a second time later.
