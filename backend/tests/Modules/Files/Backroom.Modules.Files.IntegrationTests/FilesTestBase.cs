@@ -101,6 +101,7 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
         builder.Services.AddMessaging();
         builder.Services.AddMessagingEndpoints();
         builder.Services.AddFiles().BindConfiguration("Files:Storage");
+        ConfigureServicesAfterModules(builder.Services);
         // Development would throw on a bad query string before the filters; production answers through them.
         builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = false);
 
@@ -128,6 +129,11 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
 
     /// <summary>Lets a test class replace services (such as the clock) before the modules add theirs.</summary>
     protected virtual void ConfigureServices(IServiceCollection services)
+    {
+    }
+
+    /// <summary>Lets a test class wrap services that the modules registered (the last registration wins, so a wrapper has to come after them).</summary>
+    protected virtual void ConfigureServicesAfterModules(IServiceCollection services)
     {
     }
 
