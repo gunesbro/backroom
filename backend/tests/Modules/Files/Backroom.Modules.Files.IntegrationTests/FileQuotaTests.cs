@@ -458,40 +458,6 @@ public sealed class FileQuotaTests : AttachmentPlanTestBase
         (await InOrganizationResultAsync(org, services => services.GetRequiredService<IOrganizationFileUsage>().GetCountedBytesAsync(CancellationToken))).Should().Be(0L);
     }
 
-    [Fact]
-    public async Task UploadStart_ReportsItsDurationWithTheReservationAsync()
-    {
-        var org = await ProvisionForAsync(Alice);
-        var channel = await CreateChannelAsync(org, Alice);
-        Limits.Set(org, null, 10_000_000_000);
-        (await GetAsync($"/api/v1/orgs/{org}", Alice)).Dispose();
-        (await StartRawAsync(org, channel, 10)).Dispose(); // warm up
-        var timings = new List<double>();
-        for (var run = 0; run < 25; run++)
-        {
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            using var response = await StartRawAsync(org, channel, 10);
-            watch.Stop();
-            response.StatusCode.Should().Be(HttpStatusCode.Created);
-            timings.Add(watch.Elapsed.TotalMilliseconds);
-        }
-
-        var reserve = new List<double>();
-        for (var run = 0; run < 200; run++)
-        {
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            await InOrganizationAsync(org, services => services.GetRequiredService<IFileQuotaStore>().TryReserveAsync(org, 10, 10_000_000_000, CancellationToken));
-            watch.Stop();
-            reserve.Add(watch.Elapsed.TotalMilliseconds);
-        }
-
-        timings.Sort();
-        reserve.Sort();
-        File.AppendAllText(Path.Combine(Path.GetTempPath(), "file-quota-perf.txt"),
-            $"upload start with reservation (HTTP, in process, quota set): p50 {timings[12]:F1} ms, p95 {timings[23]:F1} ms, max {timings[^1]:F1} ms; " +
-            $"reservation transaction alone (begin, upsert, conditional update, commit): p50 {reserve[100]:F2} ms, p95 {reserve[190]:F2} ms" + Environment.NewLine);
-    }
-
     private Task<HttpResponseMessage> StartRawAsync(Guid org, Guid channel, long size) =>
         StartUploadAsync(org, Alice, new { conversationId = channel, name = "f.png", size, contentType = "image/png" });
 

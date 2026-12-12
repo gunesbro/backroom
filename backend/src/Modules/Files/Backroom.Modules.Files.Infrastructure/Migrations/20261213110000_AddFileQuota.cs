@@ -63,6 +63,8 @@ internal sealed class AddFileQuota : Migration
             """);
         migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "files", ["reserved_bytes"], ["reserved_bytes"]);
         migrationBuilder.GrantMaintenanceColumns(FilesDbContext.Schema, "org_usage", ["org_id", "used_bytes", "reserved_bytes"], ["used_bytes", "reserved_bytes"]);
+        // A job that finds a counter row missing recreates it from the files (QuotaCounters).
+        migrationBuilder.Sql($"GRANT INSERT (org_id, used_bytes, reserved_bytes) ON files.org_usage TO {DatabaseRoles.Maintenance};");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

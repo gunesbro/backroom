@@ -61,14 +61,12 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
 
     private const string ReadyKeptSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status IN ('ready', 'attached')";
 
-    // A rejected file leaves the used bytes in the same statement (flow 12, "File quota"): the update finds a scanning file once, however often the outcome is applied.
-    private const string RejectSql = """
-        WITH rejected AS (
-            UPDATE files.files SET status = 'rejected' WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, size),
-        usage AS (
-            UPDATE files.org_usage u SET used_bytes = u.used_bytes - rejected.size FROM rejected WHERE u.org_id = rejected.org_id RETURNING 1)
-        SELECT org_id, uploader_account_id FROM rejected
-        """;
+    // Rejections of a batch are applied together (RejectAsync): the files are locked first, in id order, then the counters of the organizations they belong to
+    // in org_id order, then each counter is updated once (QuotaCounters). A rejected file leaves the used bytes; the update finds a scanning file once, however
+    // often the outcome is applied.
+    private const string RejectClaimSql = "SELECT id, org_id, uploader_account_id, size FROM files.files WHERE id = ANY($1) AND status = 'scanning' ORDER BY id FOR UPDATE";
+
+    private const string RejectSql = "UPDATE files.files SET status = 'rejected' WHERE id = ANY($1)";
 
     private const string RejectedSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status = 'rejected'";
 
@@ -147,10 +145,12 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
 
         try
         {
-            foreach (var outcome in applied)
+            foreach (var outcome in applied.Where(outcome => outcome.Kind != OutcomeKind.Rejected))
             {
                 await ApplyAsync(connection, transaction, outcome, now, rejected, ready, cancellationToken);
             }
+
+            await RejectAsync(connection, transaction, applied.Where(outcome => outcome.Kind == OutcomeKind.Rejected).ToList(), rejected, cancellationToken);
         }
         catch
         {
@@ -358,6 +358,43 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         }
     }
 
+    private async Task RejectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<Outcome> outcomes, List<FileRejectedPayload> rejected, CancellationToken cancellationToken)
+    {
+        if (outcomes.Count == 0)
+        {
+            return;
+        }
+
+        var reasons = outcomes.GroupBy(outcome => outcome.Id).ToDictionary(group => group.Key, group => group.First().Reason);
+        var locked = new List<(Guid Id, Guid OrgId, Guid Uploader, long Size)>();
+        await using (var claim = new NpgsqlCommand(RejectClaimSql, connection, transaction))
+        {
+            claim.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. reasons.Keys] });
+            await using var reader = await claim.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                locked.Add((reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetInt64(3)));
+            }
+        }
+
+        if (locked.Count == 0)
+        {
+            return;
+        }
+
+        await using (var reject = new NpgsqlCommand(RejectSql, connection, transaction))
+        {
+            reject.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. locked.Select(file => file.Id)] });
+            await reject.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await QuotaCounters.ApplyAsync(connection, transaction, locked.Select(file => new QuotaDelta(file.OrgId, -file.Size, 0)), JobName, _logger, cancellationToken);
+        foreach (var file in locked)
+        {
+            rejected.Add(new FileRejectedPayload(file.OrgId, file.Uploader, file.Id, reasons[file.Id] ?? FileRejectedPayload.ScanFailed));
+        }
+    }
+
     private static async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Outcome outcome, DateTimeOffset now, List<FileRejectedPayload> rejected, List<FileReadyPayload> ready, CancellationToken cancellationToken)
     {
         switch (outcome.Kind)
@@ -371,18 +408,6 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
                     if (await reader.ReadAsync(cancellationToken))
                     {
                         ready.Add(new FileReadyPayload(reader.GetGuid(0), reader.GetGuid(1), outcome.Id, FileReadyPayload.Ready, reader.GetString(2)));
-                    }
-                }
-
-                break;
-            case OutcomeKind.Rejected:
-                await using (var command = new NpgsqlCommand(RejectSql, connection, transaction))
-                {
-                    command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
-                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                    if (await reader.ReadAsync(cancellationToken))
-                    {
-                        rejected.Add(new FileRejectedPayload(reader.GetGuid(0), reader.GetGuid(1), outcome.Id, outcome.Reason ?? FileRejectedPayload.ScanFailed));
                     }
                 }
 
