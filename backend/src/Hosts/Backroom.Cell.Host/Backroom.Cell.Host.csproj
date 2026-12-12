@@ -22,4 +22,11 @@
     <InternalsVisibleTo Include="Backroom.Cell.Host.UnitTests" />
   </ItemGroup>
 
+  <!-- SkiaSharp's Windows runtimes ship about 290 MB of native debug symbols (libSkiaSharp.pdb, per architecture); they are not copied to the build or the publish output. -->
+  <Target Name="ExcludeSkiaSharpSymbols" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)" Condition="'%(Filename)%(Extension)' == 'libSkiaSharp.pdb'" />
+    </ItemGroup>
+  </Target>
+
 </Project>

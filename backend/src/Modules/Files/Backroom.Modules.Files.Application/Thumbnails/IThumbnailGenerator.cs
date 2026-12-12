@@ -9,6 +9,12 @@ internal interface IThumbnailGenerator
     /// <summary>The most pixels an image may have (50 megapixels).</summary>
     public const long MaxPixels = 50_000_000;
 
+    /// <summary>The tallest the largest (360 wide) thumbnail may be, in pixels; a taller one (an extremely narrow image) gets no thumbnail, decided from the header.</summary>
+    public const int MaxThumbnailHeight = 4096;
+
+    /// <summary>The most memory one decode may need (the estimate of <see cref="ThumbnailInspection.DecodeBytes"/>); an image that needs more gets no thumbnail.</summary>
+    public const long MaxDecodeBytes = 512L * 1024 * 1024;
+
     /// <summary>The most bytes of source an image may have; larger objects get no thumbnail.</summary>
     public const long MaxSourceBytes = 50L * 1024 * 1024;
 

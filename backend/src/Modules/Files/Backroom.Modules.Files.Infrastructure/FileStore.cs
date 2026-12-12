@@ -98,10 +98,21 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
 
     // One conditional statement: only ready files of the uploader, uploaded to the message's conversation (or its thread's parent). A concurrent attach
     // of the same file by another message waits on the row lock and then no longer finds it ready, so a file is attached at most once.
-    private const string AttachSql = $"""
+    private const string AttachSql = """
         UPDATE files.files f SET status = 'attached', message_id = $4
         WHERE f.org_id = $1 AND f.id = ANY($5) AND f.uploader_account_id = $2 AND f.conversation_id = ANY($3) AND f.status = 'ready'
-        RETURNING f.id, f.name, f.size, f.kind, {HasThumbnailSql}
+        RETURNING f.id, f.name, f.size, f.kind
+        """;
+
+    // A separate statement after the update: inside the update a probe would see the snapshot from before a wait on the row lock (a thumbnail the worker committed meanwhile).
+    private const string HasThumbnailsSql = "SELECT file_id FROM files.thumbnails WHERE org_id = $1 AND file_id = ANY($2) AND width_key = 64";
+
+    // The second delete of a file (final_purge_at; $3 is the time it leaves): a file that may still receive an upload (it leaves within 24 hours of its creation) or a thumbnail object
+    // (an image without thumbnail rows: the worker may be writing them as it leaves; its background work ends well within the hour, ThumbnailJob.WorkTimeout) is purged a second time later.
+    private const string LatePurgeSql = """
+        CASE WHEN f.kind = 'image' AND f.ready_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM files.thumbnails t WHERE t.org_id = f.org_id AND t.file_id = f.id)
+             THEN greatest($3 + interval '1 hour', CASE WHEN $3 < f.created_at + interval '24 hours' THEN f.created_at + interval '24 hours' END)
+             WHEN $3 < f.created_at + interval '24 hours' THEN f.created_at + interval '24 hours' END
         """;
 
     private const string DescribeSql = $"""
@@ -113,18 +124,18 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
     private const string FindThumbnailSql = "SELECT storage_key FROM files.thumbnails WHERE org_id = $1 AND file_id = $2 AND width_key = $3";
 
     // The files of a deleted message (only attached files are counted as used; the update finds each once): their sizes leave the used bytes afterwards.
-    private const string ReleaseSql = """
-        UPDATE files.files SET status = 'deleted', deleted_at = $3, reserved_bytes = 0,
-            final_purge_at = CASE WHEN $3 < created_at + interval '24 hours' THEN created_at + interval '24 hours' END
-        WHERE org_id = $1 AND message_id = $2 AND status = 'attached'
-        RETURNING size
+    private const string ReleaseSql = $"""
+        UPDATE files.files f SET status = 'deleted', deleted_at = $3, reserved_bytes = 0,
+            final_purge_at = {LatePurgeSql}
+        WHERE f.org_id = $1 AND f.message_id = $2 AND f.status = 'attached'
+        RETURNING f.size
         """;
 
     // The inner select locks the row, the update finds the file once; what it held (reserved bytes of a pending upload, used bytes of any other counted
     // state) is freed afterwards.
-    private const string MarkDeletedSql = """
+    private const string MarkDeletedSql = $"""
         UPDATE files.files f SET status = 'deleted', deleted_at = $3, reserved_bytes = 0,
-            final_purge_at = CASE WHEN $3 < f.created_at + interval '24 hours' THEN f.created_at + interval '24 hours' END
+            final_purge_at = {LatePurgeSql}
         FROM (SELECT id, status, size FROM files.files WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'scanning', 'ready', 'attached') FOR UPDATE) old
         WHERE f.org_id = $1 AND f.id = old.id
         RETURNING f.message_id, old.status, old.size
@@ -143,10 +154,28 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            attached.Add(new FileAttachment(reader.GetGuid(0), reader.GetString(1), reader.GetInt64(2), ParseKind(reader.GetString(3)), reader.GetBoolean(4)));
+            attached.Add(new FileAttachment(reader.GetGuid(0), reader.GetString(1), reader.GetInt64(2), ParseKind(reader.GetString(3)), false));
         }
 
-        return attached;
+        await reader.DisposeAsync();
+        if (attached.Count == 0)
+        {
+            return attached;
+        }
+
+        await using var probe = new NpgsqlCommand(HasThumbnailsSql, session.Connection, session.Transaction);
+        probe.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        probe.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. attached.Select(file => file.FileId)] });
+        var withThumbnails = new HashSet<Guid>();
+        await using (var probeReader = await probe.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await probeReader.ReadAsync(cancellationToken))
+            {
+                withThumbnails.Add(probeReader.GetGuid(0));
+            }
+        }
+
+        return [.. attached.Select(file => withThumbnails.Contains(file.FileId) ? file with { HasThumbnail = true } : file)];
     }
 
     public async Task<string?> FindThumbnailKeyAsync(Guid organizationId, Guid fileId, int width, CancellationToken cancellationToken)

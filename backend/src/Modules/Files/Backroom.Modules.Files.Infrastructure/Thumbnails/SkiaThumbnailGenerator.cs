@@ -18,9 +18,84 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
 {
     private const int Quality = 80;
 
+    // Bytes the decoder, the resized copies and the encoder hold besides the pixels.
+    private const long DecodeOverheadBytes = 8L * 1024 * 1024;
+
+    private static readonly SKColorSpace s_srgb = SKColorSpace.CreateSrgb();
+
+    // The thumbnails are always sRGB: a source in another colour space (Display P3, an ICC profile) is converted while it is decoded, so its colours are right and no profile is needed.
+    private static SKImageInfo Info(int width, int height) => new(width, height, SKColorType.Rgba8888, SKAlphaType.Premul, s_srgb);
+
+    // Reads the frame header of a JPEG: a progressive one (or one whose header is not in the bytes we have) is assumed to need the coefficients of all samples, two bytes each.
+    private static long JpegSampleBytes(ReadOnlySpan<byte> data, long width, long height)
+    {
+        var position = 2;
+        while (position + 4 <= data.Length)
+        {
+            if (data[position] != 0xFF)
+            {
+                break;
+            }
+
+            var marker = data[position + 1];
+            if (marker == 0xFF)
+            {
+                position++;
+                continue;
+            }
+
+            if (marker is 0x01 or (>= 0xD0 and <= 0xD8))
+            {
+                position += 2;
+                continue;
+            }
+
+            var length = (data[position + 2] << 8) | data[position + 3];
+            if (marker is >= 0xC0 and <= 0xCF and not (0xC4 or 0xC8 or 0xCC))
+            {
+                if (position + 10 > data.Length)
+                {
+                    break;
+                }
+
+                var progressive = marker is 0xC2 or 0xC6 or 0xCA or 0xCE;
+                return progressive ? width * height * data[position + 9] * 2 : 0;
+            }
+
+            position += 2 + length;
+        }
+
+        return width * height * 3 * 2;
+    }
+
+    // A WebP file is a list of chunks; "VP8 " is lossy, "VP8L" lossless. Anything else (an animation, no chunk found) is treated as lossless, the larger case.
+    private static bool IsLossyWebp(ReadOnlySpan<byte> data)
+    {
+        var position = 12;
+        for (var chunk = 0; chunk < 16 && position + 8 <= data.Length; chunk++)
+        {
+            var tag = data.Slice(position, 4);
+            if (tag.SequenceEqual("VP8 "u8))
+            {
+                return true;
+            }
+
+            if (tag.SequenceEqual("VP8L"u8) || tag.SequenceEqual("ANMF"u8))
+            {
+                return false;
+            }
+
+            var size = (long)data[position + 4] | ((long)data[position + 5] << 8) | ((long)data[position + 6] << 16) | ((long)data[position + 7] << 24);
+            position = (int)Math.Min(int.MaxValue, position + 8 + size + (size & 1));
+        }
+
+        return false;
+    }
+
     public ThumbnailInspection Inspect(ReadOnlyMemory<byte> source)
     {
-        if (!IsRaster(source.Span))
+        var family = FileSignatures.Detect(source.Span);
+        if (family is not (ContentFamily.Png or ContentFamily.Jpeg or ContentFamily.Gif or ContentFamily.WebP))
         {
             return ThumbnailInspection.Failed(ThumbnailFailure.Unsupported);
         }
@@ -32,7 +107,15 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
             return ThumbnailInspection.Failed(ThumbnailFailure.Corrupt);
         }
 
-        if (codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Gif or SKEncodedImageFormat.Webp))
+        // The decoder must agree with the signature that was sniffed.
+        var expected = family switch
+        {
+            ContentFamily.Png => SKEncodedImageFormat.Png,
+            ContentFamily.Jpeg => SKEncodedImageFormat.Jpeg,
+            ContentFamily.Gif => SKEncodedImageFormat.Gif,
+            _ => SKEncodedImageFormat.Webp,
+        };
+        if (codec.EncodedFormat != expected)
         {
             return ThumbnailInspection.Failed(ThumbnailFailure.Unsupported);
         }
@@ -44,9 +127,34 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
             return ThumbnailInspection.Failed(ThumbnailFailure.TooLarge, width, height);
         }
 
+        // The largest thumbnail, as the viewer sees it: refused before any pixel is decoded when it would be taller than the cap (a 360 x 138800 image has no useful thumbnail and its
+        // encode would exceed what WebP can hold).
+        var swapped = SwapsAxes(codec.EncodedOrigin);
+        var orientedWidth = swapped ? height : width;
+        var orientedHeight = swapped ? width : height;
+        var outputWidth = Math.Min(ThumbnailSizes.All[^1], orientedWidth);
+        if (Math.Round((double)orientedHeight * outputWidth / orientedWidth) > IThumbnailGenerator.MaxThumbnailHeight)
+        {
+            return ThumbnailInspection.Failed(ThumbnailFailure.TooLarge, width, height);
+        }
+
         var scaled = DecodeSize(codec, ThumbnailSizes.All[^1]);
-        // The decoded bitmap plus the resized copies (small).
-        return new ThumbnailInspection(width, height, (long)scaled.Width * scaled.Height * 4 + (1L << 20), null);
+        var decoded = (long)scaled.Width * scaled.Height * 4;
+        var bytes = family switch
+        {
+            // The decoder keeps rows and a working copy of the image (measured 1.3 times the pixels).
+            ContentFamily.Png => decoded + decoded / 2,
+            // A baseline JPEG is decoded in small strips at the reduced scale; a progressive one keeps the coefficients of the whole image (two bytes per sample) first.
+            ContentFamily.Jpeg => JpegSampleBytes(source.Span, width, height) + decoded,
+            // GIF is decoded at full size whatever the thumbnail needs (measured: the frame, plus the output).
+            ContentFamily.Gif => (width * height * 4) + decoded,
+            // A lossless WebP is decoded into a full-size buffer before it is scaled.
+            _ => (IsLossyWebp(source.Span) ? 0 : width * height * 4) + decoded,
+        };
+        bytes += DecodeOverheadBytes;
+        return bytes > IThumbnailGenerator.MaxDecodeBytes
+            ? ThumbnailInspection.Failed(ThumbnailFailure.TooLarge, width, height)
+            : new ThumbnailInspection(width, height, bytes, null);
     }
 
     public ThumbnailResult Generate(ReadOnlyMemory<byte> source)
@@ -67,7 +175,7 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
 
         var origin = codec.EncodedOrigin;
         var scaled = DecodeSize(codec, ThumbnailSizes.All[^1]);
-        using var decoded = new SKBitmap(new SKImageInfo(scaled.Width, scaled.Height, SKColorType.Rgba8888, SKAlphaType.Premul));
+        using var decoded = new SKBitmap(Info(scaled.Width, scaled.Height));
         // The first frame only. Anything but a complete decode (damaged or cut-off data) is a failure, never a half image.
         if (codec.GetPixels(decoded.Info, decoded.GetPixels()) != SKCodecResult.Success)
         {
@@ -93,7 +201,7 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
                 var storedHeight = swapped ? targetWidth : targetHeight;
                 var resized = storedWidth == from.Width && storedHeight == from.Height
                     ? from.Copy()
-                    : from.Resize(new SKImageInfo(storedWidth, storedHeight, SKColorType.Rgba8888, SKAlphaType.Premul), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+                    : from.Resize(Info(storedWidth, storedHeight), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
                 if (resized is null)
                 {
                     return ThumbnailResult.Failed(ThumbnailFailure.Corrupt, pixels);
@@ -102,8 +210,9 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
                 previous?.Dispose();
                 previous = resized;
                 using var upright = Orient(resized, origin, targetWidth, targetHeight);
-                using var image = SKImage.FromBitmap(upright);
-                using var encoded = image.Encode(SKEncodedImageFormat.Webp, Quality);
+                // The pixels are sRGB; they are encoded without a colour space attached, so the encoder writes no profile (WebP without one means sRGB).
+                using var pixmap = new SKPixmap(new SKImageInfo(upright.Width, upright.Height, SKColorType.Rgba8888, SKAlphaType.Premul), upright.GetPixels(), upright.RowBytes);
+                using var encoded = pixmap.Encode(SKEncodedImageFormat.Webp, Quality);
                 if (encoded is null)
                 {
                     return ThumbnailResult.Failed(ThumbnailFailure.Corrupt, pixels);
@@ -120,9 +229,6 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
         thumbnails.Sort((left, right) => left.WidthKey.CompareTo(right.WidthKey));
         return ThumbnailResult.Success(thumbnails, pixels);
     }
-
-    private static bool IsRaster(ReadOnlySpan<byte> head) =>
-        FileSignatures.Detect(head) is ContentFamily.Png or ContentFamily.Jpeg or ContentFamily.Gif or ContentFamily.WebP;
 
     // The smallest size the codec can decode to that is at least as wide as the target (JPEG: eighths, WebP: any), or the full size. A codec may round its
     // scale down, so the scale is raised until the result is wide enough; a thumbnail is never made from fewer pixels than it shows.
@@ -176,7 +282,7 @@ internal sealed class SkiaThumbnailGenerator : IThumbnailGenerator
             SKEncodedOrigin.LeftBottom => Matrix(0, 1, 0, -1, 0, height),
             _ => SKMatrix.Identity,
         };
-        var upright = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
+        var upright = new SKBitmap(Info(width, height));
         using var canvas = new SKCanvas(upright);
         canvas.Clear(SKColors.Transparent);
         canvas.SetMatrix(matrix);

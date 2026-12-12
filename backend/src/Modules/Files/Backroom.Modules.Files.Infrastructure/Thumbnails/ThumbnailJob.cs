@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Numerics;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
@@ -12,19 +13,26 @@ namespace Backroom.Modules.Files.Infrastructure.Thumbnails;
 /// <summary>
 /// Makes the thumbnails of ready images (docs/contracts/phase-2.md, flow 6, step 3 and "Server details (step 25, thumbnails)"; docs/adr/0010). The scan job sets <c>thumbnail_next_at</c> when a clean image becomes
 /// <c>ready</c>; this job claims the due ones (<c>files_thumbnail_due_idx</c>, <c>FOR UPDATE SKIP LOCKED</c>) and, like the scan job, holds no database connection while it works: the claim
-/// moves <c>thumbnail_next_at</c> ahead by a backoff (2 minutes, doubling) and counts the attempt (the third claim clears it, so a file is tried three times at most), the images are read
-/// from storage (at most <see cref="IThumbnailGenerator.MaxSourceBytes"/>), decoded and re-encoded in the background (at most <see cref="Concurrency"/> at a time, and together within
-/// <see cref="MemoryBudgetBytes"/> of decoded pixels, <see cref="MemoryBudget"/>), and each outcome is applied by a later run in the runner's transaction.
+/// moves <c>thumbnail_next_at</c> ahead by a backoff (2 minutes, doubling) and counts the attempt (the third claim clears it, so a file is tried three times at most). The work starts only after the
+/// claim's transaction committed (<see cref="IMaintenanceAfterCommit"/>), so a crash of the process in a decode cannot roll the claim back and repeat for ever.
 /// <para>
-/// Applying a finished set of thumbnails is the step that cannot race with a delete: the job locks the file's row (<c>FOR UPDATE</c>; a delete, an expiry and the scan job's updates take the
-/// same lock), checks that the file is still <c>ready</c> or <c>attached</c>, and only then writes the two objects and their rows, in that transaction. A file deleted meanwhile finds nothing
-/// written (the bytes are dropped); a delete that comes after finds the rows and the objects, and the purge removes both. A crash between the write and the commit leaves objects under keys
-/// that depend only on the file (<see cref="ThumbnailSizes.Key"/>), which the next try overwrites or the purge deletes with the file. Images that cannot have thumbnails (damaged, over 50 megapixels,
-/// not decodable) are final: the file stays usable, <c>thumbnail_next_at</c> is cleared and nothing is retried; a failed storage read or write is retried by the backoff. A failure never touches the
-/// file's status. The role reads no name, type or account. Logs and spans carry ids, sizes and result codes only.
+/// The work of one file runs in the background, with no transaction and no row lock, and ends within <see cref="WorkTimeout"/>: it reads the object from storage (at most
+/// <see cref="IThumbnailGenerator.MaxSourceBytes"/>), decodes and re-encodes it (at most <see cref="Concurrency"/> at a time, and together within <see cref="MemoryBudgetBytes"/>: one
+/// <see cref="MemoryBudget"/> lease covers the source buffer and the decode from the read to the end of the encode), writes the two objects, and queues an outcome. A decode is native code that
+/// cannot be cancelled: the time limit stops the waiting, the read and the writes, not a decode that has started (its size is bounded by the header checks instead).
+/// </para>
+/// <para>
+/// A later run applies the outcomes in one short transaction: it locks the files' rows in id order with <c>SKIP LOCKED</c> (it never waits for a delete or an attach, so there is no deadlock and
+/// no storage call under a lock), checks that each file is still <c>ready</c> or <c>attached</c> and only then inserts the rows and clears the queue. A file that left meanwhile has its two
+/// objects deleted after the commit; if that fails, or the process dies between the write and the commit, the second purge of the file removes them: a file that leaves while its thumbnails may be
+/// written (a ready image without thumbnail rows) gets <c>final_purge_at</c> an hour after it left, which is later than <see cref="WorkTimeout"/> plus the grace of the first purge. The keys depend only
+/// on the file (<see cref="ThumbnailSizes.Key"/>), so a repeated write overwrites. Images that cannot have thumbnails (damaged, over 50 megapixels, too tall, not decodable) are final: the file stays
+/// usable, <c>thumbnail_next_at</c> is cleared and nothing is retried. A failed read is retried by the claim's backoff and uses an attempt; a failed write is a storage problem, not the image's: it gives
+/// the attempt back (for a file younger than a day, so the retries stay bounded). One failing file never affects the others. A failure never touches the file's status. The role reads no name, type or
+/// account. Logs and spans carry ids, sizes and result codes only.
 /// </para>
 /// </summary>
-internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklog, IDisposable
+internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklog, IMaintenanceAfterCommit, IDisposable
 {
     public const string JobName = "files.thumbnails";
 
@@ -34,24 +42,33 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
     /// <summary>Attempts a file gets (claims) before it is left without thumbnails.</summary>
     public const int MaxAttempts = 3;
 
-    /// <summary>What the decodes that run together may hold: the sources and the decoded pixels (a 50 megapixel PNG alone needs about 250 MiB).</summary>
+    /// <summary>What the decodes that run together may hold: the source buffers and the estimate of the decode (<see cref="ThumbnailInspection.DecodeBytes"/>). One request over it runs alone.</summary>
     public const long MemoryBudgetBytes = 320L * 1024 * 1024;
+
+    /// <summary>The most one file's whole background work may take, from its claim to its last write.</summary>
+    public static readonly TimeSpan WorkTimeout = TimeSpan.FromMinutes(10);
 
     /// <summary>The most a read of the source may take.</summary>
     public static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(60);
 
-    /// <summary>The most one outcome may take to write its two small objects.</summary>
+    /// <summary>The most one write of a thumbnail may take.</summary>
     public static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>A write that fails gives the attempt back only for files younger than this.</summary>
+    public static readonly TimeSpan RefundWindow = TimeSpan.FromDays(1);
 
     private const int ClaimLimit = 4;
 
     private const int ApplyLimit = 8;
 
-    /// <summary>How often a finished outcome is applied again after a failed run before it is dropped.</summary>
-    private const int MaxApplies = 3;
+    /// <summary>How often an outcome is applied again (after a failed run or a locked row) before it is dropped; the claim's backoff makes the file come back later.</summary>
+    private const int MaxApplies = 5;
+
+    /// <summary>The first bytes of an object that are read to inspect the header before the room for the whole decode is reserved.</summary>
+    private const int PrefixBytes = 256 * 1024;
 
     // $1: now, $2: limit, $3: attempts allowed. The backoff is 2 minutes doubled for every earlier attempt; the last allowed claim clears the time.
-    private const string ClaimSql = """
+    internal const string ClaimSql = """
         WITH due AS MATERIALIZED (
             SELECT id FROM files.files
             WHERE thumbnail_next_at <= $1 AND status IN ('ready', 'attached')
@@ -66,7 +83,8 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         RETURNING f.id, f.org_id, f.storage_key, f.size, f.thumbnail_attempts
         """;
 
-    private const string LockSql = "SELECT status FROM files.files WHERE id = $1 FOR UPDATE";
+    // In id order, never waiting: a row that someone else holds is applied in a later run.
+    private const string LockSql = "SELECT id, status FROM files.files WHERE id = ANY($1) ORDER BY id FOR UPDATE SKIP LOCKED";
 
     private const string InsertSql = """
         INSERT INTO files.thumbnails (org_id, file_id, width_key, storage_key, width, height)
@@ -75,6 +93,13 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         """;
 
     private const string DoneSql = "UPDATE files.files SET thumbnail_next_at = NULL WHERE id = $1";
+
+    // $1: the file, $2: now, $3: the oldest ready_at that still gets a refund.
+    private const string RefundSql = """
+        UPDATE files.files
+        SET thumbnail_attempts = greatest(thumbnail_attempts - 1, 0), thumbnail_next_at = $2 + interval '2 minutes'
+        WHERE id = $1 AND ready_at > $3
+        """;
 
     // $1: the bound, $2: now. Claimed files have their time moved ahead, so this is the files nobody works on yet.
     private const string BacklogSql = """
@@ -90,6 +115,12 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
     private readonly SemaphoreSlim _slots = new(Concurrency, Concurrency);
     private readonly ConcurrentQueue<Outcome> _outcomes = new();
     private readonly CancellationTokenSource _stop = new();
+
+    // State of the run in progress. The runner runs one batch at a time; a batch that did not commit leaves these behind and the next one starts by undoing them.
+    private readonly List<Outcome> _applying = [];
+    private readonly List<Outcome> _skipped = [];
+    private readonly List<Claim> _starting = [];
+    private readonly List<(Guid OrganizationId, string StorageKey)> _orphans = [];
     private int _inFlight;
 
     public ThumbnailJob(IFileStorageProvider storageProvider, IThumbnailGenerator generator, TimeProvider timeProvider, ILogger<ThumbnailJob> logger)
@@ -102,18 +133,18 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
 
     private enum OutcomeKind
     {
-        /// <summary>Thumbnails to write.</summary>
-        Done,
+        /// <summary>The thumbnails are written; their rows are to be inserted.</summary>
+        Stored,
 
         /// <summary>The image cannot have thumbnails, whatever is tried: the file is left without.</summary>
         Final,
 
-        /// <summary>Storage or an unexpected error: nothing changes, the claim's backoff decides when it is tried again.</summary>
-        Retry,
+        /// <summary>Storage refused a write: the attempt is given back.</summary>
+        StorageFailed,
     }
 
     /// <summary>Claims being worked on or finished and not yet applied (for tests that run the job until it is idle).</summary>
-    internal int PendingWork => Volatile.Read(ref _inFlight) + _outcomes.Count;
+    internal int PendingWork => Volatile.Read(ref _inFlight) + _outcomes.Count + _starting.Count + _applying.Count + _skipped.Count;
 
     /// <summary>Finished work waiting to be applied (for tests).</summary>
     internal int OutcomesReady => _outcomes.Count;
@@ -130,33 +161,19 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
     public async Task<int> RunBatchAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        var applied = new List<Outcome>();
-        while (applied.Count < ApplyLimit && _outcomes.TryDequeue(out var outcome))
+        UndoUncommittedBatch();
+        while (_applying.Count < ApplyLimit && _outcomes.TryDequeue(out var outcome))
         {
-            applied.Add(outcome);
+            _applying.Add(outcome);
         }
 
-        for (var index = 0; index < applied.Count; index++)
+        if (_applying.Count > 0)
         {
-            try
-            {
-                await ApplyAsync(connection, transaction, applied[index], cancellationToken);
-            }
-            catch
-            {
-                // The runner rolls back this run, so every outcome of it is applied again at the next run (the writes are repeatable). An outcome that failed MaxApplies times is dropped: its claim backoff makes the job try again later.
-                foreach (var again in applied.Where(o => o.Applies + 1 < MaxApplies))
-                {
-                    _outcomes.Enqueue(again with { Applies = again.Applies + 1 });
-                }
-
-                throw;
-            }
+            await ApplyAsync(connection, transaction, cancellationToken);
         }
 
         var now = _timeProvider.GetUtcNow();
         var capacity = ClaimLimit - Volatile.Read(ref _inFlight) - _outcomes.Count;
-        var claims = new List<Claim>();
         if (capacity > 0)
         {
             await using var command = new NpgsqlCommand(ClaimSql, connection, transaction);
@@ -166,17 +183,36 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                claims.Add(new Claim(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3), reader.GetInt16(4)));
+                _starting.Add(new Claim(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3), reader.GetInt16(4)));
             }
         }
 
-        foreach (var claim in claims)
+        return Math.Min(_applying.Count + _starting.Count, BatchSize);
+    }
+
+    /// <summary>The batch's transaction committed: its claims start working, its skipped outcomes are queued again and the objects of files that left are deleted.</summary>
+    public async Task AfterCommitAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        _applying.Clear();
+        foreach (var outcome in _skipped)
+        {
+            Requeue(outcome);
+        }
+
+        _skipped.Clear();
+        var orphans = _orphans.ToArray();
+        _orphans.Clear();
+        foreach (var claim in _starting)
         {
             Interlocked.Increment(ref _inFlight);
             _ = Task.Run(() => WorkInBackgroundAsync(claim), CancellationToken.None);
         }
 
-        return Math.Min(applied.Count + claims.Count, BatchSize);
+        _starting.Clear();
+        foreach (var (organizationId, key) in orphans)
+        {
+            await DeleteOrphanAsync(organizationId, key, cancellationToken);
+        }
     }
 
     public async Task<MaintenanceBacklog> MeasureBacklogAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
@@ -198,39 +234,69 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         _slots.Dispose();
     }
 
+    // The previous batch did not commit (its AfterCommit did not run): its claims were rolled back with it, and its outcomes were not applied.
+    private void UndoUncommittedBatch()
+    {
+        foreach (var outcome in _applying)
+        {
+            Requeue(outcome);
+        }
+
+        _applying.Clear();
+        _skipped.Clear();
+        _starting.Clear();
+        _orphans.Clear();
+    }
+
+    private void Requeue(Outcome outcome)
+    {
+        if (outcome.Applies + 1 < MaxApplies)
+        {
+            _outcomes.Enqueue(outcome with { Applies = outcome.Applies + 1 });
+        }
+    }
+
     private async Task WorkInBackgroundAsync(Claim claim)
     {
-        Outcome outcome;
         try
         {
-            await _slots.WaitAsync(_stop.Token);
+            using var overall = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            overall.CancelAfter(WorkTimeout);
+            Outcome? outcome;
+            await _slots.WaitAsync(overall.Token);
             try
             {
-                outcome = await MakeAsync(claim, _stop.Token);
+                outcome = await MakeAsync(claim, overall.Token);
             }
             finally
             {
                 _slots.Release();
             }
+
+            if (outcome is not null)
+            {
+                _outcomes.Enqueue(outcome);
+            }
         }
-        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            Interlocked.Decrement(ref _inFlight);
-            return;
+            // Stopped, or out of time: nothing is queued, the claim's backoff brings the file back.
+            LogFailed(_logger, claim.Id, claim.OrganizationId, nameof(OperationCanceledException));
         }
 #pragma warning disable CA1031 // Whatever goes wrong with one image (storage, the decoder) must not stop the others; the claim's backoff retries it.
         catch (Exception exception) when (exception is not OutOfMemoryException)
 #pragma warning restore CA1031
         {
             LogFailed(_logger, claim.Id, claim.OrganizationId, exception.GetType().Name);
-            outcome = new Outcome(claim.Id, claim.OrganizationId, claim.StorageKey, OutcomeKind.Retry, null);
         }
-
-        _outcomes.Enqueue(outcome);
-        Interlocked.Decrement(ref _inFlight);
+        finally
+        {
+            Interlocked.Decrement(ref _inFlight);
+        }
     }
 
-    private async Task<Outcome> MakeAsync(Claim claim, CancellationToken cancellationToken)
+    // The outcome to apply, or null when nothing has to change (the claim's backoff retries the file).
+    private async Task<Outcome?> MakeAsync(Claim claim, CancellationToken cancellationToken)
     {
         using var activity = FilesTelemetry.Source.StartActivity("files.thumbnail");
         activity?.SetTag("files.file_id", claim.Id);
@@ -244,34 +310,57 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
             return Final(claim, activity, ThumbnailFailure.TooLarge);
         }
 
-        var source = ArrayPool<byte>.Shared.Rent((int)claim.Size);
+        // 1. The header decides what the decode needs. The first bytes are enough for it; when they are not (a damaged or unusual header) the whole decode budget is reserved.
+        var size = (int)claim.Size;
+        var rented = PoolSize(size);
+        long decodeBytes;
+        var prefixSize = Math.Min(size, PrefixBytes);
+        var prefix = ArrayPool<byte>.Shared.Rent(prefixSize);
         try
         {
-            // The source is held while it is read and while the header is checked; the decode asks for its own room before it starts.
-            using (var holding = await _budget.AcquireAsync(claim.Size, cancellationToken))
+            await ReadAsync(claim, prefix, prefixSize, cancellationToken);
+            var header = _generator.Inspect(prefix.AsMemory(0, prefixSize));
+            if (header.Failure is { } headerFailure && (headerFailure != ThumbnailFailure.Corrupt || size <= prefixSize))
             {
-                await ReadAsync(claim, source, cancellationToken);
+                activity?.SetTag("files.pixels", header.Width * header.Height);
+                return Final(claim, activity, headerFailure);
             }
 
-            var memory = source.AsMemory(0, (int)claim.Size);
+            decodeBytes = header.Failure is null ? header.DecodeBytes : IThumbnailGenerator.MaxDecodeBytes;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(prefix);
+        }
+
+        // 2. One lease from the read to the end of the encode: the real size of the rented buffer and the decode.
+        using var lease = await _budget.AcquireAsync(rented + decodeBytes, cancellationToken);
+        var source = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            await ReadAsync(claim, source, size, cancellationToken);
+            var memory = source.AsMemory(0, size);
             var inspection = _generator.Inspect(memory);
+            activity?.SetTag("files.pixels", inspection.Width * inspection.Height);
             if (inspection.Failure is { } failure)
             {
-                activity?.SetTag("files.pixels", inspection.Width * inspection.Height);
                 return Final(claim, activity, failure);
             }
 
-            activity?.SetTag("files.pixels", inspection.Width * inspection.Height);
-            using var lease = await _budget.AcquireAsync(claim.Size + inspection.DecodeBytes, cancellationToken);
+            if (inspection.DecodeBytes > decodeBytes)
+            {
+                // The whole object needs more than its header said (it is not the file whose header was read): nothing was reserved for it.
+                return Final(claim, activity, ThumbnailFailure.TooLarge);
+            }
+
             var result = await Task.Run(() => _generator.Generate(memory), cancellationToken);
             if (result.Thumbnails is not { } thumbnails)
             {
                 return Final(claim, activity, result.Failure ?? ThumbnailFailure.Corrupt);
             }
 
-            activity?.SetTag("files.thumbnail_result", "made");
-            LogMade(_logger, claim.Id, claim.OrganizationId, thumbnails.Count);
-            return new Outcome(claim.Id, claim.OrganizationId, claim.StorageKey, OutcomeKind.Done, thumbnails);
+            lease.Dispose();
+            return await StoreAsync(claim, thumbnails, activity, cancellationToken);
         }
         finally
         {
@@ -279,23 +368,53 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         }
     }
 
-    private async Task ReadAsync(Claim claim, byte[] buffer, CancellationToken cancellationToken)
+    // Writes the objects; no lock is held and no transaction is open. A failed write is reported, never thrown, so the batch of the other files goes on.
+    private async Task<Outcome?> StoreAsync(Claim claim, IReadOnlyList<GeneratedThumbnail> thumbnails, Activity? activity, CancellationToken cancellationToken)
+    {
+        var storage = _storageProvider.ForOrganization(claim.OrganizationId);
+        try
+        {
+            foreach (var thumbnail in thumbnails)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(WriteTimeout);
+                await storage.PutAsync(ThumbnailSizes.Key(claim.StorageKey, thumbnail.WidthKey), thumbnail.Content, "image/webp", timeout.Token);
+            }
+        }
+#pragma warning disable CA1031 // Storage may fail in any way; the attempt is given back and the file is tried again.
+        catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            activity?.SetTag("files.thumbnail_result", "storage-failed");
+            LogFailed(_logger, claim.Id, claim.OrganizationId, exception.GetType().Name);
+            return new Outcome(claim.Id, claim.OrganizationId, claim.StorageKey, OutcomeKind.StorageFailed, null);
+        }
+
+        activity?.SetTag("files.thumbnail_result", "made");
+        LogMade(_logger, claim.Id, claim.OrganizationId, thumbnails.Count);
+        return new Outcome(claim.Id, claim.OrganizationId, claim.StorageKey, OutcomeKind.Stored, [.. thumbnails.Select(thumbnail => new StoredThumbnail(thumbnail.WidthKey, thumbnail.Width, thumbnail.Height))]);
+    }
+
+    // The rented size of an array of the shared pool: the next power of two (at least 16).
+    private static long PoolSize(int size) => size <= 16 ? 16 : (long)BitOperations.RoundUpToPowerOf2((uint)size);
+
+    private async Task ReadAsync(Claim claim, byte[] buffer, int count, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ReadTimeout);
-        var size = (int)claim.Size;
+        var whole = count == (int)claim.Size;
         await _storageProvider.ForOrganization(claim.OrganizationId).ReadAsync(
             claim.StorageKey,
             async stream =>
             {
-                await stream.ReadExactlyAsync(buffer.AsMemory(0, size), timeout.Token);
+                await stream.ReadExactlyAsync(buffer.AsMemory(0, count), timeout.Token);
                 // An object longer than the recorded size is not the file that was scanned.
-                if (await stream.ReadAsync(buffer.AsMemory(0, 1), timeout.Token) != 0)
+                if (whole && await stream.ReadAsync(buffer.AsMemory(0, 1), timeout.Token) != 0)
                 {
                     throw new InvalidDataException("The stored object is larger than recorded.");
                 }
 
-                return size;
+                return count;
             },
             timeout.Token);
     }
@@ -307,43 +426,59 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         return new Outcome(claim.Id, claim.OrganizationId, claim.StorageKey, OutcomeKind.Final, null);
     }
 
-    private async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Outcome outcome, CancellationToken cancellationToken)
+    private async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
-        if (outcome.Kind == OutcomeKind.Retry)
-        {
-            return;
-        }
-
         using var activity = FilesTelemetry.Source.StartActivity("files.thumbnail.apply");
-        activity?.SetTag("files.file_id", outcome.Id);
-        activity?.SetTag("files.org_id", outcome.OrganizationId);
+        activity?.SetTag("files.count", _applying.Count);
 
-        // The lock that makes the delete race harmless: nothing is written for a file that is no longer ready or attached, and a delete waits until this transaction ends.
-        string? status;
+        // The rows of the files are locked in id order and never waited for: a delete or an attach that holds one is not delayed, and nothing here can deadlock with it.
+        var status = new Dictionary<Guid, string>();
         await using (var lockCommand = new NpgsqlCommand(LockSql, connection, transaction))
         {
-            lockCommand.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
-            status = await lockCommand.ExecuteScalarAsync(cancellationToken) as string;
-        }
-
-        if (status is not ("ready" or "attached"))
-        {
-            activity?.SetTag("files.thumbnail_result", "dropped");
-            LogDropped(_logger, outcome.Id, outcome.OrganizationId);
-            return;
-        }
-
-        if (outcome.Kind == OutcomeKind.Done && outcome.Thumbnails is { } thumbnails)
-        {
-            var storage = _storageProvider.ForOrganization(outcome.OrganizationId);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(WriteTimeout);
-            foreach (var thumbnail in thumbnails)
+            lockCommand.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. _applying.Select(outcome => outcome.Id).Distinct()] });
+            await using var reader = await lockCommand.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
             {
-                await storage.PutAsync(ThumbnailSizes.Key(outcome.StorageKey, thumbnail.WidthKey), thumbnail.Content, "image/webp", timeout.Token);
+                status[reader.GetGuid(0)] = reader.GetString(1);
+            }
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        foreach (var outcome in _applying.OrderBy(outcome => outcome.Id))
+        {
+            if (!status.TryGetValue(outcome.Id, out var current))
+            {
+                // Locked by someone else right now: applied in a later run.
+                _skipped.Add(outcome);
+                continue;
             }
 
-            foreach (var thumbnail in thumbnails)
+            if (current is not ("ready" or "attached"))
+            {
+                // The file left while its thumbnails were made: nothing is recorded, the objects that were written go once this commits.
+                LogDropped(_logger, outcome.Id, outcome.OrganizationId);
+                if (outcome.Kind == OutcomeKind.Stored)
+                {
+                    foreach (var width in ThumbnailSizes.All)
+                    {
+                        _orphans.Add((outcome.OrganizationId, ThumbnailSizes.Key(outcome.StorageKey, width)));
+                    }
+                }
+
+                continue;
+            }
+
+            if (outcome.Kind == OutcomeKind.StorageFailed)
+            {
+                await using var refund = new NpgsqlCommand(RefundSql, connection, transaction);
+                refund.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
+                refund.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
+                refund.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now - RefundWindow });
+                await refund.ExecuteNonQueryAsync(cancellationToken);
+                continue;
+            }
+
+            foreach (var thumbnail in outcome.Thumbnails ?? [])
             {
                 await using var insert = new NpgsqlCommand(InsertSql, connection, transaction);
                 insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.OrganizationId });
@@ -355,17 +490,33 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
                 await insert.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            activity?.SetTag("files.thumbnail_result", "stored");
+            await using var done = new NpgsqlCommand(DoneSql, connection, transaction);
+            done.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
+            await done.ExecuteNonQueryAsync(cancellationToken);
         }
+    }
 
-        await using var done = new NpgsqlCommand(DoneSql, connection, transaction);
-        done.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
-        await done.ExecuteNonQueryAsync(cancellationToken);
+    private async Task DeleteOrphanAsync(Guid organizationId, string key, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(WriteTimeout);
+            await _storageProvider.ForOrganization(organizationId).DeleteAsync(key, timeout.Token);
+        }
+#pragma warning disable CA1031 // The second purge of the file removes what this could not.
+        catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            LogOrphanFailed(_logger, organizationId, exception.GetType().Name);
+        }
     }
 
     private sealed record Claim(Guid Id, Guid OrganizationId, string StorageKey, long Size, int Attempt);
 
-    private sealed record Outcome(Guid Id, Guid OrganizationId, string StorageKey, OutcomeKind Kind, IReadOnlyList<GeneratedThumbnail>? Thumbnails, int Applies = 0);
+    private sealed record StoredThumbnail(int WidthKey, int Width, int Height);
+
+    private sealed record Outcome(Guid Id, Guid OrganizationId, string StorageKey, OutcomeKind Kind, IReadOnlyList<StoredThumbnail>? Thumbnails, int Applies = 0);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Made {Count} thumbnails of file {FileId} in organization {OrganizationId}.")]
     private static partial void LogMade(ILogger logger, Guid fileId, Guid organizationId, int count);
@@ -379,4 +530,7 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
     // The exception type only: its message could carry a key or a path.
     [LoggerMessage(Level = LogLevel.Warning, Message = "Making the thumbnails of file {FileId} in organization {OrganizationId} failed ({ExceptionType}); it is tried again later.")]
     private static partial void LogFailed(ILogger logger, Guid fileId, Guid organizationId, string exceptionType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A thumbnail object of a deleted file in organization {OrganizationId} could not be deleted ({ExceptionType}); the second purge removes it.")]
+    private static partial void LogOrphanFailed(ILogger logger, Guid organizationId, string exceptionType);
 }
