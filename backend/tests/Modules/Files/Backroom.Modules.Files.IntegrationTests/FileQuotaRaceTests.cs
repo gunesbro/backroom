@@ -499,8 +499,9 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
         }
         await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '30 hours' WHERE id = ANY($1)", files.ToArray());
 
-        // Guard of the lock order: the earlier statement happened to visit the rows in organization order too (verified: this test passes against it), so the
-        // deadlock of the earlier code needed the scan job's arbitrary order; ScanBatch_WhenAFileOfALaterOutcome... fails against that code with a deadlock.
+        // Guard of the lock order. The earlier expiry statement had no guaranteed order (its plan decides), so a deadlock between two expiry batches was
+        // unlikely, not excluded; against it this test passed in the runs made (12 organizations, two runs), so it does not prove the old code wrong.
+        // ScanBatch_WhenAFileOfALaterOutcome... is the test that fails against the earlier code, with a deadlock.
         // Another batch (or any path that follows the order) holds the lowest counter and takes the others next, in organization order. A batch that
         // takes them in any other order (the files' or a plan's) holds one of them while it waits, and the two deadlock.
         await using var holder = new NpgsqlConnection(_database.SuperuserConnectionString);

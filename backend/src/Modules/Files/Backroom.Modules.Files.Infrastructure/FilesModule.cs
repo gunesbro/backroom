@@ -23,8 +23,6 @@ public static class FilesModule
     /// <summary>The module's organization-scoped schema, for the migrator.</summary>
     public static IServiceCollection AddFilesDatabase(this IServiceCollection services)
     {
-        // In every role, so an organization provisioned by the worker gets its quota row whether or not Features:Files is on.
-        services.AddFileQuota();
         return services.AddModuleDbContext<FilesDbContext>(FilesDbContext.Schema, organizationScoped: true);
     }
 
@@ -37,6 +35,7 @@ public static class FilesModule
     public static OptionsBuilder<S3StorageOptions> AddFiles(this IServiceCollection services)
     {
         services.AddFilesDatabase();
+        services.AddFileQuota();
         services.AddOutbox();
         services.Configure<OutboxRelayOptions>(options =>
         {
@@ -69,6 +68,7 @@ public static class FilesModule
     public static OptionsBuilder<S3StorageOptions> AddFileScanning(this IServiceCollection services)
     {
         services.AddFilesDatabase();
+        services.AddFileQuota();
         // Messaging's consumer in the worker reads the files a message carries (Phase 2 step 22).
         services.TryAddScoped<IFileStore, FileStore>();
         services.Replace(ServiceDescriptor.Scoped<IFileAttachments, FileAttachments>());
@@ -93,9 +93,9 @@ public static class FilesModule
 
     /// <summary>
     /// The file quota's accounting (docs/contracts/phase-2.md, flow 12): the counters, the usage Organization shows, the row created when an organization is
-    /// provisioned and the personal data source. The quota itself is enforced only with <c>Features:PlanLimits</c>; the counters are kept either way.
+    /// provisioned and the personal data source. Needs the database session and the organization context, so never in the migrate role (the hosts call it in the app and worker roles, whether or not Features:Files is on, so an organization provisioned by the worker gets its quota row). The quota itself is enforced only with <c>Features:PlanLimits</c>; the counters are kept either way.
     /// </summary>
-    private static void AddFileQuota(this IServiceCollection services)
+    public static IServiceCollection AddFileQuota(this IServiceCollection services)
     {
         services.TryAddScoped<IFileQuotaStore, FileQuotaStore>();
         services.TryAddSingleton(provider => new FilesPlanLimitsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[FilesPlanLimitsFeature.Flag], out var enabled) && enabled));
@@ -103,6 +103,7 @@ public static class FilesModule
         services.Replace(ServiceDescriptor.Scoped<IOrganizationFileUsage, FileUsageReader>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IOrganizationProvisionedHook, FileUsageProvisioning>());
         services.TryAddScoped<IPersonalDataSource, PersonalDataSource>();
+        return services;
     }
 
     private static OptionsBuilder<S3StorageOptions> AddFileStorage(this IServiceCollection services)
