@@ -275,12 +275,11 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
         var provider = Services.GetRequiredService<IFileStorageProvider>();
         var key = (string)(await ScalarAsync("SELECT storage_key FROM files.files WHERE id = $1", abandoned.FileId))!;
         (await provider.ForOrganization(org).GetSizeAsync(key, CancellationToken)).Should().NotBeNull();
-        await using var connection = NewMaintenanceConnection();
-        await connection.OpenAsync(CancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
-        await new FileObjectPurgeJob(provider, TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<FileObjectPurgeJob>.Instance).RunBatchAsync(connection, transaction, CancellationToken);
-        await transaction.CommitAsync(CancellationToken);
+        // Runs until nothing is due: the database is shared, and a batch takes only the 50 oldest due files.
+        await RunPurgeAsync();
         (await provider.ForOrganization(org).GetSizeAsync(key, CancellationToken)).Should().BeNull("the object of an expired upload is removed");
+        (await ScalarAsync("SELECT first_purged_at IS NOT NULL FROM files.files WHERE id = $1", abandoned.FileId)).Should().Be(true, "the first delete is recorded");
+        Logs.Entries.Should().NotContain(entry => entry.Contains("could not delete", StringComparison.Ordinal), "a failed delete would leave the file for a later run and hide behind the loop");
     }
 
     [Fact]
@@ -439,6 +438,9 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
         var early = await CompleteUnscannedAsync(org, channel, TestFiles.Text(ClamAvServer.Eicar));
         var late = await CompleteUnscannedAsync(org, channel, TestFiles.Png(900));
         var lateSize = Convert.ToInt64(await ScalarAsync("SELECT size FROM files.files WHERE id = $1", late), System.Globalization.CultureInfo.InvariantCulture);
+        // The job claims any due scanning file of the shared database (16 at a time), so files other tests left behind would take the claim and
+        // the outcomes of this test; they wait for tomorrow, only these two are due.
+        await ExecuteAsync("UPDATE files.files SET scan_next_at = now() + interval '1 day' WHERE status = 'scanning' AND id <> ALL($1)", new[] { early, late });
         using var job = NewScanJob(new InfectedAfterSizeScanner(lateSize));
         await using var connection = NewMaintenanceConnection();
         await connection.OpenAsync(CancellationToken);
@@ -452,6 +454,7 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
         }
 
         job.OutcomesReady.Should().Be(2);
+        (await ScalarAsync("SELECT count(*) FROM files.files WHERE id = ANY($1) AND scan_attempts = 1", new[] { early, late })).Should().Be(2L, "the batch claimed both files of this test");
 
         // A delete holds the second file, then needs the counter row: the order of a real delete.
         await using var holder = new NpgsqlConnection(_database.SuperuserConnectionString);
@@ -554,7 +557,7 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
     {
         await using var connection = NewMaintenanceConnection();
         await connection.OpenAsync(CancellationToken);
-        var job = new FileObjectPurgeJob(Services.GetRequiredService<IFileStorageProvider>(), TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<FileObjectPurgeJob>.Instance);
+        var job = new FileObjectPurgeJob(Services.GetRequiredService<IFileStorageProvider>(), TimeProvider.System, new LoggerFactory([Logs]).CreateLogger<FileObjectPurgeJob>());
         // Other tests of the shared database may have files due as well: run until nothing is due (a batch takes 50).
         int handled;
         do
