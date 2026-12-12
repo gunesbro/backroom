@@ -110,8 +110,11 @@ const linkOf = (run: TextNode): string | undefined => {
 const isCode = (run: TextNode): boolean => run.marks?.some((mark) => mark.type === 'code') === true;
 
 /** The longest run of backticks in a text: a fence must be longer than that. */
-const longestBackticks = (text: string): number =>
-  Math.max(0, ...(text.match(/`+/gu) ?? []).map((ticks) => ticks.length));
+function longestBackticks(text: string): number {
+  let longest = 0;
+  for (const [ticks] of text.matchAll(/`+/gu)) longest = Math.max(longest, ticks.length);
+  return longest;
+}
 
 /** Inline code with a fence longer than any backtick inside, padded when the code starts or ends with one. */
 function inlineCode(text: string): string {

@@ -14,9 +14,17 @@ const SETTLE_MS = 600;
 function useSettledClick(action: () => void) {
   // The time the button appeared (the lazy initial value is computed once, when the button is first drawn).
   const [shownAt] = useState(() => performance.now());
-  return (event: MouseEvent) => {
-    if (event.detail > 0 && performance.now() - shownAt < SETTLE_MS) return;
-    action();
+  const settling = () => performance.now() - shownAt < SETTLE_MS;
+  return {
+    onClick: (event: MouseEvent) => {
+      if (event.detail > 0 && settling()) return;
+      action();
+    },
+    // The press of the second click must not move the focus from the field to the button either (the next typed space
+    // would press it).
+    onMouseDown: (event: MouseEvent) => {
+      if (settling()) event.preventDefault();
+    },
   };
 }
 
@@ -27,14 +35,14 @@ function useSettledClick(action: () => void) {
 export function LongTextOffer({ lostStyles, onAccept }: { lostStyles: boolean; onAccept: () => void }) {
   const t = useTranslate(attachmentMessages);
   const textId = useId();
-  const onClick = useSettledClick(onAccept);
+  const settled = useSettledClick(onAccept);
   return (
     <div className="bm-longtext" role="group" aria-labelledby={textId}>
       <p id={textId} className="bm-longtext__text">
         {t('longTextOffer')}
         {lostStyles ? ` ${t('longTextPlain')}` : ''}
       </p>
-      <button type="button" className="bm-file__button" onClick={onClick}>
+      <button type="button" className="bm-file__button" {...settled}>
         {t('longTextButton')}
       </button>
     </div>
@@ -44,11 +52,11 @@ export function LongTextOffer({ lostStyles, onAccept }: { lostStyles: boolean; o
 /** After the text was set aside as a file: says so and offers to take it back (the file is removed then). */
 export function LongTextNote({ name, onUndo }: { name: string; onUndo: () => void }) {
   const t = useTranslate(attachmentMessages);
-  const onClick = useSettledClick(onUndo);
+  const settled = useSettledClick(onUndo);
   return (
     <div className="bm-longtext">
       <p className="bm-longtext__text">{t('longTextConverted', { name })}</p>
-      <button type="button" className="bm-file__button" onClick={onClick}>
+      <button type="button" className="bm-file__button" {...settled}>
         {t('longTextUndo')}
       </button>
     </div>

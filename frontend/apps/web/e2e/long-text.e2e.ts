@@ -5,6 +5,8 @@ import { expect, test, type Page } from '@playwright/test';
 const LIMIT = 4000;
 
 async function pasteLongText(page: Page) {
+  // The page's clock is Playwright's: the waits below move it at once, not in real time.
+  await page.clock.install();
   await page.goto('/e2e/long-text.html');
   const field = page.getByRole('textbox', { name: 'Message #general' });
   await field.click();
@@ -12,7 +14,7 @@ async function pasteLongText(page: Page) {
   const offer = page.getByRole('button', { name: 'Attach as .txt file' });
   await expect(offer).toBeVisible();
   // A pointer click right after the button appeared is not for it; nobody clicks that fast on purpose.
-  await page.waitForTimeout(700);
+  await page.clock.fastForward(700);
   return { field, offer };
 }
 
@@ -28,8 +30,13 @@ test('LongText_WhenTheOfferIsDoubleClicked_AttachesOnceAndTheNoteStays', async (
 
   await page.mouse.dblclick(x, y);
 
+  // The press of the second click must not take the focus: what is typed next goes to the field, and its space does
+  // not press "Put the text back".
+  await page.keyboard.type('see my notes');
+  await expect(field).toContainText('see my notes');
+
   await expect(page.getByRole('button', { name: 'Put the text back' })).toBeVisible();
-  await page.waitForTimeout(700);
+  await page.clock.fastForward(700);
   await expect(page.getByRole('button', { name: 'Put the text back' })).toBeVisible();
   await expect(page.locator('.bm-tray__list > li')).toHaveCount(1);
   await expect(field).not.toContainText('aaa');
@@ -40,11 +47,11 @@ test('LongText_WhenTheSameSpotIsClickedTwiceQuickly_TheSecondClickDoesNotUndo', 
   const { x, y } = await pointOf(page, 'Attach as .txt file');
 
   await page.mouse.click(x, y);
-  await page.waitForTimeout(120);
+  await page.clock.fastForward(120);
   await page.mouse.click(x, y);
 
   await expect(page.getByRole('button', { name: 'Put the text back' })).toBeVisible();
-  await page.waitForTimeout(700);
+  await page.clock.fastForward(700);
   await expect(page.locator('.bm-tray__list > li')).toHaveCount(1);
   await expect(field).not.toContainText('aaa');
 });
@@ -77,4 +84,16 @@ test('LongText_WhenTheFileIsRemovedWhileAnotherFieldHasTheFocus_TheFocusStays', 
   await page.keyboard.type('hello');
   await expect(other).toHaveValue('hello');
   await expect(field).not.toContainText('hello');
+});
+
+test('LongText_WhenTheFileIsRemovedWhileTheFieldHasTheFocus_TheCaretIsAtTheEnd', async ({ page }) => {
+  const { field, offer } = await pasteLongText(page);
+  await offer.click();
+  await expect(page.getByText(/Ready/)).toBeVisible();
+
+  await field.click();
+  await page.getByRole('button', { name: /^Remove / }).dispatchEvent('click');
+  await expect(field).toContainText('aaaa');
+  await page.keyboard.type('END');
+  await expect(field).toHaveText(/aaaaEND$/);
 });

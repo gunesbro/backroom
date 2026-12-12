@@ -244,13 +244,16 @@ export function RichField({
     setBlocks: (blocks) => {
       const editor = editorRef.current;
       if (!editor) return;
-      // The DOM selection stays where it is: writing the content must not move the focus into the editor (the person
-      // may be typing in another field); the caller focuses the field when it should.
+      // With the focus elsewhere (the person may be typing in another field) the DOM selection stays where it is, so the
+      // write cannot pull the focus into the editor; the caller focuses the field when it should. With the focus in
+      // the editor the caret goes to the end of the new content.
+      const inside = editor.getRootElement()?.contains(document.activeElement) === true;
       editor.update(
         () => {
           $writeBlocks(blocks);
+          if (inside) $getRoot().selectEnd();
         },
-        { tag: SKIP_DOM_SELECTION_TAG },
+        inside ? {} : { tag: SKIP_DOM_SELECTION_TAG },
       );
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
     },
