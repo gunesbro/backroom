@@ -64,6 +64,8 @@ export type RichValue = { blocks: Block[]; composing?: boolean };
 
 export type RichFieldHandle = {
   clear: () => void;
+  /** Replaces the content (the composer puts a text back that it had set aside); the undo history starts anew. */
+  setBlocks: (blocks: readonly Block[]) => void;
   /** Focus the field; `atEnd` puts the caret at the end of the content first (an edit starts there), otherwise it stays where it was. */
   focus: (options?: { atEnd?: boolean }) => void;
 };
@@ -235,6 +237,14 @@ export function RichField({
       if (!editor) return;
       editor.update(() => {
         $writeBlocks([]);
+      });
+      editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+    },
+    setBlocks: (blocks) => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.update(() => {
+        $writeBlocks(blocks);
       });
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
     },

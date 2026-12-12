@@ -141,6 +141,15 @@ export function blocksToText(blocks: readonly Block[]): string {
   return normalizeMessageText(lines.join('\n'));
 }
 
+/** Whether the blocks hold anything a plain text file cannot keep: a block other than a paragraph, or a mark (bold, link, code). */
+export function hasFormatting(blocks: readonly Block[]): boolean {
+  return blocks.some(
+    (block) =>
+      block.type !== 'paragraph' ||
+      block.children.some((run) => run.marks !== undefined && run.marks.length > 0),
+  );
+}
+
 /** How many different `http` and `https` addresses the blocks link to, as the server counts them (mailto is not). */
 export function distinctWebLinks(blocks: readonly Block[]): number {
   const hrefs = new Set<string>();
