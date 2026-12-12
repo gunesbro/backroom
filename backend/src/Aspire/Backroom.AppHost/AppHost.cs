@@ -161,6 +161,7 @@ for (var i = 0; i < cells.Count; i++)
     {
         cellApp
             .WithEnvironment("Features__Files", "true")
+            .WithEnvironment("Features__Attachments", "true")
             .WithEnvironment("Files__Storage__ServiceUrl", objectStorage.S3Endpoint)
             .WithEnvironment("Files__Storage__Bucket", DevelopmentObjectStorage.BucketFor(cell))
             .WithEnvironment("Files__Storage__AccessKeyId", objectStorage.AccessKeyId)
@@ -221,6 +222,7 @@ for (var i = 0; i < cells.Count; i++)
     {
         cellWorker
             .WithEnvironment("Features__Files", "true")
+            .WithEnvironment("Features__Attachments", "true")
             .WithEnvironment("Files__Storage__ServiceUrl", workerStorage.S3Endpoint)
             .WithEnvironment("Files__Storage__Bucket", DevelopmentObjectStorage.BucketFor(cell))
             .WithEnvironment("Files__Storage__AccessKeyId", workerStorage.AccessKeyId)

@@ -5,6 +5,8 @@ import { createScheduledApi } from './scheduled/scheduled-api';
 import type { ScheduledApi } from './scheduled/types';
 import { createSidebarApi } from './sidebar/sidebar-api';
 import type { SidebarApi, SidebarPrefs } from './sidebar/types';
+import { createFilesApi } from './attachments/files-api';
+import type { Attachment, FilesApi } from './attachments/types';
 import { createPollsApi } from './polls/polls-api';
 import type { PollsApi } from './polls/types';
 import { createSavedApi } from './saved/saved-api';
@@ -143,6 +145,8 @@ export type Forward = {
    */
   hidden?: boolean | undefined;
   createdAt?: string | null | undefined;
+  /** Live events only: the original's files; the cache moves them to the copy's `attachments`. */
+  attachments?: Attachment[] | null | undefined;
 };
 
 export type Message = {
@@ -195,6 +199,11 @@ export type Message = {
   forward?: Forward | null | undefined;
   /** The note of a forwarded copy; missing without one. */
   noteBlocks?: unknown;
+  /**
+   * The files of the message in attach order (Phase 2 step 22); missing when the server has attachments off and on a
+   * tombstone. A forwarded copy carries its original's files (none when the original is deleted or hidden).
+   */
+  attachments?: Attachment[] | null | undefined;
 };
 
 /** A root message's thread: its id (a conversation id), the number of replies posted and the latest reply's time. */
@@ -357,6 +366,8 @@ export interface MessagingApi {
   scheduled?: ScheduledApi;
   /** Polls (Phase 2 step 19); present on the real client, used only with the feature on. */
   polls?: PollsApi;
+  /** The file calls (Phase 2 step 22); absent in a client without them. */
+  files?: FilesApi;
   /** The organization's plan limits (Phase 2 step 20); present on the real client, used only with the feature on. */
   planLimits?: { get: (orgId: string, signal?: AbortSignal) => Promise<PlanLimits> };
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
@@ -465,7 +476,14 @@ export interface MessagingApi {
   sendMessage: (
     orgId: string,
     conversationId: string,
-    input: { clientMessageId: string; text: string; blocks?: Block[]; replyToMessageId?: string },
+    input: {
+      clientMessageId: string;
+      text: string;
+      blocks?: Block[];
+      replyToMessageId?: string;
+      /** Ids of ready files of the sender in this conversation, at most 10. */
+      attachments?: string[];
+    },
   ) => Promise<Message>;
   /**
    * Replies in a thread (`POST .../conversations/{id}/messages/{rootId}/replies`); the first reply creates the thread.
@@ -476,7 +494,13 @@ export interface MessagingApi {
     orgId: string,
     conversationId: string,
     rootId: string,
-    input: { clientMessageId: string; text: string; blocks?: Block[]; alsoSendToChannel?: boolean },
+    input: {
+      clientMessageId: string;
+      text: string;
+      blocks?: Block[];
+      alsoSendToChannel?: boolean;
+      attachments?: string[];
+    },
   ) => Promise<SentReply>;
   /** The threads the person follows, newest reply first (`GET .../threads`); `unread`: only those with unread replies. */
   listFollowedThreads: (
@@ -592,6 +616,7 @@ export function createMessagingApi(
     saved: createSavedApi(org, getAccessToken, readMessage),
     scheduled: createScheduledApi(org, getAccessToken),
     polls: createPollsApi(org, getAccessToken, readMessage),
+    files: createFilesApi(org, getAccessToken, allowLoopbackHttp),
     planLimits: createPlanLimitsApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });

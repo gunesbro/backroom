@@ -14,6 +14,8 @@ import { savedMessages } from './saved-messages';
 import { markSavedUnavailable, useSavedList } from './saved-cache';
 import type { MessageSaving, SavedApi, SavedItem, SavedTab } from './types';
 import { useMessageSaving } from './use-message-saving';
+import { attachmentMessages } from '../attachments/attachments-messages';
+import { textOrFiles } from '../attachments/file-summary';
 import './saved.css';
 
 /** A row before it is measured: the conversation line, the author line and up to two lines of text. */
@@ -23,11 +25,12 @@ const LOAD_AHEAD = 4;
 const TABS: readonly SavedTab[] = ['saved', 'reminders'];
 
 /** What a saved message says: a copy shows the original's text (or that it was deleted) after its note. */
-function textOf(message: Message, deleted: string): string {
+function textOf(message: Message, deleted: string, ta: Parameters<typeof textOrFiles>[2]): string {
   const forward = message.forward;
-  if (!forward) return message.text;
+  if (!forward) return textOrFiles(message, message.text, ta);
   const original = forward.deleted ? deleted : (forward.text ?? '');
-  return message.text === '' ? original : `${message.text} · ${original}`;
+  const shown = original === '' && !forward.deleted ? textOrFiles(message, '', ta) : original;
+  return message.text === '' ? shown : `${message.text} · ${shown}`;
 }
 
 /** The message as the menu needs it: carrying its saved state, which the item always has. */
@@ -291,10 +294,11 @@ const SavedRow = memo(function SavedRow({
 }) {
   const t = useTranslate(savedMessages);
   const tMain = useTranslate(messages);
+  const ta = useTranslate(attachmentMessages);
   const message = item.message;
   const name = authorName(message.authorAccountId);
   const where = conversation ? titleOf(conversation) : tMain('thread');
-  const text = textOf(message, tMain('forwardedDeleted'));
+  const text = textOf(message, tMain('forwardedDeleted'), ta);
   const now = new Date();
   const remindTime =
     item.remindAt === undefined ? undefined : formatDateTime(new Date(item.remindAt), locale);

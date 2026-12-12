@@ -4,17 +4,17 @@ Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md) (fl
 
 ## Responsibility
 
-- Uploads, completion and signed downloads (step 21). Attachments and deletion (22), malware scanning (23, done), the quota (24), thumbnails and the Files tab (25) and file name search (26) come with their steps.
+- Uploads, completion and signed downloads (step 21), attachments, file deletion and the cleanup jobs (step 22, flag `Features:Attachments`), malware scanning (23, done), the quota (24), thumbnails and the Files tab (25) and file name search (26) come with their steps.
 - `IFileStorage` (Application): the provider interface; `S3FileStorage` (Infrastructure) over any S3-compatible store with the AWS SDK for .NET (SeaweedFS in development and tests, never MinIO). `IFileStorageProvider` chooses the storage per organization; Phase 2 has one per cell.
 
 ## Owns
 
-- Schema `files`: `files`, `account_upload_days`, `upload_days` (the upload brakes' daily counters), `outbox` (no events yet; `files.file-deleted.v1` arrives with step 22). Every table has `org_id` and forced RLS.
+- Schema `files`: `files`, `account_upload_days`, `upload_days` (the upload brakes' daily counters), `outbox` (`files.file-deleted.v1`, step 22). Every table has `org_id` and forced RLS.
 - The cell's bucket. Keys are `{orgId}/{fileId}`: no name ever appears in a key, URL, log or event.
 
 ## Publishes / depends on
 
-- Messaging.Contracts: `IConversationReadAccess` (may the account read, and for now post in, the conversation) and `IMessageFileAccess` (may the account read a message that carries the file; Messaging answers false until step 22).
+- Messaging.Contracts: `IConversationReadAccess` (may the account read, and for now post in, the conversation) and `IMessageFileAccess` (may the account read a message, or a copy, that carries the file; step 22).
 - Permissions: `files.upload` on upload start (`RequirePermission`).
 
 ## Rules
@@ -31,8 +31,17 @@ Contract: [docs/contracts/phase-2.md](../../../../docs/contracts/phase-2.md) (fl
 
 - Implemented (Phase 2 step 21, behind `Features:Files`, app role only): schema `files` (migration `20261124150000_CreateFiles`), upload start, completion and download, `S3FileStorage`, the AppHost's SeaweedFS with generated secret credentials and one bucket per cell (`backroom-cell-{id}`).
 - Implemented (Phase 2 step 23, behind `Features:Files`): the scan above, `IFileStorage.ReadAsync`, the AppHost's ClamAV container (`clamav/clamav:1.5.4` pinned by digest `sha256:7054e3f3...c214e` too, port 3310 published on 127.0.0.1 only, signature volume, `CLAMD_CONF_StreamMaxLength=100M`, `AlertExceedsMax`, `AlertEncrypted`) and the worker's storage and scanner settings; tests use `ClamAvServer` (same image, offline, EICAR signature only).
-- Known limitation: the object is deleted before the runner commits the rejection; if that transaction rolls back, the outcome is lost, the file is claimed again after its backoff and rejected as missing (`scan_failed` instead of `malware`). The file is never served meanwhile. Moving the deletion after the commit needs an after-commit hook in the maintenance runner.
+- Known limitation: the object is deleted before the runner commits the rejection; if that transaction rolls back, the outcome is lost, the file is claimed again after its backoff and rejected as missing (`scan_failed` instead of `malware`). The file is never served meanwhile. (The runner now has an optional `IMaintenanceAfterCommit` step, used for the live notices; moving the object deletion there is still open.)
 - Not yet from step 23: a durable path for the rejection notice (no outbox event; the live hint is enough while the uploader can also read the file state). Also not yet: the production scanner (deploy phase) and signature freshness monitoring.
-- Not yet: the quota reservation (step 24 plugs in before the row is written in `FileService.StartAsync`), the 24-hour expiry of unattached uploads, browser CORS on the store for direct uploads from the web app, `X-Content-Type-Options` on the store's own responses (deploy-phase store config or proxy), one storage identity per bucket in deployments (development shares one SeaweedFS identity between the cells; the deploy checklist must require one per bucket), and a file name on downloads (the URL must not carry it; the client names the saved file).
+- Not yet: the quota reservation (step 24 plugs in before the row is written in `FileService.StartAsync`), thumbnails (step 25), quota release when a file is deleted or expires (step 24), `X-Content-Type-Options` on the store's own responses (deploy-phase store config or proxy), one storage identity per bucket in deployments (development shares one SeaweedFS identity between the cells; the deploy checklist must require one per bucket), and browser CORS on a production store (deploy phase; development allows the AppHost origins).
 
 - Phase 2 step 7 (Messaging): upload start asks Messaging's `IConversationReadAccess.CanPostAsync` (an open member of a conversation that is not archived); downloads keep asking read access, which an archived conversation keeps.
+
+## Attachments, deletion and cleanup (step 22)
+
+- Publishes `IFileAttachments` (Files.Contracts): `AttachAsync` (one conditional `UPDATE ... status = 'ready'` to `attached`, same uploader and organization, conversation in the allowed list, at most 10; null if any file does not qualify), `DescribeAsync` (attached files only, so a deleted file vanishes from reads at once), `ReleaseAsync` (a deleted message's files become `deleted`). Messaging's `AddMessaging` registers a throwing fallback; `AddFiles` and `AddFileScanning` replace it. Files never reads Messaging's tables.
+- `DELETE .../files/{id}`: the uploader (still able to read the conversation), or `files.remove-others-public` for an attached file of a public channel (`IConversationReadAccess.IsPublicChannelAsync`); everyone else `404 files.not_found`. Marks `deleted` and writes `files.file-deleted.v1 { fileId, messageId? }` (ids only) in the same transaction; the worker's `files` outbox relay publishes it.
+- Jobs (maintenance role; grants `SELECT, UPDATE` on `deleted_at`, `object_deleted_at`, `purge_attempts`, `purge_next_at` only, migration `20261212100000_AddFileDeletion`): `files.upload-expiry` (`pending` and `ready` older than 24 h become `expired`; scanning files belong to the scan job) and `files.object-purge` (deletes the objects of `deleted` and `expired` files 30 minutes after creation at the earliest, batches of 50, `FOR UPDATE SKIP LOCKED`, sets `object_deleted_at` for the objects it deleted; a failing object is retried with a backoff in `purge_attempts` and `purge_next_at` and never blocks the others). Counts only in logs.
+- Not yet: quota release for deleted and expired files (step 24), thumbnails and their purge (step 25), hidden-file rules in Files' own lists (step 24).
+- Download with `Accept: application/json` answers `200 { url, expiresAt }` (`SignedUrlJson`), otherwise the `302`; `FileReady` goes to the uploader after a clean scan (sent with `FileRejected` right after the batch commits, through `IMaintenanceAfterCommit`; the scan job also reads `kind`, migration `GrantKindToScanJob`). The development store allows only the AppHost's `WebOrigins.ForUploads` (web and desktop, not ops) for browser uploads (`-s3.allowedOrigins`); production storage needs its real origins (deploy phase).
+- File names on downloads: the presigned `PUT` signs a `Content-Disposition` (`DownloadDisposition.For(name)`: `attachment; filename="<ASCII fallback>"; filename*=UTF-8''<RFC 8187>`, pure ASCII) that the store keeps with the object and returns on `GET`, so the name is in no URL. A `PUT` without it, or with another value, is refused. Rows with `disposition_stored = false` (before migration `AddStoredDisposition`) still get `response-content-disposition=attachment` in their download URL: never inline.

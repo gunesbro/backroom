@@ -136,4 +136,16 @@ internal interface IMessageStore
     /// (<paramref name="beforeAt"/>, <paramref name="beforeId"/>), at most <paramref name="count"/>: one statement on <c>pins_conversation_idx</c> with the messages joined by primary key.
     /// </summary>
     Task<IReadOnlyList<MessageEntry>> ListPinsAsync(Guid conversationId, DateTimeOffset beforeAt, Guid beforeId, int count, Guid readerAccountId, long visibleFromSeq, CancellationToken cancellationToken);
+
+    /// <summary>Records the files the message carries, in their order (positions from 1): one statement. The files were attached by <c>IFileAttachments</c> in the same unit of work.</summary>
+    Task AddAttachmentsAsync(Guid organizationId, Guid messageId, IReadOnlyList<Guid> fileIds, CancellationToken cancellationToken);
+
+    /// <summary>The attachment rows of the messages (in message and position order): one statement on the primary key, at most 1,000 ids.</summary>
+    Task<IReadOnlyList<AttachmentRow>> ListAttachmentsAsync(IReadOnlyCollection<Guid> messageIds, CancellationToken cancellationToken);
+
+    /// <summary>The live message that carries the file and its live forwarded copies, at most <paramref name="limit"/> rows (the copy cap is 100); none when no live message carries it.</summary>
+    Task<IReadOnlyList<FileCarrier>> FindFileCarriersAsync(Guid organizationId, Guid fileId, int limit, CancellationToken cancellationToken);
+
+    /// <summary>Removes the attachment row of a deleted file and returns the message that carried it, or <see langword="null"/> if no live message did.</summary>
+    Task<Guid?> RemoveAttachmentAsync(Guid organizationId, Guid fileId, CancellationToken cancellationToken);
 }

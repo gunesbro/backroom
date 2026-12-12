@@ -22,6 +22,7 @@ internal sealed partial class ForwardedCopyRefresher(
     ILiveEventPublisher live,
     AfterCommitActions afterCommit,
     ForwardingFeature feature,
+    Attachments.MessageAttachments attachmentLoader,
     History.HistoryBoundaries boundaries,
     TimeProvider timeProvider,
     ILogger<ForwardedCopyRefresher> logger)
@@ -50,7 +51,9 @@ internal sealed partial class ForwardedCopyRefresher(
         // No reader: the live shape is the same for everyone, the link only for a public source. The plan boundary applies as on reads (an original the plan
         // hides cannot be edited or deleted, but a live shape never carries hidden content).
         var origin = await messages.ListForwardOriginsAsync([originalId], Guid.Empty, await boundaries.VisibleFromAsync(cancellationToken), cancellationToken) is { Count: > 0 } origins ? origins[0] : null;
-        var forward = ForwardLive.Of(ForwardView.ForLive(origin));
+        // The original's files go with the shape, unless it is deleted or hidden (a copy never makes a hidden original's files visible).
+        var files = origin is { Deleted: false, Hidden: false } ? Attachments.MessageAttachments.ToLive(await attachmentLoader.OfAsync(originalId, cancellationToken)) : null;
+        var forward = ForwardLive.Of(ForwardView.ForLive(origin), files);
         var epoch = await cellEpoch.ConfirmedEpochAsync(cancellationToken) is { } confirmed ? confirmed.ToString(CultureInfo.InvariantCulture) : null;
         var at = timeProvider.GetUtcNow().ToString("O", CultureInfo.InvariantCulture);
         var payloads = new List<MessageEditedPayload>();

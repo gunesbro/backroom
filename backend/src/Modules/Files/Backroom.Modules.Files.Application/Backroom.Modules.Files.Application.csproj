@@ -8,6 +8,7 @@
     <ProjectReference Include="..\..\..\BuildingBlocks\Backroom.BuildingBlocks.Application\Backroom.BuildingBlocks.Application.csproj" />
     <ProjectReference Include="..\Backroom.Modules.Files.Contracts\Backroom.Modules.Files.Contracts.csproj" />
     <ProjectReference Include="..\..\Messaging\Backroom.Modules.Messaging.Contracts\Backroom.Modules.Messaging.Contracts.csproj" />
+    <ProjectReference Include="..\..\Permissions\Backroom.Modules.Permissions.Contracts\Backroom.Modules.Permissions.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

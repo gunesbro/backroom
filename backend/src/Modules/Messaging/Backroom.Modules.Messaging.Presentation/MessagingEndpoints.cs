@@ -479,7 +479,7 @@ public static partial class MessagingEndpoints
     private static async Task<IResult> SendMessageAsync(
         Guid conversationId, SendMessageRequest request, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken)
     {
-        var result = await messages.SendAsync(account.AccountId, conversationId, request.ClientMessageId, request.Text, request.Blocks, request.ReplyToMessageId, cancellationToken);
+        var result = await messages.SendAsync(account.AccountId, conversationId, request.ClientMessageId, request.Text, request.Blocks, request.ReplyToMessageId, request.Attachments, cancellationToken);
         return IsEpochUnconfirmed(result)
             ? EpochUnconfirmed(httpContext)
             : result.ToHttpResult(sent => sent.Created
@@ -491,7 +491,7 @@ public static partial class MessagingEndpoints
         Guid conversationId, Guid rootId, ReplyRequest request, ICurrentAccount account, MessageService messages, HttpContext httpContext, CancellationToken cancellationToken)
     {
         var result = await messages.ReplyAsync(
-            account.AccountId, conversationId, rootId, request.ClientMessageId, request.Text, request.Blocks, request.AlsoSendToChannel ?? false, cancellationToken);
+            account.AccountId, conversationId, rootId, request.ClientMessageId, request.Text, request.Blocks, request.AlsoSendToChannel ?? false, request.Attachments, cancellationToken);
         return IsEpochUnconfirmed(result)
             ? EpochUnconfirmed(httpContext)
             : result.ToHttpResult(reply =>
@@ -651,16 +651,20 @@ public static partial class MessagingEndpoints
         ? null
         : new(new ForwardSourceResponse(view.SourceKind, view.SourceName), view.Deleted, view.OriginalMessageId, view.OriginalConversationId, view.ThreadId, view.RootMessageId, view.AuthorAccountId, view.Blocks, view.Text, view.CreatedAt, view.Hidden ? true : null);
 
+    // Absent while the attachments flag is off, empty for a message without files and for a tombstone's absence.
+    private static AttachmentResponse[]? ToAttachments(IReadOnlyList<Backroom.Modules.Files.Contracts.FileAttachment>? files) =>
+        files is null ? null : [.. files.Select(file => new AttachmentResponse(file.FileId, file.Name, file.Size, Application.Attachments.MessageAttachments.KindName(file.Kind), file.HasThumbnail))];
+
     private static BroadcastOfResponse? ToBroadcast(BroadcastReference? reference) =>
         reference is null ? null : new(reference.MessageId, reference.ThreadId, reference.RootMessageId);
 
     // A tombstone answers with its numbers and times only (docs/adr/0011): no author, no client id, no content; a deleted root keeps its
     // thread summary, so its thread stays reachable (docs/contracts/phase-2.md, flow 2: deleting a root keeps its thread under a tombstone).
     private static MessageResponse ToResponse(MessageEntry message) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks, ToSaved(message.Saved))
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks, ToSaved(message.Saved), ToAttachments(message.Attachments))
         : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 
     private static SentMessageResponse ToResponse(MessageEntry message, string epoch) => message.DeletedAt is null
-        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks, ToSaved(message.Saved))
+        ? new(message.Id, message.Seq, message.VersionSeq, message.ClientMessageId, message.AuthorAccountId, message.Text, message.Blocks, message.CreatedAt, null, message.EditedAt, epoch, ToQuote(message.ReplyTo), ToReactions(message.Reactions), ToPin(message.Pinned), message.Kind, ToThread(message.Thread), ToBroadcast(message.BroadcastOf), ToForward(message.Forward), message.NoteBlocks, ToSaved(message.Saved), ToAttachments(message.Attachments))
         : new(message.Id, message.Seq, message.VersionSeq, null, null, null, null, message.CreatedAt, message.DeletedAt, null, epoch, Pinned: ToPin(message.Pinned), Thread: ToThread(message.Thread));
 }

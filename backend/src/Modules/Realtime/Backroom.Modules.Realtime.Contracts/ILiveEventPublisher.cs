@@ -82,6 +82,9 @@ public interface ILiveEventPublisher
     /// </summary>
     Task PublishAsync(FileRejectedPayload payload, CancellationToken cancellationToken);
 
+    /// <summary>Sends <c>FileReady</c> to the uploader's own account group in the payload's organization and to nobody else (ids, status and kind only).</summary>
+    Task PublishAsync(FileReadyPayload payload, CancellationToken cancellationToken);
+
     /// <summary>
     /// Takes the account's connections out of the conversation's group on every node, after the commit that ended its
     /// membership. Best effort and bounded like a publish (it never throws): the durable path is Realtime's consumer of

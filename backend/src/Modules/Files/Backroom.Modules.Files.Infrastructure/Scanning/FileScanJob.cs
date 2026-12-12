@@ -17,17 +17,14 @@ namespace Backroom.Modules.Files.Infrastructure.Scanning;
 /// files behind it, and another worker does not take it meanwhile. The claimed files are scanned in the background, at
 /// most <see cref="Concurrency"/> at a time, streamed from storage to <see cref="IFileScanner"/>; their outcomes wait
 /// in memory for the next run (a lost outcome only means a retry after the backoff).
-/// A rejection also tells the uploader (<c>FileRejected</c>, ids and a reason code only): the notice is staged when the update
-/// that rejects the file ran. At the start of the next run the job keeps only the staged files the database shows as
-/// <c>rejected</c> (a transaction that rolled back leaves none) and publishes those from the background, so a notice never
-/// goes out for an uncommitted rejection and a slow backplane does not hold the transaction (a lost notice only means the uploader finds the file rejected when looking).
+/// A rejection also tells the uploader (<c>FileRejected</c>, ids and a reason code only), and a clean file its uploader (<c>FileReady</c>: ids, status and kind): the notices are collected when the update ran and sent by <see cref="AfterCommitAsync"/> right after the runner committed the batch (a rollback sends nothing). Before sending, the job keeps only the files the database still shows as <c>rejected</c> or <c>ready</c>/<c>attached</c>; if that check fails the notices wait for the next run. They go out from the background, so a slow backplane does not hold a connection (a lost notice only means the uploader finds the state when looking).
 /// A clean file becomes <c>ready</c>. An infected one, one whose object is gone, and one that failed
 /// <see cref="MaxAttempts"/> times become <c>rejected</c> and their object is deleted. When the scanner itself cannot
 /// be reached the attempt is given back and claiming pauses for <see cref="OutagePause"/>: an outage never rejects
 /// files, and a file stays <c>scanning</c> and unserved until a scan answers. The role reads no name or type. Logs carry
 /// ids only.
 /// </summary>
-internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog, IDisposable
+internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog, IMaintenanceAfterCommit, IDisposable
 {
     public const string JobName = "files.file-scan";
 
@@ -60,7 +57,9 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         RETURNING f.id, f.org_id, f.storage_key, f.size, f.scan_attempts
         """;
 
-    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2 WHERE id = $1 AND status = 'scanning'";
+    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2 WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, kind";
+
+    private const string ReadyKeptSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status IN ('ready', 'attached')";
 
     private const string RejectSql = "UPDATE files.files SET status = 'rejected' WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id";
 
@@ -82,6 +81,9 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
     private readonly SemaphoreSlim _slots = new(Concurrency, Concurrency);
     private readonly ConcurrentQueue<Outcome> _outcomes = new();
     private readonly ConcurrentQueue<FileRejectedPayload> _staged = new();
+    private readonly ConcurrentQueue<FileReadyPayload> _stagedReady = new();
+    private readonly List<FileRejectedPayload> _commitRejected = [];
+    private readonly List<FileReadyPayload> _commitReady = [];
     private int _publishing;
     private readonly CancellationTokenSource _stop = new();
     private int _inFlight;
@@ -111,7 +113,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
     /// <summary>Finished scans waiting to be applied (for tests).</summary>
     internal int OutcomesReady => _outcomes.Count;
 
-    internal int PendingWork => Volatile.Read(ref _inFlight) + _outcomes.Count + _staged.Count + Volatile.Read(ref _publishing);
+    internal int PendingWork => Volatile.Read(ref _inFlight) + _outcomes.Count + _staged.Count + _stagedReady.Count + _commitRejected.Count + _commitReady.Count + Volatile.Read(ref _publishing);
 
     public string Name => JobName;
 
@@ -122,27 +124,15 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
     public async Task<int> RunBatchAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        // The notices staged by earlier runs, whose transactions the runner committed before it started this one.
-        var due = new List<FileRejectedPayload>();
-        while (due.Count < 64 && _staged.TryDequeue(out var notice))
-        {
-            due.Add(notice);
-        }
+        // Notices an earlier after-commit step could not send (its check failed): tried again here.
+        await DrainAsync(connection, transaction, cancellationToken);
 
-        if (due.Count > 0)
-        {
-            due = await KeepRejectedAsync(connection, transaction, due, cancellationToken);
-            if (due.Count > 0)
-            {
-                // Sent from the background: a slow backplane must not hold this transaction and its pooled connection.
-                Interlocked.Increment(ref _publishing);
-                _ = Task.Run(() => PublishAsync(due), CancellationToken.None);
-            }
-        }
-
+        _commitRejected.Clear();
+        _commitReady.Clear();
         var now = _timeProvider.GetUtcNow();
         var applied = new List<Outcome>();
         var rejected = new List<FileRejectedPayload>();
+        var ready = new List<FileReadyPayload>();
         while (applied.Count < 64 && _outcomes.TryDequeue(out var outcome))
         {
             applied.Add(outcome);
@@ -152,7 +142,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         {
             foreach (var outcome in applied)
             {
-                await ApplyAsync(connection, transaction, outcome, now, rejected, cancellationToken);
+                await ApplyAsync(connection, transaction, outcome, now, rejected, ready, cancellationToken);
             }
         }
         catch
@@ -166,10 +156,9 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
             throw;
         }
 
-        foreach (var notice in rejected)
-        {
-            _staged.Enqueue(notice);
-        }
+        // Sent by the after-commit step, once the runner committed this batch (a rollback sends nothing).
+        _commitRejected.AddRange(rejected);
+        _commitReady.AddRange(ready);
 
         var claims = new List<Claim>();
         var capacity = ClaimLimit - Volatile.Read(ref _inFlight);
@@ -194,6 +183,83 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         return Math.Min(applied.Count + claims.Count, BatchSize);
     }
 
+    /// <summary>Right after the runner committed a batch: the notices it produced go out at once, not with the next run. Notices whose check fails stay queued for the next run.</summary>
+    public async Task AfterCommitAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        foreach (var notice in _commitRejected)
+        {
+            _staged.Enqueue(notice);
+        }
+
+        foreach (var notice in _commitReady)
+        {
+            _stagedReady.Enqueue(notice);
+        }
+
+        _commitRejected.Clear();
+        _commitReady.Clear();
+        await DrainAsync(connection, null, cancellationToken);
+    }
+
+    // Keeps only the notices whose file the database still shows as rejected, ready or attached, and sends them from the background (a slow backplane must
+    // not hold a transaction or a pooled connection). When the check fails the notices go back to their queues.
+    private async Task DrainAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
+    {
+        var staged = new List<FileRejectedPayload>();
+        while (staged.Count < 64 && _staged.TryDequeue(out var notice))
+        {
+            staged.Add(notice);
+        }
+
+        var stagedReady = new List<FileReadyPayload>();
+        while (stagedReady.Count < 64 && _stagedReady.TryDequeue(out var readyNotice))
+        {
+            stagedReady.Add(readyNotice);
+        }
+
+        List<FileRejectedPayload> due = staged;
+        List<FileReadyPayload> dueReady = stagedReady;
+        try
+        {
+            if (staged.Count > 0)
+            {
+                due = await KeepRejectedAsync(connection, transaction, staged, cancellationToken);
+            }
+
+            if (stagedReady.Count > 0)
+            {
+                dueReady = await KeepReadyAsync(connection, transaction, stagedReady, cancellationToken);
+            }
+        }
+        catch
+        {
+            foreach (var notice in staged)
+            {
+                _staged.Enqueue(notice);
+            }
+
+            foreach (var notice in stagedReady)
+            {
+                _stagedReady.Enqueue(notice);
+            }
+
+            throw;
+        }
+
+        if (due.Count > 0)
+        {
+            Interlocked.Increment(ref _publishing);
+            _ = Task.Run(() => PublishAsync(due), CancellationToken.None);
+        }
+
+        if (dueReady.Count > 0)
+        {
+            Interlocked.Increment(ref _publishing);
+            _ = Task.Run(() => PublishReadyAsync(dueReady), CancellationToken.None);
+        }
+    }
+
     public async Task<MaintenanceBacklog> MeasureBacklogAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -214,7 +280,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
     }
 
     // Only the files the database says are rejected: a transaction that rolled back after staging leaves a scanning file.
-    private static async Task<List<FileRejectedPayload>> KeepRejectedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<FileRejectedPayload> staged, CancellationToken cancellationToken)
+    private static async Task<List<FileRejectedPayload>> KeepRejectedAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, List<FileRejectedPayload> staged, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(RejectedSql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. staged.Select(notice => notice.FileId)] });
@@ -228,6 +294,42 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         }
 
         return [.. staged.Where(notice => rejected.Contains(notice.FileId))];
+    }
+
+    // Only the files the database says are ready (or attached since): a transaction that rolled back after staging leaves a scanning file.
+    private static async Task<List<FileReadyPayload>> KeepReadyAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, List<FileReadyPayload> staged, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ReadyKeptSql, connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. staged.Select(notice => notice.FileId)] });
+        var kept = new HashSet<Guid>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                kept.Add(reader.GetGuid(0));
+            }
+        }
+
+        return [.. staged.Where(notice => kept.Contains(notice.FileId))];
+    }
+
+    private async Task PublishReadyAsync(List<FileReadyPayload> notices)
+    {
+        try
+        {
+            foreach (var notice in notices)
+            {
+                await _live.PublishAsync(notice, _stop.Token);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LogNoticeFailed(_logger, exception.GetType().Name);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _publishing);
+        }
     }
 
     private async Task PublishAsync(List<FileRejectedPayload> notices)
@@ -249,7 +351,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         }
     }
 
-    private static async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Outcome outcome, DateTimeOffset now, List<FileRejectedPayload> rejected, CancellationToken cancellationToken)
+    private static async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Outcome outcome, DateTimeOffset now, List<FileRejectedPayload> rejected, List<FileReadyPayload> ready, CancellationToken cancellationToken)
     {
         switch (outcome.Kind)
         {
@@ -258,7 +360,11 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
                 {
                     command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
                     command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
-                    await command.ExecuteNonQueryAsync(cancellationToken);
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                    if (await reader.ReadAsync(cancellationToken))
+                    {
+                        ready.Add(new FileReadyPayload(reader.GetGuid(0), reader.GetGuid(1), outcome.Id, FileReadyPayload.Ready, reader.GetString(2)));
+                    }
                 }
 
                 break;

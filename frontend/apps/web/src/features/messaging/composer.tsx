@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ClipboardEvent,
+  type DragEvent,
   type ReactNode,
   type Ref,
   type SubmitEvent,
@@ -26,6 +28,9 @@ import {
 } from './rich-text/blocks';
 import type { RichFieldHandle, RichValue } from './rich-text/rich-field';
 import type { ComposerPolls } from './polls/poll-menu';
+import { attachmentMessages } from './attachments/attachments-messages';
+import type { Attachment } from './attachments/types';
+import { useAttachmentUploads, type ComposerAttachments } from './attachments/use-attachment-uploads';
 import { ScheduleMenu, type OffHours } from './scheduled/schedule-menu';
 import { scheduledMessages } from './scheduled/scheduled-messages';
 import { toSendAt } from './scheduled/times';
@@ -50,6 +55,11 @@ type SoonKey =
 
 /** The poll menu and its texts load only with the polls flag on (nothing of them is in the page otherwise). */
 const PollMenu = lazy(() => import('./polls/poll-menu').then(({ PollMenu: menu }) => ({ default: menu })));
+
+/** The tray of files (their rows, states and texts) loads only when a file was chosen. */
+const AttachmentTray = lazy(() =>
+  import('./attachments/attachment-tray').then(({ AttachmentTray: tray }) => ({ default: tray })),
+);
 
 /** The editor and Lexical load as their own chunk, only when the rich text flag is on. */
 /** Stands in for the rich text field while it loads: the toolbar row and the input at their final height, so the page does not move when the field arrives. */
@@ -127,6 +137,7 @@ export function Composer({
   extra,
   schedule,
   polls,
+  attachments,
   ref,
 }: {
   channelName: string;
@@ -144,10 +155,15 @@ export function Composer({
   schedule?: ComposerSchedule | undefined;
   /** The "+" menu's "Anket" entry (Phase 2 step 19); without it the button is a passive one. */
   polls?: ComposerPolls | undefined;
+  /**
+   * The attach button, drag and drop and paste (Phase 2 step 22): where the files go. Without it the button is a passive
+   * one. A message may be only files (then its text is empty).
+   */
+  attachments?: ComposerAttachments | undefined;
   /** Takes keyboard focus when it appears: it replaces the control that had it (the bar that offers to join). */
   focusOnMount?: boolean;
-  /** Gets the normalized text and, with the rich text editor, the blocks. */
-  onSend: (text: string, blocks?: Block[]) => void;
+  /** Gets the normalized text and, with the rich text editor, the blocks, and the ready files when there are any. */
+  onSend: (text: string, blocks?: Block[], attachments?: Attachment[]) => void;
   /** ArrowUp in the empty rich text field: edit the person's newest message (absent without message editing). */
   onEditLast?: (() => void) | undefined;
   /** The message the next one replies to: a bar above the field says so (docs/design: Main, `.rbar`). */
@@ -163,6 +179,11 @@ export function Composer({
 }) {
   const t = useTranslate(messages);
   const ts = useTranslate(scheduledMessages);
+  const ta = useTranslate(attachmentMessages);
+  const uploads = useAttachmentUploads(attachments);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [dropping, setDropping] = useState(false);
+  const dragDepth = useRef(0);
   const locale = useLocale();
   const counterId = useId();
   const hintId = useId();
@@ -189,7 +210,9 @@ export function Composer({
   const links = rich ? distinctWebLinks(blocks) : 0;
   const tooManyLinks = links > MAX_LINKS;
   const over = remaining < 0 || tooLarge || tooManyLinks;
-  const canSend = text.length > 0 && !over;
+  const files = uploads.ready;
+  // Files alone are a message; sending waits for every file to be ready, and for failed ones to be removed or tried again.
+  const canSend = (text.length > 0 || files.length > 0) && !over && !uploads.busy && !uploads.failed;
 
   useEffect(() => {
     if (!focusOnMount) return;
@@ -222,8 +245,10 @@ export function Composer({
   const submit = () => {
     if (!canSend || scheduleRunning.current) return;
     setScheduleNote(undefined);
-    if (rich) onSend(text, blocks);
+    if (files.length > 0) onSend(text, rich ? blocks : undefined, [...files]);
+    else if (rich) onSend(text, blocks);
     else onSend(text);
+    uploads.clear();
     clear();
   };
 
@@ -251,6 +276,36 @@ export function Composer({
     return undefined;
   };
 
+  // Files come in by the button, a drop on the composer or a paste (a screenshot or a copied file).
+  const carriesFiles = (transfer: DataTransfer | null) => transfer?.types.includes('Files') === true;
+  const dragEnter = (event: DragEvent) => {
+    if (!attachments || !carriesFiles(event.dataTransfer)) return;
+    dragDepth.current += 1;
+    setDropping(true);
+  };
+  const dragOver = (event: DragEvent) => {
+    if (attachments && carriesFiles(event.dataTransfer)) event.preventDefault();
+  };
+  const dragLeave = (event: DragEvent) => {
+    if (!attachments || !carriesFiles(event.dataTransfer)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDropping(false);
+  };
+  const drop = (event: DragEvent) => {
+    if (!attachments || !carriesFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDropping(false);
+    uploads.add([...event.dataTransfer.files]);
+  };
+  const paste = (event: ClipboardEvent) => {
+    const pasted = event.clipboardData.files;
+    // Text that comes with the file (copied from a page or a document) stays text.
+    if (!attachments || pasted.length === 0 || event.clipboardData.types.includes('text/plain')) return;
+    event.preventDefault();
+    uploads.add([...pasted]);
+  };
+
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter that confirms an input method's composition is not a send.
     if (event.key === 'Enter' && !event.shiftKey && !isComposingKey(event.nativeEvent)) {
@@ -275,7 +330,17 @@ export function Composer({
   );
   return (
     <form
-      className={compact ? 'bm-composer bm-composer--compact' : 'bm-composer'}
+      className={[
+        compact ? 'bm-composer bm-composer--compact' : 'bm-composer',
+        dropping ? 'bm-composer--dropping' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      onDragEnter={dragEnter}
+      onDragOver={dragOver}
+      onDragLeave={dragLeave}
+      onDrop={drop}
+      onPaste={paste}
       onSubmit={(event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
         submit();
@@ -373,6 +438,16 @@ export function Composer({
         </>
       )}
       {extra}
+      {dropping && (
+        <p className="bm-composer__drop" aria-hidden="true">
+          {ta('dropHint')}
+        </p>
+      )}
+      {(uploads.items.length > 0 || uploads.notice) && (
+        <Suspense fallback={null}>
+          <AttachmentTray uploads={uploads} scheduleNote={schedule !== undefined} />
+        </Suspense>
+      )}
       {scheduleNote && (
         <p
           className={scheduleNote.failed ? 'bm-composer__note bm-composer__note--error' : 'bm-composer__note'}
@@ -415,7 +490,36 @@ export function Composer({
           )}
           {passive('emoji', <Icon name="smile" />)}
           {passive('mention', <Icon name="mention" />)}
-          {passive('attachFile', <Icon name="attach" />)}
+          {attachments ? (
+            <>
+              <button
+                type="button"
+                className="bm-composer__toggle"
+                aria-label={ta('attachFile')}
+                title={`${ta('attachFile')} · ${ta('limitHint')}`}
+                onClick={() => {
+                  fileInput.current?.click();
+                }}
+              >
+                <Icon name="attach" />
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                tabIndex={-1}
+                aria-hidden="true"
+                onChange={(event) => {
+                  uploads.add([...(event.target.files ?? [])]);
+                  // The same file can be chosen again after it was removed.
+                  event.target.value = '';
+                }}
+              />
+            </>
+          ) : (
+            passive('attachFile', <Icon name="attach" />)
+          )}
         </Toolbar>
         <div className="bm-composer__meta">
           {showCounter ? (
@@ -439,7 +543,7 @@ export function Composer({
         </div>
         {schedule && (
           <ScheduleMenu
-            disabled={!canSend}
+            disabled={!canSend || uploads.items.length > 0}
             busy={scheduling}
             offHours={schedule.offHours}
             schedule={scheduleAt}

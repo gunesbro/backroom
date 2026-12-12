@@ -155,7 +155,7 @@ public sealed partial class MaintenanceJobRunner : BackgroundService, IAsyncDisp
         return total;
     }
 
-    private static async Task<int> RunBatchAsync(IMaintenanceJob job, NpgsqlConnection connection, CancellationToken cancellationToken)
+    private async Task<int> RunBatchAsync(IMaintenanceJob job, NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var handled = await job.RunBatchAsync(connection, transaction, cancellationToken);
@@ -165,7 +165,26 @@ public sealed partial class MaintenanceJobRunner : BackgroundService, IAsyncDisp
         }
 
         await transaction.CommitAsync(cancellationToken);
+        await RunAfterCommitAsync(job, connection, cancellationToken);
         return handled;
+    }
+
+    [SuppressMessage("Design", "CA1031", Justification = "The batch is committed; a failing announcement must not fail the run (the job retries what it keeps).")]
+    private async Task RunAfterCommitAsync(IMaintenanceJob job, NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        if (job is not IMaintenanceAfterCommit hook)
+        {
+            return;
+        }
+
+        try
+        {
+            await hook.AfterCommitAsync(connection, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogAfterCommitFailed(_logger, job.Name, exception.GetType().Name, SqlStateOf(exception));
+        }
     }
 
     [SuppressMessage("Design", "CA1031", Justification = "Measuring is best effort; a failure must not fail a run that already succeeded.")]
@@ -218,6 +237,9 @@ public sealed partial class MaintenanceJobRunner : BackgroundService, IAsyncDisp
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Maintenance job {Job} failed after handling {Rows} rows ({ExceptionType}, SQLSTATE {SqlState}); retrying in its next run.")]
     private static partial void LogRunFailed(ILogger logger, string job, int rows, string exceptionType, string sqlState);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The after-commit step of maintenance job {Job} failed ({ExceptionType}, SQLSTATE {SqlState}).")]
+    private static partial void LogAfterCommitFailed(ILogger logger, string job, string exceptionType, string sqlState);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Measuring the backlog of maintenance job {Job} failed ({ExceptionType}, SQLSTATE {SqlState}).")]
     private static partial void LogBacklogFailed(ILogger logger, string job, string exceptionType, string sqlState);

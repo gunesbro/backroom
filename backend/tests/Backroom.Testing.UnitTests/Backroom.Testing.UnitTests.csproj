@@ -17,6 +17,7 @@
        A template deleted from the theme stays in bin until it is cleaned; CI builds from a clean checkout. -->
   <ItemGroup>
     <None Include="..\..\src\Aspire\Backroom.AppHost\DevelopmentServices.cs" Link="apphost\DevelopmentServices.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\Aspire\Backroom.AppHost\WebOrigins.cs" Link="apphost\WebOrigins.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\src\Aspire\Backroom.AppHost\keycloak-themes\backroom\login\*.ftl;..\..\src\Aspire\Backroom.AppHost\keycloak-themes\backroom\login\upstream-templates.sha256" LinkBase="keycloak\theme" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

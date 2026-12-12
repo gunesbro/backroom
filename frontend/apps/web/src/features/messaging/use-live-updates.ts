@@ -42,6 +42,7 @@ import { refreshSavedLists } from './saved/saved-cache';
 import { clearBoundaryTimers, scheduleBoundarySync } from './plan-limits/boundary-event';
 import { clearPollReads, notePollVersion } from './polls/poll-live';
 import { scheduledKey } from './scheduled/scheduled-queries';
+import { noteFileOutcome } from './attachments/file-events';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 import type { MessageSync } from './sync/use-sync';
@@ -320,6 +321,16 @@ export function useLiveUpdates({
       }),
       gated('MessageEdited', (event) => {
         if (event.orgId === latest.current.orgId) applyMessageEdited(queryClient, event);
+      }),
+      // The scan of an uploaded file finished (to the uploader only): the upload that waits for it goes on or stops.
+      gated('FileReady', (event) => {
+        if (config.attachmentsEnabled && event.orgId === latest.current.orgId && event.status === 'ready') {
+          noteFileOutcome(event.fileId, 'ready');
+        }
+      }),
+      gated('FileRejected', (event) => {
+        if (config.attachmentsEnabled && event.orgId === latest.current.orgId)
+          noteFileOutcome(event.fileId, 'rejected');
       }),
       gated('MessageDeleted', (event) => {
         if (event.orgId !== latest.current.orgId) return;

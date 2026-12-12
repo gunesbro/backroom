@@ -1,3 +1,4 @@
+using Backroom.Modules.Files.Contracts;
 using Backroom.Modules.Messaging.Application.Saved;
 
 namespace Backroom.Modules.Messaging.Application.Messages;
@@ -14,6 +15,7 @@ namespace Backroom.Modules.Messaging.Application.Messages;
 /// <paramref name="ForwardOfMessageId"/> is the original of a forwarded copy (Phase 2 step 16), <paramref name="NoteBlocks"/> its note as stored and <paramref name="Forward"/> what it shows of the original for the reader (filled with the page; see <see cref="ForwardView"/>). A copy stores no content of the original: its <paramref name="Text"/> is the note's (empty without one) and its <paramref name="Blocks"/> are empty.
 /// <paramref name="Pinned"/> is who pinned the message and when (<see langword="null"/> when the pins flag is off; otherwise a state whose pin is null for an unpinned message and a tombstone).
 /// <paramref name="Saved"/> is the reader's own saved state (Phase 2 step 18): <see langword="null"/> when the message is not saved by the reader, when the saved flag is off and on tombstones.
+/// <paramref name="Attachments"/> are the files the message carries, in order (Phase 2 step 22): <see langword="null"/> when the attachments flag is off and on tombstones, empty when it carries none; a forwarded copy shows its original's (none when the original is deleted or hidden), a <c>thread_broadcast</c> row its reply's.
 /// </summary>
 internal sealed record MessageEntry(
     Guid Id,
@@ -35,7 +37,8 @@ internal sealed record MessageEntry(
     Guid? ForwardOfMessageId = null,
     string? NoteBlocks = null,
     ForwardView? Forward = null,
-    SavedState? Saved = null)
+    SavedState? Saved = null,
+    IReadOnlyList<FileAttachment>? Attachments = null)
 {
     /// <summary>The message whose reactions and pin this one shows: the reply for a <c>thread_broadcast</c> row, else itself.</summary>
     public Guid ContentId => BroadcastOf?.MessageId ?? Id;

@@ -16,6 +16,9 @@ internal sealed class ConversationReadAccess(IConversationStore conversations, I
         await conversations.FindAsync(organizationId, threadId, accountId, cancellationToken) is { IsThread: true, CanPost: true } thread
         && thread.ParentConversationId == conversationId;
 
+    public async Task<bool> IsPublicChannelAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken) =>
+        await conversations.FindAsync(organizationId, conversationId, accountId, cancellationToken) is { CanRead: true, IsPublicChannel: true };
+
     public async Task<bool> IsMemberAsync(Guid organizationId, Guid conversationId, Guid accountId, CancellationToken cancellationToken) =>
         await conversations.FindAsync(organizationId, conversationId, accountId, cancellationToken) is { IsMember: true };
 

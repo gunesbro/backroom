@@ -20,13 +20,13 @@ internal sealed class ScheduledMessageSender(MessageService messages)
         if (row.ThreadRootMessageId is { } root)
         {
             var reply = await messages.ReplyAsync(
-                row.AccountId, row.ConversationId, root, row.Id, row.Text, blocks, row.AlsoSendToChannel, cancellationToken);
+                row.AccountId, row.ConversationId, root, row.Id, row.Text, blocks, row.AlsoSendToChannel, attachments: null, cancellationToken);
             return reply.IsSuccess
                 ? new ScheduledSent(row.ConversationId, reply.GetValueOrThrow().Sent.Message.Id, reply.GetValueOrThrow().ThreadId)
                 : reply.Error;
         }
 
-        var sent = await messages.SendAsync(row.AccountId, row.ConversationId, row.Id, row.Text, blocks, row.ReplyToMessageId, cancellationToken);
+        var sent = await messages.SendAsync(row.AccountId, row.ConversationId, row.Id, row.Text, blocks, row.ReplyToMessageId, attachments: null, cancellationToken);
         return sent.IsSuccess
             ? new ScheduledSent(row.ConversationId, sent.GetValueOrThrow().Message.Id, null)
             : sent.Error;

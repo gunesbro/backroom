@@ -127,6 +127,12 @@ internal static class CellModules
                 builder.Services.AddRealtimePlanLimitConsumers();
             }
 
+            // A deleted file leaves its message (Phase 2 step 22), behind a flag; the file jobs run with Features:Files.
+            if (builder.Configuration.GetValue<bool>(MessagingModule.AttachmentsFlag))
+            {
+                builder.Services.AddMessagingAttachmentConsumers();
+            }
+
             builder.Services.AddMessagingErasure();
             builder.Services.AddMessagingJobs();
 
