@@ -86,6 +86,54 @@ public sealed class ThumbnailGeneratorTests
     }
 
     [Fact]
+    public void Generate_DropsTheColourProfileOfTheSourceAndConvertsToSrgb()
+    {
+        var source = TestImages.DisplayP3Jpeg(400, 300, 30, 220, 60);
+        Encoding.Latin1.GetString(source).Should().Contain("ICC_PROFILE", "the source carries a colour profile");
+        using (var codec = SKCodec.Create(new MemoryStream(source)))
+        {
+            codec.Info.ColorSpace.Should().NotBeNull();
+        }
+
+        var result = _generator.Generate(source);
+
+        var expected = TestImages.DisplayP3InSrgb(30, 220, 60);
+        foreach (var thumbnail in result.Thumbnails!)
+        {
+            Encoding.Latin1.GetString(thumbnail.Content).Should().NotContain("ICCP", "no colour profile is carried over");
+            using var decoded = SKBitmap.Decode(thumbnail.Content);
+            var actual = decoded.GetPixel(decoded.Width / 2, decoded.Height / 2);
+            Math.Abs(actual.Red - expected.Red).Should().BeLessThan(12);
+            Math.Abs(actual.Green - expected.Green).Should().BeLessThan(12);
+            Math.Abs(actual.Blue - expected.Blue).Should().BeLessThan(12);
+            (Math.Abs(actual.Red - 30) + Math.Abs(actual.Green - 220) > 16).Should().BeTrue("the colour was converted, not copied");
+        }
+    }
+
+    [Fact]
+    public void Inspect_ForAnExtremelyTallImage_RefusesFromTheHeader()
+    {
+        var tall = TestImages.BombPng(360, 138_800);
+
+        var inspection = _generator.Inspect(tall);
+
+        inspection.Failure.Should().Be(ThumbnailFailure.TooLarge, "the largest thumbnail would be taller than the cap");
+        _generator.Generate(tall).Thumbnails.Should().BeNull();
+    }
+
+    [Fact]
+    public void Inspect_ForAProgressiveJpeg_EstimatesTheCoefficientsOfTheWholeImage()
+    {
+        var baseline = TestImages.Quadrants(4000, 3000, SKEncodedImageFormat.Jpeg);
+        var progressive = TestImages.AsProgressiveHeader(baseline);
+
+        var plain = _generator.Inspect(baseline);
+        var estimate = _generator.Inspect(progressive);
+
+        estimate.DecodeBytes.Should().BeGreaterThan(plain.DecodeBytes + 4000L * 3000 * 3 * 2 - 1);
+    }
+
+    [Fact]
     public void Generate_KeepsTheTransparencyOfAPng()
     {
         var result = _generator.Generate(TestImages.HalfTransparentPng(200, 100));
@@ -96,15 +144,22 @@ public sealed class ThumbnailGeneratorTests
     }
 
     [Fact]
-    public void Generate_ForAGif_UsesTheFirstFrame()
+    public void Generate_ForAMultiFrameGif_UsesTheFirstFrameOnly()
     {
-        // A 1x1 GIF with one frame (the smallest valid one); a decoder that read every frame would still pass, but a failure here shows the format is accepted.
-        var gif = Convert.FromBase64String("R0lGODlhAQABAIAAAP8AAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+        var gif = TestImages.Gif(200, 100, 0, 1, 2);
+        using (var codec = SKCodec.Create(new MemoryStream(gif)))
+        {
+            codec.FrameCount.Should().Be(3, "the source really has three frames");
+        }
 
         var result = _generator.Generate(gif);
 
         result.Failure.Should().BeNull();
-        result.Thumbnails!.Should().OnlyContain(thumbnail => thumbnail.Width == 1 && thumbnail.Height == 1);
+        foreach (var thumbnail in result.Thumbnails!)
+        {
+            using var decoded = SKBitmap.Decode(thumbnail.Content);
+            TestImages.IsNear(decoded.GetPixel(decoded.Width / 2, decoded.Height / 2), TestImages.Red).Should().BeTrue("the first frame is red, the others are green and blue");
+        }
     }
 
     [Fact]

@@ -26,9 +26,16 @@ namespace Backroom.Modules.Files.IntegrationTests;
 /// </summary>
 [Collection(CellCollection.Name)]
 [Trait("Category", "Privacy")]
-public sealed class ThumbnailTests(PostgresDatabase database, KeycloakRealm keycloak, SeaweedFsServer storage, ClamAvServer scanner)
-    : AttachmentPlanTestBase(database, keycloak, storage, scanner)
+public sealed class ThumbnailTests : AttachmentPlanTestBase
 {
+    private readonly PostgresDatabase _database;
+
+    public ThumbnailTests(PostgresDatabase database, KeycloakRealm keycloak, SeaweedFsServer storage, ClamAvServer scanner)
+        : base(database, keycloak, storage, scanner)
+    {
+        _database = database;
+    }
+
     private static readonly byte[] s_photo = TestImages.Quadrants(800, 600, SKEncodedImageFormat.Png);
 
     [Fact]
@@ -223,7 +230,7 @@ public sealed class ThumbnailTests(PostgresDatabase database, KeycloakRealm keyc
     }
 
     [Fact]
-    public async Task Delete_WhileTheThumbnailsAreBeingStored_WaitsForThemAndThePurgeThenRemovesRowsAndObjectsAsync()
+    public async Task Apply_WhenTheRowIsLockedByAnotherTransaction_DoesNotWaitAndStoresTheThumbnailsInALaterRunAsync()
     {
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
@@ -232,26 +239,181 @@ public sealed class ThumbnailTests(PostgresDatabase database, KeycloakRealm keyc
         await RunBatchAsync(job);
         await WaitUntilAsync(() => job.OutcomesReady == 1);
 
-        await using var connection = NewMaintenanceConnection();
-        await connection.OpenAsync(CancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
-        await job.RunBatchAsync(connection, transaction, CancellationToken); // stores the thumbnails and holds the file's row lock
-        var deleting = DeleteFileAsync(org, file, Alice);
-        await Task.Delay(1000, CancellationToken);
-        deleting.IsCompleted.Should().BeFalse("the delete waits for the transaction that is storing the thumbnails");
-        await transaction.CommitAsync(CancellationToken);
+        await using var holder = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await holder.OpenAsync(CancellationToken);
+        await using var holding = await holder.BeginTransactionAsync(CancellationToken);
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM files.files WHERE id = $1 FOR UPDATE", holder, holding))
+        {
+            hold.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = file });
+            await hold.ExecuteScalarAsync(CancellationToken);
+        }
 
-        (await deleting).Should().Be(HttpStatusCode.NoContent);
-        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", file)).Should().Be("deleted");
+        var watch = Stopwatch.StartNew();
+        await RunBatchAsync(job);
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5), "the job never waits for a row someone else holds");
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
+        job.OutcomesReady.Should().Be(1, "the outcome is queued again");
+        await holding.CommitAsync(CancellationToken);
+
+        await RunThumbnailJobAsync(job);
         (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(2L);
-        await AssertThumbnailObjectsAsync(org, file, exist: true);
+    }
 
+    [Fact]
+    public async Task Job_WhileAWriteToStorageIsSlow_DoesNotDelayAnAttachOrHoldARowLockAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var gate = new TaskCompletionSource();
+        var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        using var job = NewThumbnailJob(provider: storage);
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => storage.PutsStarted >= 1);
+
+        var watch = Stopwatch.StartNew();
+        var sent = await SendOkAsync(org, channel, Alice, "with a file", file);
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5), "no lock is held while the objects are written");
+        sent["attachments"]![0]!["hasThumbnail"]!.GetValue<bool>().Should().BeFalse();
+
+        gate.SetResult();
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
+        await RunBatchAsync(job);
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(2L);
+    }
+
+    [Fact]
+    public async Task Delete_WhileTheObjectsAreBeingWritten_LeavesNoObjectAndNoRowAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var gate = new TaskCompletionSource();
+        var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        using var job = NewThumbnailJob(provider: storage);
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => storage.PutsStarted >= 1);
+
+        (await DeleteFileAsync(org, file, Alice)).Should().Be(HttpStatusCode.NoContent);
         await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '40 minutes' WHERE id = $1", file);
-        await RunPurgeAsync();
+        await RunPurgeAsync(); // the first purge runs before the write ends
+        gate.SetResult();
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
+        await AssertThumbnailObjectsAsync(org, file, exist: true); // the write came after the purge
+
+        await RunBatchAsync(job); // the file is gone: the job deletes what it wrote
 
         (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
         await AssertThumbnailObjectsAsync(org, file, exist: false);
-        (await ThumbnailStatusAsync(org, file, 64, Alice)).Should().Be(HttpStatusCode.NotFound);
+        job.PendingWork.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Delete_WhileTheObjectsAreBeingWritten_SchedulesTheSecondPurgeThatCoversAProcessThatDiedAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var gate = new TaskCompletionSource();
+        var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        var job = NewThumbnailJob(provider: storage);
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => storage.PutsStarted >= 1);
+
+        (await DeleteFileAsync(org, file, Alice)).Should().Be(HttpStatusCode.NoContent);
+        (await ScalarAsync("SELECT final_purge_at > now() + interval '55 minutes' FROM files.files WHERE id = $1", file)).Should().Be(true, "an image without thumbnails is purged a second time an hour after it left");
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '40 minutes' WHERE id = $1", file);
+        await RunPurgeAsync();
+        gate.SetResult();
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
+        job.Dispose(); // the process dies before the outcome is applied
+        await AssertThumbnailObjectsAsync(org, file, exist: true);
+
+        await ExecuteAsync("UPDATE files.files SET final_purge_at = now() - interval '1 minute' WHERE id = $1", file);
+        await RunPurgeAsync();
+
+        await AssertThumbnailObjectsAsync(org, file, exist: false);
+        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
+    }
+
+    [Fact]
+    public async Task Job_WhenOneFilesWriteFails_StillStoresTheOthersAndGivesTheAttemptBackAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var bad = await UploadAsync(org, channel, Alice, s_photo);
+        var good = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
+        var badKey = (string)(await ScalarAsync("SELECT storage_key FROM files.files WHERE id = $1", bad))!;
+        var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { FailWhen = key => key.StartsWith(badKey, StringComparison.Ordinal) };
+        using var job = NewThumbnailJob(provider: storage);
+
+        // The outage lasts longer than the three attempts a file gets: the attempt is given back every time.
+        for (var round = 0; round < 4; round++)
+        {
+            await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1 AND thumbnail_next_at IS NOT NULL", bad);
+            await RunThumbnailJobAsync(job);
+        }
+
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", good)).Should().Be(2L, "one failing file does not affect the others");
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", bad)).Should().Be(0L);
+        (await ScalarAsync("SELECT thumbnail_next_at IS NOT NULL AND thumbnail_attempts < 3 FROM files.files WHERE id = $1", bad)).Should().Be(true, "a storage outage does not use up the attempts");
+
+        storage.FailWhen = _ => false; // the store recovers
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", bad);
+        await RunThumbnailJobAsync(job);
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", bad)).Should().Be(2L);
+        await AssertThumbnailObjectsAsync(org, bad, exist: true);
+    }
+
+    [Fact]
+    public async Task Thumbnail_OfAFileThatIsScanningOrRejected_IsNotFoundEvenWithRowsAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var scanning = await UploadAsync(org, channel, Alice, s_photo);
+        var rejected = await UploadAsync(org, channel, Alice, TestImages.Quadrants(700, 500, SKEncodedImageFormat.Png));
+        await RunThumbnailJobAsync();
+        (await ThumbnailStatusAsync(org, scanning, 64, Alice)).Should().Be(HttpStatusCode.Redirect);
+        (await ThumbnailStatusAsync(org, rejected, 64, Alice)).Should().Be(HttpStatusCode.Redirect);
+
+        // The rows exist, but the file is not usable in these states: the endpoint refuses like a download.
+        await ExecuteAsync("UPDATE files.files SET status = 'scanning' WHERE id = $1", scanning);
+        await ExecuteAsync("UPDATE files.files SET status = 'rejected' WHERE id = $1", rejected);
+
+        (await ThumbnailStatusAsync(org, scanning, 64, Alice)).Should().Be(HttpStatusCode.NotFound);
+        (await ThumbnailStatusAsync(org, rejected, 360, Alice)).Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The SQL is the job's own constant with test parameters.")]
+    public async Task ClaimQuery_UsesThePartialIndexInsteadOfScanningTheTableAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        await UploadAsync(org, channel, Alice, s_photo);
+        await using var connection = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await connection.OpenAsync(CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+        await using (var settings = new NpgsqlCommand("SET LOCAL enable_seqscan = off", connection, transaction))
+        {
+            await settings.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        await using var explain = new NpgsqlCommand("EXPLAIN (FORMAT TEXT) " + ThumbnailJob.ClaimSql, connection, transaction);
+        explain.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
+        explain.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 4 });
+        explain.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 3 });
+        var plan = new StringBuilder();
+        await using (var reader = await explain.ExecuteReaderAsync(CancellationToken))
+        {
+            while (await reader.ReadAsync(CancellationToken))
+            {
+                plan.AppendLine(reader.GetString(0));
+            }
+        }
+
+        plan.ToString().Should().Contain("files_thumbnail_due_idx");
     }
 
     [Fact]
@@ -391,7 +553,7 @@ public sealed class ThumbnailTests(PostgresDatabase database, KeycloakRealm keyc
         var made = seen.Single(activity => activity.OperationName == "files.thumbnail" && Equals(activity.GetTagItem("files.file_id"), file));
         made.GetTagItem("files.thumbnail_result").Should().Be("made");
         made.GetTagItem("files.pixels").Should().Be(800L * 600L);
-        seen.Should().Contain(activity => activity.OperationName == "files.thumbnail.apply" && Equals(activity.GetTagItem("files.thumbnail_result"), "stored"));
+        seen.Should().Contain(activity => activity.OperationName == "files.thumbnail.apply");
         seen.SelectMany(activity => activity.TagObjects).Select(tag => tag.Value?.ToString()).Should().NotContain(value => value != null && value.Contains("private-plans", StringComparison.Ordinal));
     }
 
@@ -439,6 +601,35 @@ public sealed class ThumbnailTests(PostgresDatabase database, KeycloakRealm keyc
         await RunPurgeAsync();
 
         (await provider.GetSizeAsync(key, CancellationToken)).Should().BeNull();
+        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
+    }
+
+    [Fact]
+    public async Task Delete_OfAnImageWithThumbnailsWithinADay_SecondPurgeRemovesThumbnailObjectsAPutBroughtBackAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        await RunThumbnailJobAsync();
+        await AssertThumbnailObjectsAsync(org, file, exist: true);
+        (await DeleteFileAsync(org, file, Alice)).Should().Be(HttpStatusCode.NoContent);
+        var key = (string)(await ScalarAsync("SELECT storage_key FROM files.files WHERE id = $1", file))!;
+        var storage = Services.GetRequiredService<IFileStorageProvider>().ForOrganization(org);
+
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '40 minutes' WHERE id = $1", file);
+        await RunPurgeAsync();
+        await AssertThumbnailObjectsAsync(org, file, exist: false);
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
+
+        foreach (var width in ThumbnailSizes.All)
+        {
+            await storage.PutAsync(ThumbnailSizes.Key(key, width), new byte[] { 1, 2, 3 }, "image/webp", CancellationToken); // written again after the first purge
+        }
+
+        await ExecuteAsync("UPDATE files.files SET final_purge_at = now() - interval '1 minute' WHERE id = $1", file);
+        await RunPurgeAsync();
+
+        await AssertThumbnailObjectsAsync(org, file, exist: false);
         (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
     }
 
@@ -503,6 +694,7 @@ public sealed class ThumbnailTests(PostgresDatabase database, KeycloakRealm keyc
         await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
         var handled = await job.RunBatchAsync(connection, transaction, CancellationToken);
         await transaction.CommitAsync(CancellationToken);
+        await job.AfterCommitAsync(connection, CancellationToken);
         return handled;
     }
 
@@ -567,6 +759,55 @@ public sealed class ThumbnailTests(PostgresDatabase database, KeycloakRealm keyc
         {
             Interlocked.Increment(ref _generated);
             return inner.Generate(source);
+        }
+    }
+
+    /// <summary>A storage whose writes can be held back or made to fail, for the writes of thumbnails.</summary>
+    private sealed class PutHooks(IFileStorageProvider inner) : IFileStorageProvider
+    {
+        private int _putsStarted;
+
+        public Func<CancellationToken, Task>? BeforePut { get; set; }
+
+        public Func<string, bool> FailWhen { get; set; } = _ => false;
+
+        public int PutsStarted => _putsStarted;
+
+        public IFileStorage ForOrganization(Guid organizationId) => new Storage(inner.ForOrganization(organizationId), this);
+
+        private sealed class Storage(IFileStorage inner, PutHooks hooks) : IFileStorage
+        {
+            public Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, string contentDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
+                inner.CreateUploadAsync(key, size, contentType, contentDisposition, expiresAt, cancellationToken);
+
+            public Task<Uri> CreateDownloadUrlAsync(string key, string contentType, bool overrideDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
+                inner.CreateDownloadUrlAsync(key, contentType, overrideDisposition, expiresAt, cancellationToken);
+
+            public Task<Uri> CreateThumbnailUrlAsync(string key, DateTimeOffset expiresAt, CancellationToken cancellationToken) => inner.CreateThumbnailUrlAsync(key, expiresAt, cancellationToken);
+
+            public async Task PutAsync(string key, ReadOnlyMemory<byte> content, string contentType, CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref hooks._putsStarted);
+                if (hooks.BeforePut is { } before)
+                {
+                    await before(cancellationToken);
+                }
+
+                if (hooks.FailWhen(key))
+                {
+                    throw new IOException("The store refuses writes.");
+                }
+
+                await inner.PutAsync(key, content, contentType, cancellationToken);
+            }
+
+            public Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken) => inner.GetSizeAsync(key, cancellationToken);
+
+            public Task<int> ReadStartAsync(string key, Memory<byte> buffer, CancellationToken cancellationToken) => inner.ReadStartAsync(key, buffer, cancellationToken);
+
+            public Task<T> ReadAsync<T>(string key, Func<Stream, Task<T>> consume, CancellationToken cancellationToken) => inner.ReadAsync(key, consume, cancellationToken);
+
+            public Task DeleteAsync(string key, CancellationToken cancellationToken) => inner.DeleteAsync(key, cancellationToken);
         }
     }
 

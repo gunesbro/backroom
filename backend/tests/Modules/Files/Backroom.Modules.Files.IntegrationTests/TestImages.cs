@@ -123,6 +123,189 @@ internal static class TestImages
         return output.ToArray();
     }
 
+    /// <summary>
+    /// A GIF whose frames are filled with one colour each (red, green, blue, yellow by index 0 to 3). Written by hand (Skia cannot encode GIF), with a real LZW stream, so a decoder
+    /// sees <paramref name="frames"/> frames of <paramref name="width"/> x <paramref name="height"/> pixels.
+    /// </summary>
+    public static byte[] Gif(int width, int height, params int[] frames)
+    {
+        using var output = new MemoryStream();
+        output.Write("GIF89a"u8);
+        WriteLittleEndian(output, width);
+        WriteLittleEndian(output, height);
+        output.WriteByte(0xF1); // a global colour table of 4 entries
+        output.WriteByte(0);
+        output.WriteByte(0);
+        foreach (var color in new[] { Red, Green, Blue, Yellow })
+        {
+            output.WriteByte(color.Red);
+            output.WriteByte(color.Green);
+            output.WriteByte(color.Blue);
+        }
+
+        foreach (var index in frames)
+        {
+            output.WriteByte(0x2C);
+            WriteLittleEndian(output, 0);
+            WriteLittleEndian(output, 0);
+            WriteLittleEndian(output, width);
+            WriteLittleEndian(output, height);
+            output.WriteByte(0);
+            output.WriteByte(2); // the smallest code size
+            var data = LzwOfOneColor((long)width * height, index);
+            for (var offset = 0; offset < data.Length; offset += 255)
+            {
+                var length = Math.Min(255, data.Length - offset);
+                output.WriteByte((byte)length);
+                output.Write(data, offset, length);
+            }
+
+            output.WriteByte(0);
+        }
+
+        output.WriteByte(0x3B);
+        return output.ToArray();
+    }
+
+    /// <summary>A JPEG whose frame header says "progressive" (SOF2) instead of "baseline": a decoder allocates what a progressive image needs before it reads a scan (which then fails).</summary>
+    public static byte[] AsProgressiveHeader(byte[] baselineJpeg)
+    {
+        var copy = (byte[])baselineJpeg.Clone();
+        for (var index = 2; index + 1 < copy.Length; index++)
+        {
+            if (copy[index] == 0xFF && copy[index + 1] == 0xC0)
+            {
+                copy[index + 1] = 0xC2;
+                // A progressive scan has to say which part of the coefficients it carries: the first scan is the DC part (spectral selection 0 to 0).
+                for (var scan = index; scan + 1 < copy.Length; scan++)
+                {
+                    if (copy[scan] == 0xFF && copy[scan + 1] == 0xDA)
+                    {
+                        var components = copy[scan + 4];
+                        copy[scan + 5 + (components * 2) + 1] = 0;
+                        break;
+                    }
+                }
+
+                return copy;
+            }
+        }
+
+        throw new InvalidOperationException("No baseline frame header.");
+    }
+
+    /// <summary>A JPEG in the Display P3 colour space (the encoder embeds the profile): every pixel has the colour (red, green, blue) as P3 values.</summary>
+    public static byte[] DisplayP3Jpeg(int width, int height, byte red, byte green, byte blue)
+    {
+        var p3 = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Srgb, SKColorSpaceXyz.DisplayP3);
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul, p3));
+        FillRaw(bitmap, red, green, blue);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, 95);
+        return data.ToArray();
+    }
+
+    /// <summary>What the colour (red, green, blue) in Display P3 looks like in sRGB, as Skia converts it.</summary>
+    public static SKColor DisplayP3InSrgb(byte red, byte green, byte blue)
+    {
+        var p3 = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Srgb, SKColorSpaceXyz.DisplayP3);
+        using var source = new SKBitmap(new SKImageInfo(1, 1, SKColorType.Rgba8888, SKAlphaType.Premul, p3));
+        FillRaw(source, red, green, blue);
+        using var target = new SKBitmap(new SKImageInfo(1, 1, SKColorType.Rgba8888, SKAlphaType.Premul, SKColorSpace.CreateSrgb()));
+        using (var canvas = new SKCanvas(target))
+        {
+            canvas.DrawBitmap(source, 0, 0, new SKSamplingOptions(SKFilterMode.Nearest), null);
+        }
+
+        return target.GetPixel(0, 0);
+    }
+
+    // The values are written as they are, in the bitmap's own colour space (Erase would convert an sRGB colour into it).
+    private static void FillRaw(SKBitmap bitmap, byte red, byte green, byte blue)
+    {
+        var pixels = bitmap.GetPixelSpan();
+        for (var offset = 0; offset + 3 < pixels.Length; offset += 4)
+        {
+            pixels[offset] = red;
+            pixels[offset + 1] = green;
+            pixels[offset + 2] = blue;
+            pixels[offset + 3] = 255;
+        }
+    }
+
+    // The LZW stream (minimum code size 2) of count pixels of one colour.
+    private static byte[] LzwOfOneColor(long count, int color)
+    {
+        const int Clear = 4;
+        const int EndOfInformation = 5;
+        var codes = new Dictionary<int, int>();
+        using var output = new MemoryStream();
+        var bits = 0;
+        var bitCount = 0;
+        var size = 3;
+        var next = EndOfInformation + 1;
+
+        void Emit(int code)
+        {
+            bits |= code << bitCount;
+            bitCount += size;
+            while (bitCount >= 8)
+            {
+                output.WriteByte((byte)(bits & 0xFF));
+                bits >>= 8;
+                bitCount -= 8;
+            }
+        }
+
+        Emit(Clear);
+        var prefix = color;
+        for (long index = 1; index < count; index++)
+        {
+            var key = (prefix << 8) | color;
+            if (codes.TryGetValue(key, out var existing))
+            {
+                prefix = existing;
+                continue;
+            }
+
+            Emit(prefix);
+            if (next < 4096)
+            {
+                codes[key] = next;
+                if (next == (1 << size) && size < 12)
+                {
+                    size++;
+                }
+
+                next++;
+            }
+            else
+            {
+                Emit(Clear);
+                codes.Clear();
+                size = 3;
+                next = EndOfInformation + 1;
+            }
+
+            prefix = color;
+        }
+
+        Emit(prefix);
+        Emit(EndOfInformation);
+        if (bitCount > 0)
+        {
+            output.WriteByte((byte)(bits & 0xFF));
+        }
+
+        return output.ToArray();
+    }
+
+    private static void WriteLittleEndian(Stream output, int value)
+    {
+        output.WriteByte((byte)(value & 0xFF));
+        output.WriteByte((byte)(value >> 8));
+    }
+
     /// <summary>The colour at the centre of one quadrant (0 top left, 1 top right, 2 bottom left, 3 bottom right) of a decoded image.</summary>
     public static SKColor QuadrantColor(SKBitmap bitmap, int quadrant)
     {

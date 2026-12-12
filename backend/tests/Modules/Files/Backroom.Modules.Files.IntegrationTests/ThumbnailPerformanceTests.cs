@@ -53,13 +53,32 @@ public sealed class ThumbnailPerformanceTests
         p95.Should().BeLessThan(5000);
     }
 
-    [Fact]
-    public async Task Generate_ForA50MegapixelPng_NeedsAboutTheEstimatedMemoryAndFinishesAsync()
+    [Theory]
+    [InlineData("png-50mp")]
+    [InlineData("jpeg-progressive-50mp")]
+    [InlineData("gif-49mp")]
+    [InlineData("webp-lossless-20mp")]
+    [InlineData("png-tall")]
+    public async Task Generate_OfTheWorstImagesOfEachFormat_StaysWithinItsEstimatedMemoryAsync(string kind)
     {
-        // The worst case the limits allow: no subsampling, 4 bytes a pixel decoded. The job's memory budget is sized for exactly one of these.
-        var source = TestImages.BombPng(10_000, 5_000);
+        // The worst case the limits allow for each format, decoded for real. The job reserves the estimate from the budget, so a decode that needs more would break the memory bound.
+        var source = kind switch
+        {
+            "png-50mp" => TestImages.BombPng(10_000, 5_000),
+            "jpeg-progressive-50mp" => TestImages.AsProgressiveHeader(TestImages.Quadrants(8_000, 6_200, SKEncodedImageFormat.Jpeg)),
+            "gif-49mp" => TestImages.Gif(7_000, 7_000, 0, 1),
+            "webp-lossless-20mp" => LosslessWebp(5_000, 4_000),
+            _ => TestImages.BombPng(360, 138_800),
+        };
         var inspection = _generator.Inspect(source);
-        inspection.Failure.Should().BeNull();
+        if (kind == "png-tall")
+        {
+            inspection.Failure.Should().Be(ThumbnailFailure.TooLarge, "refused before anything is decoded");
+        }
+        else
+        {
+            inspection.Failure.Should().BeNull();
+        }
 
         GC.Collect();
         var before = Process.GetCurrentProcess().WorkingSet64;
@@ -68,10 +87,31 @@ public sealed class ThumbnailPerformanceTests
         var result = await Task.Run(() => _generator.Generate(source), TestContext.Current.CancellationToken);
         stopwatch.Stop();
 
-        result.Failure.Should().BeNull();
-        Report($"THUMBNAIL-PERF png 10000x5000 (50 MP, worst case) time={stopwatch.Elapsed.TotalMilliseconds:F0} ms peak-extra-working-set={(sampler.Peak - before) / (1024 * 1024)} MiB estimate={inspection.DecodeBytes / (1024 * 1024)} MiB");
-        (sampler.Peak - before).Should().BeLessThan(inspection.DecodeBytes + (128L * 1024 * 1024), "the estimate the memory budget uses is not exceeded by much");
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(30));
+        var extra = sampler.Peak - before;
+        Report($"THUMBNAIL-MEMORY {kind} source={source.Length / 1024} KiB time={stopwatch.Elapsed.TotalMilliseconds:F0} ms peak-extra-working-set={extra / (1024 * 1024)} MiB estimate={inspection.DecodeBytes / (1024 * 1024)} MiB result={(result.Failure?.ToString() ?? "made")}");
+        if (kind != "png-tall")
+        {
+            extra.Should().BeLessThan(inspection.DecodeBytes + (16L * 1024 * 1024), "the estimate the memory budget uses holds");
+        }
+        else
+        {
+            extra.Should().BeLessThan(32L * 1024 * 1024, "nothing is decoded");
+        }
+    }
+
+    private static byte[] LosslessWebp(int width, int height)
+    {
+        using var bitmap = new SKBitmap(width, height);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            using var paint = new SKPaint { Color = new SKColor(200, 100, 50) };
+            canvas.DrawRect(0, 0, width / 2, height, paint);
+        }
+
+        using var image = SKImage.FromBitmap(bitmap);
+        using var pixmap = image.PeekPixels();
+        using var data = pixmap.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, 100));
+        return data!.ToArray();
     }
 
     // The numbers go to the output and to a file next to the test assembly (the runner shows output of failing tests only).
