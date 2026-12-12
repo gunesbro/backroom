@@ -25,5 +25,9 @@ public interface IConversationFileVisibility
     Task<IReadOnlyList<ListableFile>> FilterAsync(Guid organizationId, Guid conversationId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken);
 }
 
-/// <summary>A file the Files tab may list and the message that carries it.</summary>
-public sealed record ListableFile(Guid FileId, Guid MessageId);
+/// <summary>
+/// A file the Files tab may list and the message that carries it. For a message that is a reply in a thread of the asked conversation (a file of a reply is
+/// uploaded to the parent, so it is listed there) <c>ThreadId</c> is the thread's conversation id and <c>RootMessageId</c> its root message (the way a thread is
+/// reached); both are <see langword="null"/> for a message of the asked conversation itself.
+/// </summary>
+public sealed record ListableFile(Guid FileId, Guid MessageId, Guid? ThreadId = null, Guid? RootMessageId = null);

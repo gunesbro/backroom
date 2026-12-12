@@ -101,7 +101,7 @@ internal sealed partial class ConversationFileService(
         // Files are listed by the time their message was sent, which the plan compares as well: a file shared before the plan's moment is not a candidate at all.
         var floor = visibleFrom ?? DateTimeOffset.MinValue;
 
-        var shown = new List<(FileTabRow Row, Guid MessageId)>(pageSize);
+        var shown = new List<(FileTabRow Row, ListableFile Carrier)>(pageSize);
         FileTabRow? lastLooked = null;
         var more = false;
         var exhausted = false;
@@ -115,10 +115,10 @@ internal sealed partial class ConversationFileService(
             }
 
             var listable = (await visibility.FilterAsync(organizationId, conversationId, [.. batch.Select(row => row.FileId)], cancellationToken))
-                .ToDictionary(file => file.FileId, file => file.MessageId);
+                .ToDictionary(file => file.FileId);
             foreach (var row in batch)
             {
-                if (listable.TryGetValue(row.FileId, out var messageId))
+                if (listable.TryGetValue(row.FileId, out var carrier))
                 {
                     if (shown.Count == pageSize)
                     {
@@ -127,7 +127,7 @@ internal sealed partial class ConversationFileService(
                         break;
                     }
 
-                    shown.Add((row, messageId));
+                    shown.Add((row, carrier));
                 }
 
                 lastLooked = row;
@@ -160,12 +160,12 @@ internal sealed partial class ConversationFileService(
             ? []
             : (await files.DescribeAsync(organizationId, [.. shown.Select(item => item.Row.FileId)], cancellationToken)).ToDictionary(file => file.FileId);
         var items = new List<FileTabItem>(shown.Count);
-        foreach (var (row, messageId) in shown)
+        foreach (var (row, carrier) in shown)
         {
             // A file deleted since the candidates were read is no longer attached and not described.
             if (described.TryGetValue(row.FileId, out var file))
             {
-                items.Add(new FileTabItem(file.FileId, file.Name, file.Size, FileKindNames.Of(file.Kind), file.HasThumbnail, row.UploaderAccountId, messageId, row.CreatedAt));
+                items.Add(new FileTabItem(file.FileId, file.Name, file.Size, FileKindNames.Of(file.Kind), file.HasThumbnail, row.UploaderAccountId, carrier.MessageId, row.CreatedAt, carrier.ThreadId, carrier.RootMessageId));
             }
         }
 

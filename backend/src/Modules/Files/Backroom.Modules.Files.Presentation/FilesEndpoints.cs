@@ -85,7 +85,7 @@ public static class FilesEndpoints
     {
         var result = await tab.ListAsync(account.AccountId, conversationId, kind, sharedBy, before, limit, cancellationToken);
         return result.ToHttpResult(page => TypedResults.Ok(new FileTabResponse(
-            [.. page.Items.Select(item => new FileTabItemResponse(item.FileId, item.Name, item.Size, item.Kind, item.HasThumbnail, item.SharedBy, item.MessageId, item.CreatedAt))], page.Next)));
+            [.. page.Items.Select(item => new FileTabItemResponse(item.FileId, item.Name, item.Size, item.Kind, item.HasThumbnail, item.SharedBy, item.MessageId, item.CreatedAt, item.ThreadId, item.RootMessageId))], page.Next)));
     }
 
     private static async Task<IResult> DownloadAsync(Guid fileId, HttpRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken)

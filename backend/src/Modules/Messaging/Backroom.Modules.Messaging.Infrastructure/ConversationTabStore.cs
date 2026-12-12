@@ -48,16 +48,16 @@ internal sealed class ConversationTabStore(DatabaseSession session) : IConversat
                 LIMIT 1) m
             WHERE a.org_id = $1 AND a.file_id = ANY($2)),
         bounds AS MATERIALIZED (
-            SELECT jsonb_object_agg(bc.id::text,
+            SELECT jsonb_object_agg(bc.id::text, bc.root_message_id) AS roots, jsonb_object_agg(bc.id::text,
         """ + HistoryBoundarySql.VisibleFromSeq("bc", 3) + """
         ) AS map
             FROM (SELECT DISTINCT conversation_id FROM carriers) cc
             CROSS JOIN LATERAL (
-                SELECT c.id, c.change_seq
+                SELECT c.id, c.change_seq, c.root_message_id
                 FROM messaging.conversations c
                 WHERE c.id = cc.conversation_id AND c.org_id = $1 AND (c.id = $4 OR c.parent_conversation_id = $4)
                 LIMIT 1) bc)
-        SELECT r.file_id, r.message_id
+        SELECT r.file_id, r.message_id, CASE WHEN r.conversation_id <> $4 THEN r.conversation_id END, CASE WHEN r.conversation_id <> $4 THEN (bnd.roots ->> r.conversation_id::text)::uuid END
         FROM carriers r
         CROSS JOIN bounds bnd
         WHERE r.seq >= (bnd.map ->> r.conversation_id::text)::bigint
@@ -98,7 +98,7 @@ internal sealed class ConversationTabStore(DatabaseSession session) : IConversat
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new ListableFile(reader.GetGuid(0), reader.GetGuid(1)));
+            rows.Add(new ListableFile(reader.GetGuid(0), reader.GetGuid(1), reader.IsDBNull(2) ? null : reader.GetGuid(2), reader.IsDBNull(3) ? null : reader.GetGuid(3)));
         }
 
         return rows;

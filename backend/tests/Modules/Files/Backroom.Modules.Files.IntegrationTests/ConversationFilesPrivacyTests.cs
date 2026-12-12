@@ -255,6 +255,63 @@ public sealed class ConversationFilesPrivacyTests(PostgresDatabase database, Key
     }
 
     [Fact]
+    public async Task List_WhenThePlanHidesAReply_LeavesItsFileAndItsThreadOutAndLiftingTheLimitBringsThemBackAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var root = (await SendOkAsync(org, channel, Alice, "root"))["id"]!.GetValue<Guid>();
+        var file = await UploadAsync(org, channel, Alice, TestFiles.Png());
+        using var reply = await PostAsync($"/api/v1/orgs/{org}/conversations/{channel}/messages/{root}/replies", Alice,
+            new { clientMessageId = Guid.NewGuid(), text = "re", attachments = new[] { file } });
+        reply.StatusCode.Should().Be(HttpStatusCode.Created);
+        var body = await ReadJsonAsync(reply);
+        var replyMessage = body["message"]!["id"]!.GetValue<Guid>();
+        var threadId = body["threadId"]!.GetValue<Guid>();
+        var (visible, _) = await ShareAsync(org, channel, Alice);
+
+        // Hidden for real (the reply and its file are older than the window), then hidden only for Messaging (the file still looks like a candidate).
+        await AgeAsync(replyMessage);
+        Limits.Set(org, 14);
+        var asCandidate = await FilesPageAsync(org, channel, Alice);
+        await ExecuteAsync("UPDATE files.files SET shared_at = now() WHERE id = $1", file);
+        var asDropped = await FilesPageAsync(org, channel, Alice);
+
+        foreach (var page in new[] { asCandidate, asDropped })
+        {
+            FileIds(page).Should().Equal(visible);
+            page.ToJsonString().Should().NotContain(file.ToString()).And.NotContain(threadId.ToString()).And.NotContain(replyMessage.ToString()).And.NotContain(root.ToString());
+        }
+
+        Limits.Set(org, null);
+        await ExecuteAsync("UPDATE files.files SET shared_at = now() - interval '30 days' WHERE id = $1", file);
+        var lifted = (await FilesPageAsync(org, channel, Alice))["items"]!.AsArray();
+        lifted.Select(item => item!["fileId"]!.GetValue<Guid>()).Should().Equal(visible, file);
+        lifted[1]!["threadId"]!.GetValue<Guid>().Should().Be(threadId);
+        lifted[1]!["rootMessageId"]!.GetValue<Guid>().Should().Be(root);
+    }
+
+    [Fact]
+    public async Task List_ForAReplyInAPrivateChannel_RevealsItsThreadOnlyToMembersAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        await AddBobAsync(org);
+        var channel = await CreatePrivateChannelAsync(org, Alice, "secret");
+        var root = (await SendOkAsync(org, channel, Alice, "root"))["id"]!.GetValue<Guid>();
+        var file = await UploadAsync(org, channel, Alice, TestFiles.Pdf(), "application/pdf", SecretName);
+        using var reply = await PostAsync($"/api/v1/orgs/{org}/conversations/{channel}/messages/{root}/replies", Alice,
+            new { clientMessageId = Guid.NewGuid(), text = "re", attachments = new[] { file } });
+        reply.StatusCode.Should().Be(HttpStatusCode.Created);
+        var threadId = (await ReadJsonAsync(reply))["threadId"]!.GetValue<Guid>();
+
+        using var outsider = await FilesTabAsync(org, channel, Bob);
+        var asMember = await FilesPageAsync(org, channel, Alice);
+
+        outsider.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await outsider.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain(threadId.ToString()).And.NotContain(root.ToString()).And.NotContain("layoff");
+        asMember["items"]![0]!["threadId"]!.GetValue<Guid>().Should().Be(threadId);
+    }
+
+    [Fact]
     public async Task List_WhenCalled_LogsAndTracesNoFileNameAsync()
     {
         var org = await ProvisionForAsync(Alice);
