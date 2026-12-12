@@ -31,7 +31,9 @@ public abstract class AttachmentTestBase(PostgresDatabase database, KeycloakReal
     {
         services.TryAddScoped<AfterCommitActions>();
         services.AddScoped<ForwardedCopyRefresher>();
+        services.AddScoped<AttachmentChangeAnnouncer>();
         services.AddScoped<FileDeletedHandler>();
+        services.AddScoped<FileThumbnailsReadyHandler>();
     }
 
     protected async Task<Guid> CreatePrivateChannelAsync(Guid organizationId, string username, string name, params Guid[] members)
