@@ -61,7 +61,14 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
 
     private const string ReadyKeptSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status IN ('ready', 'attached')";
 
-    private const string RejectSql = "UPDATE files.files SET status = 'rejected' WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id";
+    // A rejected file leaves the used bytes in the same statement (flow 12, "File quota"): the update finds a scanning file once, however often the outcome is applied.
+    private const string RejectSql = """
+        WITH rejected AS (
+            UPDATE files.files SET status = 'rejected' WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, size),
+        usage AS (
+            UPDATE files.org_usage u SET used_bytes = u.used_bytes - rejected.size FROM rejected WHERE u.org_id = rejected.org_id RETURNING 1)
+        SELECT org_id, uploader_account_id FROM rejected
+        """;
 
     private const string RejectedSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status = 'rejected'";
 

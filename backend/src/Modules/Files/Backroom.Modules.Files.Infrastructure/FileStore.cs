@@ -9,8 +9,8 @@ namespace Backroom.Modules.Files.Infrastructure;
 internal sealed class FileStore(DatabaseSession session) : IFileStore
 {
     private const string AddSql = """
-        INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, kind, storage_key, status, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10)
+        INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, kind, storage_key, status, created_at, reserved_bytes)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, $6)
         """;
 
     private const string FindSql = """
@@ -19,9 +19,18 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         WHERE org_id = $1 AND id = $2
         """;
 
+    // The bytes move from reserved to used in the same statement as the status (flow 12, "File quota"): only the update that finds the file pending
+    // moves them, so a retry or a concurrent completion changes the counters once. A pending file has reserved_bytes = size (files_reserved_check).
     private const string MarkScanningSql = """
-        UPDATE files.files SET status = 'scanning', detected_type = $3, kind = $4
-        WHERE org_id = $1 AND id = $2 AND status = 'pending'
+        WITH moved AS (
+            UPDATE files.files SET status = 'scanning', detected_type = $3, kind = $4, reserved_bytes = 0
+            WHERE org_id = $1 AND id = $2 AND status = 'pending'
+            RETURNING size),
+        usage AS (
+            UPDATE files.org_usage u SET reserved_bytes = u.reserved_bytes - moved.size, used_bytes = u.used_bytes + moved.size
+            FROM moved WHERE u.org_id = $1
+            RETURNING 1)
+        SELECT (SELECT count(*) FROM moved)::integer, (SELECT count(*) FROM usage)::integer
         """;
 
     public async Task AddAsync(NewFile file, CancellationToken cancellationToken)
@@ -74,7 +83,9 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = fileId });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = detectedType });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = FileKindNames.Of(kind) });
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return CountersMatch(reader.GetInt32(0), reader.GetInt32(1));
     }
 
     // One conditional statement: only ready files of the uploader, uploaded to the message's conversation (or its thread's parent). A concurrent attach
@@ -92,15 +103,35 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         WHERE org_id = $1 AND id = ANY($2) AND status = 'attached'
         """;
 
+    // The files of a deleted message leave the used bytes in the same statement (only attached files are counted as used; the update finds each once).
     private const string ReleaseSql = """
-        UPDATE files.files SET status = 'deleted', deleted_at = $3
-        WHERE org_id = $1 AND message_id = $2 AND status = 'attached'
+        WITH released AS (
+            UPDATE files.files SET status = 'deleted', deleted_at = $3, reserved_bytes = 0
+            WHERE org_id = $1 AND message_id = $2 AND status = 'attached'
+            RETURNING size),
+        total AS (SELECT count(*)::integer AS files, COALESCE(sum(size), 0)::bigint AS bytes FROM released),
+        usage AS (
+            UPDATE files.org_usage u SET used_bytes = u.used_bytes - total.bytes
+            FROM total WHERE u.org_id = $1 AND total.files > 0
+            RETURNING 1)
+        SELECT total.files, (SELECT count(*) FROM usage)::integer FROM total
         """;
 
+    // Frees what the file held: reserved bytes of a pending upload, used bytes of any other counted state, in the delete's own statement. The inner select
+    // locks the row first (files before org_usage, the order of every path), and the update finds the file once.
     private const string MarkDeletedSql = """
-        UPDATE files.files SET status = 'deleted', deleted_at = $3
-        WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'scanning', 'ready', 'attached')
-        RETURNING message_id
+        WITH marked AS (
+            UPDATE files.files f SET status = 'deleted', deleted_at = $3, reserved_bytes = 0
+            FROM (SELECT id, status, size FROM files.files WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'scanning', 'ready', 'attached') FOR UPDATE) old
+            WHERE f.org_id = $1 AND f.id = old.id
+            RETURNING f.message_id, old.status AS was, old.size),
+        usage AS (
+            UPDATE files.org_usage u
+            SET used_bytes = u.used_bytes - CASE WHEN marked.was = 'pending' THEN 0 ELSE marked.size END,
+                reserved_bytes = u.reserved_bytes - CASE WHEN marked.was = 'pending' THEN marked.size ELSE 0 END
+            FROM marked WHERE u.org_id = $1
+            RETURNING 1)
+        SELECT marked.message_id, (SELECT count(*) FROM usage)::integer FROM marked
         """;
 
     public async Task<IReadOnlyList<FileAttachment>> AttachAsync(
@@ -143,7 +174,11 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = at });
-        return await command.ExecuteNonQueryAsync(cancellationToken);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        var released = reader.GetInt32(0);
+        _ = CountersMatch(released, reader.GetInt32(1));
+        return released;
     }
 
     public async Task<MarkedDeleted> MarkDeletedAsync(Guid organizationId, Guid fileId, DateTimeOffset at, CancellationToken cancellationToken)
@@ -158,7 +193,21 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
             return new MarkedDeleted(false, null);
         }
 
-        return new MarkedDeleted(true, await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetGuid(0));
+        var messageId = await reader.IsDBNullAsync(0, cancellationToken) ? (Guid?)null : reader.GetGuid(0);
+        _ = CountersMatch(1, reader.GetInt32(1));
+        return new MarkedDeleted(true, messageId);
+    }
+
+    // A changed file must change the organization's counters in the same statement: no counter row for a file that exists is a bug, so the transaction
+    // is rolled back (an exception) instead of letting the numbers drift. Returns whether a file changed.
+    private static bool CountersMatch(int changedFiles, int changedUsageRows)
+    {
+        if (changedUsageRows != (changedFiles > 0 ? 1 : 0))
+        {
+            throw new InvalidOperationException("The file quota counters of an organization are missing.");
+        }
+
+        return changedFiles > 0;
     }
 
     private static FileKind ParseKind(string value) => value switch

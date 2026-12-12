@@ -64,6 +64,9 @@ public sealed class PermissionCheckerTests(PostgresDatabase database) : IAsyncLi
     [InlineData(SystemRoles.Owner, SystemRoles.MessagesPin, true)]
     [InlineData(SystemRoles.Admin, SystemRoles.MessagesPin, true)]
     [InlineData(SystemRoles.Member, SystemRoles.MessagesPin, true)]
+    [InlineData(SystemRoles.Owner, SystemRoles.OrganizationManageSettings, true)]
+    [InlineData(SystemRoles.Admin, SystemRoles.OrganizationManageSettings, true)]
+    [InlineData(SystemRoles.Member, SystemRoles.OrganizationManageSettings, false)]
     public async Task HasPermission_ForEachRole_FollowsTheContractTableAsync(string role, string permission, bool expected)
     {
         var (organizationId, accountId) = await OrganizationWithAccountAsync(role);
