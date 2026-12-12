@@ -11,9 +11,17 @@ import {
   catchUpChannel,
   deleteMessageOptimistically,
   refreshPins,
+  removeAttachmentFromCache,
   restoreMessage,
 } from './live-cache';
-import { conversationKey, conversationsKey, messagesKey, pinsKey, type MessagePages } from './queries';
+import {
+  conversationKey,
+  conversationsKey,
+  messagesKey,
+  pinsKey,
+  type MessagePages,
+  type PinPages,
+} from './queries';
 
 const ORG = 'o';
 const CHANNEL = 'c';
@@ -222,5 +230,27 @@ describe('applyConversationUpdated', () => {
 
     const keys = invalidated.mock.calls.map(([filters]) => filters?.queryKey);
     expect(keys).not.toContainEqual(conversationsKey(ORG));
+  });
+});
+
+describe('removeAttachmentFromCache', () => {
+  it('RemoveAttachment_OfAPinnedMessage_PatchesThePinsListToo', () => {
+    const file = { fileId: 'f1', name: 'a.pdf', size: 1, kind: 'document', hasThumbnail: false } as const;
+    const other = { ...file, fileId: 'f2', name: 'b.pdf' };
+    const pinned: Message = { ...original, attachments: [file, other] };
+    const { queryClient } = setup();
+    queryClient.setQueryData(messagesKey(ORG, CHANNEL), {
+      pages: [{ messages: [pinned], next: null }],
+      pageParams: [undefined],
+    });
+    queryClient.setQueryData<PinPages>(pinsKey(ORG, CHANNEL), {
+      pages: [{ messages: [pinned], next: null }],
+      pageParams: [undefined],
+    });
+
+    removeAttachmentFromCache(queryClient, ORG, 'm1', 'f1');
+
+    const pins = queryClient.getQueryData<PinPages>(pinsKey(ORG, CHANNEL));
+    expect(pins?.pages[0]?.messages[0]?.attachments).toEqual([other]);
   });
 });
