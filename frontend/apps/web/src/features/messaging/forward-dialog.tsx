@@ -3,6 +3,7 @@ import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
 import { formatMessageTime } from '@backroom/i18n';
 import { Alert, Avatar, Button, Dialog, Icon, Spinner, Status } from '@backroom/ui';
 import { config } from '@/config';
+import { attachmentMessages } from './attachments/attachments-messages';
 import { useLocale, useTranslate } from '@/shared/locale';
 import {
   MAX_FORWARD_TARGETS,
@@ -86,6 +87,7 @@ export function ForwardDialog({
   onForwarded: (result: Forwarded, answer: ForwardAnswer) => void;
 }) {
   const t = useTranslate(messages);
+  const ta = useTranslate(attachmentMessages);
   const locale = useLocale();
   const searchRef = useRef<HTMLInputElement>(null);
   const richRef = useRef<RichFieldHandle>(null);
@@ -462,6 +464,9 @@ export function ForwardDialog({
               <MessageBody blocks={previewBlocks} text={previewText} sending={false} />
             ) : (
               <p className="bm-text">{previewText}</p>
+            )}
+            {config.attachmentsEnabled && (message.attachments?.length ?? 0) > 0 && (
+              <p className="ph-muted">{ta('forwardNote')}</p>
             )}
           </div>
           {seesLines.length > 0 && (

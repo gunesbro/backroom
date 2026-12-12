@@ -32,6 +32,8 @@ public static class FilesEndpoints
             .WithMetadata(new RequestSizeLimitAttribute(1024));
         // Access is checked again on every request; the signed URL is valid for 60 seconds.
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/files/{fileId:guid}/download", DownloadAsync).InOrganization();
+        // The uploader, or a moderator for an attached file of a public channel (the service decides); refused and unknown both answer 404.
+        endpoints.MapDelete("/api/v1/orgs/{orgId:guid}/files/{fileId:guid}", DeleteAsync).InOrganization();
 
         return endpoints;
     }
@@ -51,9 +53,14 @@ public static class FilesEndpoints
             file.Id, file.ConversationId, file.Name, file.Size, file.DetectedType ?? file.DeclaredType, FileKindNames.Of(file.Kind), file.Status == Application.Uploads.FileStatus.Ready ? "ready" : "scanning", file.CreatedAt)));
     }
 
-    private static async Task<IResult> DownloadAsync(Guid fileId, ICurrentAccount account, FileService files, CancellationToken cancellationToken)
+    private static async Task<IResult> DeleteAsync(Guid fileId, ICurrentAccount account, FileService files, CancellationToken cancellationToken) =>
+        (await files.DeleteAsync(account.AccountId, fileId, cancellationToken)).ToHttpResult();
+
+    private static async Task<IResult> DownloadAsync(Guid fileId, HttpRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken)
     {
         var result = await files.DownloadAsync(account.AccountId, fileId, cancellationToken);
-        return result.ToHttpResult(download => new SignedUrlRedirect(download.Url));
+        // A client that asks for JSON fetches the object itself (a browser script cannot follow a cross-origin redirect to the store); everyone else is redirected.
+        var json = request.GetTypedHeaders().Accept.Any(type => type.MediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) && type.Quality is null or > 0);
+        return result.ToHttpResult(download => json ? new SignedUrlJson(download.Url, download.ExpiresAt) : new SignedUrlRedirect(download.Url));
     }
 }

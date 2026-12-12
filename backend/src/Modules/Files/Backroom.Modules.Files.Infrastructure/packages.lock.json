@@ -341,6 +341,7 @@
           "Backroom.BuildingBlocks.Application": "[1.0.0, )",
           "Backroom.Modules.Files.Contracts": "[1.0.0, )",
           "Backroom.Modules.Messaging.Contracts": "[1.0.0, )",
+          "Backroom.Modules.Permissions.Contracts": "[1.0.0, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.16, )"
         }
       },
@@ -351,6 +352,12 @@
         }
       },
       "backroom.modules.messaging.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "Backroom.BuildingBlocks.Domain": "[1.0.0, )"
+        }
+      },
+      "backroom.modules.permissions.contracts": {
         "type": "Project",
         "dependencies": {
           "Backroom.BuildingBlocks.Domain": "[1.0.0, )"

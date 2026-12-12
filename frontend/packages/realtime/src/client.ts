@@ -112,6 +112,8 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     PollChanged: new Set(),
     HistoryBoundaryChanged: new Set(),
     UserTyping: new Set(),
+    FileReady: new Set(),
+    FileRejected: new Set(),
   };
   const statusListeners = new Set<(status: ConnectionStatus, reconnected: boolean) => void>();
   // The groups to be in, as hub method plus arguments; replayed after every connect.

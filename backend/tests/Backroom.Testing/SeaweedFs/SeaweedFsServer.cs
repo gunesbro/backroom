@@ -15,6 +15,9 @@ public sealed class SeaweedFsServer : IAsyncLifetime
     /// <summary>The same version as the AppHost's SeaweedFS (checked by <c>SeaweedFsVersionTests</c>).</summary>
     public const string Version = "4.50";
 
+    /// <summary>The origins the store allows (exact, as the AppHost sets them for development).</summary>
+    public static readonly string[] AllowedOrigins = ["http://localhost:5173", "tauri://localhost", "http://tauri.localhost"];
+
     private const string Image = "chrislusf/seaweedfs:" + Version;
     private const int S3Port = 8333;
 
@@ -27,7 +30,7 @@ public sealed class SeaweedFsServer : IAsyncLifetime
         _container = new ContainerBuilder(Image)
             .WithEnvironment("AWS_ACCESS_KEY_ID", AccessKeyId)
             .WithEnvironment("AWS_SECRET_ACCESS_KEY", SecretAccessKey)
-            .WithCommand("server", "-dir=/data", "-s3", $"-s3.port={S3Port}")
+            .WithCommand("server", "-dir=/data", "-s3", $"-s3.port={S3Port}", $"-s3.allowedOrigins={string.Join(',', AllowedOrigins)}")
             .WithPortBinding(S3Port, assignRandomHostPort: true)
             // An unsigned request is refused once the S3 API is up.
             .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(request => request

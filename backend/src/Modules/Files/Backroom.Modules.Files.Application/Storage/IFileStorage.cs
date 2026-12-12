@@ -10,12 +10,12 @@ internal interface IFileStorage
     /// <summary>
     /// A URL the client uploads to with one <c>PUT</c> before <paramref name="expiresAt"/>, sending exactly the returned
     /// headers. The size and the content type are part of the signature, and the upload is refused if the key already
-    /// holds an object, so a completed file can never be replaced through the same URL.
+    /// holds an object, so a completed file can never be replaced through the same URL. <paramref name="contentDisposition"/> is signed too: the store keeps it with the object and answers with it, so a download is an attachment under the file's name without the name ever being in a URL.
     /// </summary>
-    Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, DateTimeOffset expiresAt, CancellationToken cancellationToken);
+    Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, string contentDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken);
 
-    /// <summary>A URL that downloads the object before <paramref name="expiresAt"/>, always as an attachment of the given type.</summary>
-    Task<Uri> CreateDownloadUrlAsync(string key, string contentType, DateTimeOffset expiresAt, CancellationToken cancellationToken);
+    /// <summary>A URL that downloads the object before <paramref name="expiresAt"/>, of the given type. The object carries its own attachment disposition; only an object stored without one (<paramref name="overrideDisposition"/>) gets a bare <c>attachment</c> from the URL, so nothing is served inline.</summary>
+    Task<Uri> CreateDownloadUrlAsync(string key, string contentType, bool overrideDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken);
 
     /// <summary>The stored object's size, or <see langword="null"/> if there is none.</summary>
     Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken);

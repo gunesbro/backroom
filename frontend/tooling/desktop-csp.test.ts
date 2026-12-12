@@ -17,13 +17,15 @@ const LIVEKIT_ORIGINS = [
   'https://*.livekit.cloud',
 ];
 
-/** The AppHost's fixed ports: the control plane (http) and the two cells' app hosts, with their live connections. */
+/** The AppHost's fixed ports: the control plane (http), the two cells' app hosts with their live connections, and the object storage. */
 const APPHOST_ORIGINS = [
   'http://localhost:5100',
   'http://localhost:5200',
   'ws://localhost:5200',
   'http://localhost:5202',
   'ws://localhost:5202',
+  // The development object storage (SeaweedFS S3): attachments are uploaded and downloaded from the page straight to it.
+  'http://localhost:8333',
 ];
 
 function readCsp(file: string): Map<string, string[]> {

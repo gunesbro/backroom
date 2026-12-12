@@ -8,7 +8,7 @@ namespace Backroom.Modules.Messaging.Presentation;
 /// an ISO 8601 time with a zone, from one minute to 120 days ahead.
 /// </summary>
 public sealed record CreateScheduledMessageRequest(
-    Guid? ConversationId, Guid? ThreadRootMessageId, Guid? ReplyToMessageId, bool? AlsoSendToChannel, string? Text, JsonElement? Blocks, string? SendAt);
+    Guid? ConversationId, Guid? ThreadRootMessageId, Guid? ReplyToMessageId, bool? AlsoSendToChannel, string? Text, JsonElement? Blocks, string? SendAt, IReadOnlyList<Guid>? Attachments = null);
 
 /// <summary>A change to a scheduled message: a new body (<c>Blocks</c> or <c>Text</c>) and/or a new <c>SendAt</c>; a field that is absent stays.</summary>
-public sealed record UpdateScheduledMessageRequest(string? Text, JsonElement? Blocks, string? SendAt);
+public sealed record UpdateScheduledMessageRequest(string? Text, JsonElement? Blocks, string? SendAt, IReadOnlyList<Guid>? Attachments = null);

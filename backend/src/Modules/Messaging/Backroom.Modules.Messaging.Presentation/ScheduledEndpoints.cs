@@ -58,7 +58,7 @@ internal static class ScheduledEndpoints
         (await service.CreateAsync(
             account.AccountId,
             new ScheduledMessageService.CreateRequest(
-                request.ConversationId, request.ThreadRootMessageId, request.ReplyToMessageId, request.AlsoSendToChannel, request.Text, request.Blocks, request.SendAt),
+                request.ConversationId, request.ThreadRootMessageId, request.ReplyToMessageId, request.AlsoSendToChannel, request.Text, request.Blocks, request.SendAt, request.Attachments),
             cancellationToken))
             .ToHttpResult(entry => TypedResults.Created((string?)null, ToResponse(entry)));
 
@@ -67,7 +67,7 @@ internal static class ScheduledEndpoints
 
     private static async Task<IResult> UpdateAsync(
         Guid id, UpdateScheduledMessageRequest request, ICurrentAccount account, ScheduledMessageService service, CancellationToken cancellationToken) =>
-        (await service.UpdateAsync(account.AccountId, id, new ScheduledMessageService.PatchRequest(request.Text, request.Blocks, request.SendAt), cancellationToken))
+        (await service.UpdateAsync(account.AccountId, id, new ScheduledMessageService.PatchRequest(request.Text, request.Blocks, request.SendAt, request.Attachments), cancellationToken))
             .ToHttpResult(entry => TypedResults.Ok(ToResponse(entry)));
 
     private static async Task<IResult> DeleteAsync(Guid id, ICurrentAccount account, ScheduledMessageService service, CancellationToken cancellationToken) =>

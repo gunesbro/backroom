@@ -14,4 +14,6 @@ internal sealed record FileRecord(
     FileKind Kind,
     string StorageKey,
     FileStatus Status,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    Guid? MessageId = null,
+    bool DispositionStored = false);

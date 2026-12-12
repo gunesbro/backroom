@@ -43,10 +43,14 @@ internal sealed partial class ScheduledMessageService(
 
     /// <summary>The content and addressing of a new scheduled message (<c>POST /scheduled-messages</c>).</summary>
     public sealed record CreateRequest(
-        Guid? ConversationId, Guid? ThreadRootMessageId, Guid? ReplyToMessageId, bool? AlsoSendToChannel, string? Text, JsonElement? Blocks, string? SendAt);
+        Guid? ConversationId, Guid? ThreadRootMessageId, Guid? ReplyToMessageId, bool? AlsoSendToChannel, string? Text, JsonElement? Blocks, string? SendAt, IReadOnlyList<Guid>? Attachments = null);
 
     /// <summary>A change (<c>PATCH /scheduled-messages/{id}</c>): the body (text or blocks) and/or the time; absent fields stay.</summary>
-    public sealed record PatchRequest(string? Text, JsonElement? Blocks, string? SendAt);
+    public sealed record PatchRequest(string? Text, JsonElement? Blocks, string? SendAt, IReadOnlyList<Guid>? Attachments = null);
+
+    /// <summary>Files on a scheduled message wait for the owner's decision (docs/contracts/phase-2.md, "Server details (step 22)"): they are refused, not dropped.</summary>
+    public static readonly Error AttachmentsUnsupported =
+        Error.Validation("messaging.scheduled_attachments_unsupported", "A scheduled message cannot carry files yet; send the files in a message now.");
 
     public async Task<Result<ScheduledEntry>> CreateAsync(Guid accountId, CreateRequest request, CancellationToken cancellationToken)
     {
@@ -56,6 +60,11 @@ internal sealed partial class ScheduledMessageService(
         }
 
         ArgumentNullException.ThrowIfNull(request);
+        if (request.Attachments is { Count: > 0 })
+        {
+            return AttachmentsUnsupported;
+        }
+
         if (request.ConversationId is not { } conversationId || conversationId == Guid.Empty)
         {
             return ScheduledParsing.ScheduledInvalid.WithReason("conversation");
@@ -195,6 +204,11 @@ internal sealed partial class ScheduledMessageService(
         }
 
         ArgumentNullException.ThrowIfNull(request);
+        if (request.Attachments is { Count: > 0 })
+        {
+            return AttachmentsUnsupported;
+        }
+
         var hasBody = request.Text is not null || request.Blocks is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) };
         if (!hasBody && request.SendAt is null)
         {

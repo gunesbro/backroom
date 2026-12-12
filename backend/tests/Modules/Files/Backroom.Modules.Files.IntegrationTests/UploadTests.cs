@@ -339,7 +339,7 @@ public sealed class UploadTests(PostgresDatabase database, KeycloakRealm keycloa
         using var put = await PutAsync(upload, TestFiles.Png(size));
 
         put.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-        upload.Url.Query.Should().Contain("X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost%3Bif-none-match");
+        upload.Url.Query.Should().Contain("X-Amz-SignedHeaders=content-disposition%3Bcontent-length%3Bcontent-type%3Bhost%3Bif-none-match");
     }
 
     [Fact]

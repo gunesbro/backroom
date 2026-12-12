@@ -1,0 +1,151 @@
+/* Files of a message and the tray of the composer (docs/design: Main, the file card). */
+.bm-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-4);
+  margin-top: var(--ph-space-6);
+}
+
+.bm-files__list,
+.bm-tray__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bm-file {
+  display: flex;
+  align-items: center;
+  gap: var(--ph-space-10);
+  max-width: 420px;
+  padding: var(--ph-space-8);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-md);
+  background: var(--ph-panel);
+}
+
+.bm-file--failed {
+  border-color: var(--ph-danger, var(--ph-line));
+}
+
+.bm-file__tile {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--ph-radius-sm);
+  background: var(--ph-accent-soft, var(--ph-subtle));
+  color: var(--ph-ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.bm-file__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bm-file__name {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bm-file__meta {
+  font-size: 12px;
+}
+
+.bm-file__progress {
+  width: 100%;
+  height: 4px;
+  margin-top: var(--ph-space-4);
+}
+
+.bm-file__button {
+  flex: none;
+  min-height: 28px;
+  padding: 0 var(--ph-space-10);
+  border: 1px solid var(--ph-line);
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.bm-file__button:disabled,
+.bm-file__button[aria-disabled='true'] {
+  opacity: 0.55;
+}
+
+.bm-file__button--quiet {
+  border-color: transparent;
+  color: var(--ph-muted);
+}
+
+.bm-file__button--danger {
+  color: var(--ph-danger, var(--ph-ink));
+}
+
+.bm-file__ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ph-space-6);
+  font-size: 13px;
+}
+
+.bm-file__icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ph-radius-sm);
+  background: none;
+  color: var(--ph-muted);
+}
+
+.bm-files__error,
+.bm-tray__note--error {
+  margin: 0;
+  color: var(--ph-danger, var(--ph-ink));
+  font-size: 13px;
+}
+
+.bm-tray {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ph-space-6);
+  padding: var(--ph-space-8) var(--ph-space-12) 0;
+}
+
+.bm-tray__note {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* A drag over the composer: a frame and the hint. */
+.bm-composer--dropping {
+  border-color: var(--ph-focus-border);
+  outline: 2px dashed var(--ph-focus-border);
+  outline-offset: -4px;
+}
+
+.bm-composer__drop {
+  margin: 0;
+  padding: var(--ph-space-6) var(--ph-space-12) 0;
+  color: var(--ph-muted);
+  font-size: 13px;
+}

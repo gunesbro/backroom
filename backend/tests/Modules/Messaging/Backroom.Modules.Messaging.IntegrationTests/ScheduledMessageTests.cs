@@ -31,6 +31,22 @@ public sealed class ScheduledMessageTests(PostgresDatabase database, KeycloakRea
     }
 
     [Fact]
+    public async Task CreateAndEdit_WithAttachments_AreRefusedWithTheirOwnCodeAsync()
+    {
+        var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
+        var created = await ScheduledAsync(organizationId, Alice, channelId, "Later", TimeSpan.FromHours(2));
+
+        using var create = await ScheduleAsync(organizationId, Alice, new { conversationId = channelId, text = "x", sendAt = At(TimeSpan.FromHours(1)), attachments = new[] { Guid.NewGuid() } });
+        using var edit = await PatchScheduledAsync(organizationId, created["id"]!.GetValue<Guid>(), Alice, new { text = "y", attachments = new[] { Guid.NewGuid() } });
+
+        create.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ErrorCodeAsync(create)).Should().Be("messaging.scheduled_attachments_unsupported");
+        edit.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ErrorCodeAsync(edit)).Should().Be("messaging.scheduled_attachments_unsupported");
+        (await ListedIdsAsync(organizationId, Alice)).Should().Equal(created["id"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Create_WithBlocks_StoresTheCanonicalBlocksAsync()
     {
         var (organizationId, channelId, _, _) = await ChannelWithBobAsync();
