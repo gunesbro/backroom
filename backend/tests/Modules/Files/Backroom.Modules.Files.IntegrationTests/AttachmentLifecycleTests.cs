@@ -187,8 +187,12 @@ public sealed class AttachmentLifecycleTests(PostgresDatabase database, Keycloak
         await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '40 minutes' WHERE id = $1", file);
         await RunJobAsync(job);
 
-        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
+        // A completed file that leaves within a day is deleted a second time at final_purge_at (a late PUT through the upload URL could bring the object back).
+        (await ScalarAsync("SELECT first_purged_at IS NOT NULL AND object_deleted_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
         (await provider.ForOrganization(org).GetSizeAsync(key, CancellationToken)).Should().BeNull();
+        await ExecuteAsync("UPDATE files.files SET final_purge_at = now() - interval '1 minute' WHERE id = $1", file);
+        await RunJobAsync(job);
+        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
         await RunJobAsync(job);
         (await ScalarAsync("SELECT count(*) FROM files.files WHERE object_deleted_at IS NOT NULL")).Should().NotBeNull();
     }

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using AwesomeAssertions;
+using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
@@ -26,7 +27,40 @@ public sealed class CellServiceValidationTests
 
         builder.ConfigureContainer(new DefaultServiceProviderFactory(s_strict));
 
+        // The migrate role gets no worker service: no maintenance job (the thumbnail job among them), no image decoder, no storage.
+        builder.Services.Should().NotContain(descriptor => descriptor.ServiceType == typeof(IMaintenanceJob));
+        builder.Services.Should().NotContain(descriptor => descriptor.ServiceType.Name == "IFileStorageProvider" || descriptor.ServiceType.Name == "IThumbnailGenerator");
+
         var build = () => builder.Build().Dispose();
+
+        build.Should().NotThrow();
+    }
+
+    /// <summary>Thumbnails come with attachments (Features:Files and Features:Attachments, Phase 2 step 25): both worker and app roles build with them on, and with attachments on but files off.</summary>
+    [Theory]
+    [InlineData(CellRole.App, true, true)]
+    [InlineData(CellRole.Worker, true, true)]
+    [InlineData(CellRole.App, true, false)]
+    [InlineData(CellRole.Worker, true, false)]
+    [InlineData(CellRole.Worker, false, true)]
+    public void ServingRoles_WithThumbnails_BuildWithEveryRegistrationResolvable(CellRole role, bool files, bool attachments)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Cell:Id"] = "validation-test",
+            ["Database:ConnectionString"] = "Host=127.0.0.1;Port=1;Username=nobody;Password=none;Database=none;Timeout=1",
+            ["Valkey:ConnectionString"] = "127.0.0.1:1,abortConnect=false,connectTimeout=100",
+            ["Organization:InvitationKeys:CurrentVersion"] = "1",
+            ["Organization:InvitationKeys:Keys:1"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            ["Authentication:Authority"] = "http://localhost:9/realms/backroom",
+            ["MaintenanceJobs:ConnectionString"] = "Host=db;Username=backroom_maintenance",
+            ["Features:Files"] = files ? "true" : "false",
+            ["Features:Attachments"] = attachments ? "true" : "false",
+        });
+        builder.Host.UseDefaultServiceProvider(options => { options.ValidateOnBuild = true; options.ValidateScopes = true; });
+
+        var build = () => { _ = CellApp.Build(builder, role); };
 
         build.Should().NotThrow();
     }

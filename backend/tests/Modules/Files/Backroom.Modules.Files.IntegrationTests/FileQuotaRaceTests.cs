@@ -348,7 +348,7 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
         await RunExpiryAsync(500);
         (await DeleteFileAsync(org, completed, Alice)).Should().Be(HttpStatusCode.NoContent);
         (await ScalarAsync("SELECT count(*) FROM files.files WHERE id = ANY($1) AND final_purge_at = created_at + interval '24 hours'", new[] { expired.FileId, deletedWhilePending.FileId })).Should().Be(2L);
-        (await ScalarAsync("SELECT final_purge_at IS NULL FROM files.files WHERE id = $1", completed)).Should().Be(true, "a completed file has no late upload to wait for");
+        (await ScalarAsync("SELECT final_purge_at = created_at + interval '24 hours' FROM files.files WHERE id = $1", completed)).Should().Be(true, "a completed file that leaves within a day gets the second delete too");
 
         // The first purge, with the late PUT of both uploads still to come.
         await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '2 hours' WHERE id = $1", completed);
@@ -366,7 +366,7 @@ public sealed class FileQuotaRaceTests : AttachmentPlanTestBase
         }
 
         (await ScalarAsync("SELECT object_deleted_at IS NULL AND first_purged_at IS NOT NULL FROM files.files WHERE id = $1", expired.FileId)).Should().Be(true, "the file is not done after its first delete");
-        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", completed)).Should().Be(true, "a completed file needs one delete");
+        (await ScalarAsync("SELECT object_deleted_at IS NULL AND first_purged_at IS NOT NULL FROM files.files WHERE id = $1", completed)).Should().Be(true, "a completed file is not done after its first delete either");
 
         // The slow PUT finishes now, after the purge.
         await PutObjectDirectlyAsync(org, expired.FileId, TestFiles.Png(600));

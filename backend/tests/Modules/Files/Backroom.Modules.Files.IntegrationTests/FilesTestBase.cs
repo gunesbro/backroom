@@ -110,6 +110,7 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
         _cell.UseRateLimiter();
         _cell.MapMessagingEndpoints();
         _cell.MapFilesEndpoints();
+        _cell.MapFileThumbnailEndpoints();
         await _cell.StartAsync(CancellationToken);
         _client = _cell.GetTestClient();
     }
