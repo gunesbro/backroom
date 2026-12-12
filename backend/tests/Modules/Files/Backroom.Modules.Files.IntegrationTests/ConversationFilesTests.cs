@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using AwesomeAssertions;
+using Backroom.Modules.Files.Application.Tabs;
 using Backroom.Testing.ClamAv;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
@@ -295,7 +296,8 @@ public sealed class ConversationFilesTests(PostgresDatabase database, KeycloakRe
             await AgeAsync(share.Message);
         }
 
-        // Ten hidden candidates are newer than the one visible file; with limit=1 a request reads at most 4 rounds of 2 candidates.
+        // The statement never returns a file shared before the plan's moment, so this is a simulated disagreement between the two modules (a carrier hidden although its file is
+        // newer than the moment): ten hidden candidates are newer than the one visible file, and with limit=1 a request reads at most 4 rounds of 2 candidates.
         var now = DateTimeOffset.UtcNow;
         for (var i = 0; i < hiddenShares.Count; i++)
         {
@@ -307,7 +309,9 @@ public sealed class ConversationFilesTests(PostgresDatabase database, KeycloakRe
 
         var first = await FilesPageAsync(org, channel, Alice, "?limit=1");
         first["items"]!.AsArray().Should().BeEmpty("the request looked at eight hidden candidates and found nothing to show");
-        first["next"].Should().NotBeNull("the walk is not over: the cursor is after the last candidate looked at");
+        first["next"].Should().NotBeNull("the walk is not over: nothing was shown, so the cursor is after the last candidate looked at (the eighth)");
+        FileTabCursor.TryDecode(first["next"]!.GetValue<string>(), out _, out var firstCursorFile).Should().BeTrue();
+        firstCursorFile.Should().Be(hiddenShares[7].File);
 
         var seen = new List<Guid>();
         string? cursor = first["next"]!.GetValue<string>();
@@ -324,7 +328,57 @@ public sealed class ConversationFilesTests(PostgresDatabase database, KeycloakRe
     }
 
     [Fact]
-    public async Task List_WhenAFileIsOlderThanThePlansMomentByMoreThanADay_NeverLooksAtItAsync()
+    public async Task List_WhenRoundsRunOutAfterARowWasShown_TheCursorNamesThatRowAndNeverADroppedOneAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        // The hidden messages are the first ones sent (the plan hides a prefix of the numbers); the two visible ones follow.
+        var dropped = new List<(Guid File, Guid Message)>();
+        for (var i = 0; i < 10; i++)
+        {
+            dropped.Add(await ShareAsync(org, channel, Alice));
+        }
+
+        var (oldest, _) = await ShareAsync(org, channel, Alice);
+        var (newest, _) = await ShareAsync(org, channel, Alice);
+        foreach (var share in dropped)
+        {
+            await AgeAsync(share.Message);
+        }
+
+        // A simulated disagreement between the modules, as in the test above: ten hidden candidates between two visible files, at times that keep them candidates.
+        var now = DateTimeOffset.UtcNow;
+        await SetFileTimeAsync(now.AddMinutes(-1), newest);
+        for (var i = 0; i < dropped.Count; i++)
+        {
+            await SetFileTimeAsync(now.AddMinutes(-(i + 2)), dropped[i].File);
+        }
+
+        await SetFileTimeAsync(now.AddMinutes(-60), oldest);
+        Limits.Set(org, 14);
+
+        var first = await FilesPageAsync(org, channel, Alice, "?limit=1");
+        FileIds(first).Should().Equal(newest);
+        var next = first["next"]!.GetValue<string>();
+        FileTabCursor.TryDecode(next, out _, out var named).Should().BeTrue();
+        named.Should().Be(newest, "the cursor names the row that was shown, not one of the dropped candidates after it");
+
+        var seen = new List<Guid>(FileIds(first));
+        string? cursor = next;
+        var pages = 1;
+        while (cursor is not null && pages < 30)
+        {
+            var page = await FilesPageAsync(org, channel, Alice, $"?limit=1&before={cursor}");
+            seen.AddRange(FileIds(page));
+            cursor = page["next"]?.GetValue<string>();
+            pages++;
+        }
+
+        seen.Should().Equal(newest, oldest);
+    }
+
+    [Fact]
+    public async Task List_WhenAFileWasSharedBeforeThePlansMoment_IsNotEvenACandidateAsync()
     {
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);

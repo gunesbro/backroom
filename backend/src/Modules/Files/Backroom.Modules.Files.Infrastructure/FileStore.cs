@@ -81,7 +81,7 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
     // One conditional statement: only ready files of the uploader, uploaded to the message's conversation (or its thread's parent). A concurrent attach
     // of the same file by another message waits on the row lock and then no longer finds it ready, so a file is attached at most once.
     private const string AttachSql = """
-        UPDATE files.files SET status = 'attached', message_id = $4
+        UPDATE files.files SET status = 'attached', message_id = $4, shared_at = $6
         WHERE org_id = $1 AND id = ANY($5) AND uploader_account_id = $2 AND conversation_id = ANY($3) AND status = 'ready'
         RETURNING id, name, size, kind
         """;
@@ -105,7 +105,7 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         """;
 
     public async Task<IReadOnlyList<FileAttachment>> AttachAsync(
-        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
+        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(AttachSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
@@ -113,6 +113,7 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. conversationIds] });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. fileIds] });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = sharedAt });
         var attached = new List<FileAttachment>(fileIds.Count);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

@@ -11,7 +11,7 @@ internal sealed class UnavailableFileAttachments : IFileAttachments
     private const string Message = "Features:Attachments needs Features:Files on the same host.";
 
     public Task<IReadOnlyList<FileAttachment>?> AttachAsync(
-        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken) =>
+        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken) =>
         throw new InvalidOperationException(Message);
 
     public Task<IReadOnlyList<FileAttachment>> DescribeAsync(Guid organizationId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken) =>

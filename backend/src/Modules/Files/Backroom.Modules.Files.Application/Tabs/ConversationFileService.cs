@@ -13,9 +13,9 @@ namespace Backroom.Modules.Files.Application.Tabs;
 /// (<see cref="IConversationReadAccess"/>: an unknown conversation, one of another organization and one the caller cannot read are the same
 /// <c>404 files.conversation_not_found</c>, before the filters or the cursor are looked at). What may be listed is decided per page by Messaging
 /// (<see cref="IConversationFileVisibility"/>: the carrying message must be live, in the conversation or a thread of it, and not hidden by the plan); deleted,
-/// expired, rejected, scanning and unattached files are not in the candidate statement at all. The candidates are read in rounds of one page: a round whose
+/// expired, rejected, scanning and unattached files are not in the candidate statement at all, and neither is a file shared before the plan's moment (the files are ordered by the time of their message). The candidates are read in rounds of one page: a round whose
 /// candidates Messaging drops reads the next one, so the page is as full as the data allows; after <see cref="MaxRounds"/> rounds a short page carries the
-/// cursor after the last row looked at, so no row is skipped or repeated. Names come from <see cref="IFileStore.DescribeAsync"/> (the same description as a message
+/// cursor after the last row shown (never one of a dropped file), so no row is skipped or repeated. Names come from <see cref="IFileStore.DescribeAsync"/> (the same description as a message
 /// shows, thumbnails included) for the page's files only.
 /// </summary>
 internal sealed partial class ConversationFileService(
@@ -32,12 +32,6 @@ internal sealed partial class ConversationFileService(
 
     /// <summary>The most candidate rounds one request reads (each is at most one page of 101 rows).</summary>
     public const int MaxRounds = 4;
-
-    /// <summary>
-    /// A file is uploaded at most 24 hours before its message is sent (unattached uploads expire after that), plus a margin: a file created before the plan's moment by
-    /// more than this can only belong to a hidden message, so the walk stops there.
-    /// </summary>
-    private static readonly TimeSpan s_floorSlack = TimeSpan.FromHours(26);
 
     public static readonly Error Unavailable =
         Error.NotFound("files.attachments_unavailable", "The Files tab is not available yet.");
@@ -104,7 +98,8 @@ internal sealed partial class ConversationFileService(
         }
 
         var visibleFrom = await visibility.VisibleFromAsync(cancellationToken);
-        var floor = visibleFrom is { } moment ? moment - s_floorSlack : DateTimeOffset.MinValue;
+        // Files are listed by the time their message was sent, which the plan compares as well: a file shared before the plan's moment is not a candidate at all.
+        var floor = visibleFrom ?? DateTimeOffset.MinValue;
 
         var shown = new List<(FileTabRow Row, Guid MessageId)>(pageSize);
         FileTabRow? lastLooked = null;
@@ -152,8 +147,13 @@ internal sealed partial class ConversationFileService(
         }
         else if (!exhausted && lastLooked is { } resumeAfter)
         {
-            // The rounds ran out before the walk did: a short page, and the cursor after the last row looked at.
-            next = FileTabCursor.Encode(resumeAfter.CreatedAt, resumeAfter.FileId);
+            // The rounds ran out before the walk did. A cursor only ever names a row that was listed (a file Messaging dropped is never named, nor is its time or its
+            // kind or uploader revealed through the filters): with a row shown, the next page starts after the last one shown (it meets the dropped rows again, and
+            // shows what follows them); with none shown (a run of more than four pages of dropped candidates, which the plan's exact floor makes a race at most: a
+            // carrier deleted after its file was read) it starts after the last row looked at, so a client always moves on.
+            next = shown.Count > 0
+                ? FileTabCursor.Encode(shown[^1].Row.CreatedAt, shown[^1].Row.FileId)
+                : FileTabCursor.Encode(resumeAfter.CreatedAt, resumeAfter.FileId);
         }
 
         var described = shown.Count == 0

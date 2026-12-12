@@ -45,7 +45,7 @@ public abstract class ConversationFilesTestBase(PostgresDatabase database, Keycl
         }
     }
 
-    /// <summary>Gives the files one creation time.</summary>
+    /// <summary>Gives the files one creation and sharing time (the sharing time is the carrying message's: the tab lists by it).</summary>
     protected Task SetFileTimeAsync(DateTimeOffset at, params Guid[] fileIds) =>
-        ExecuteAsync("UPDATE files.files SET created_at = $2 WHERE id = ANY($1)", fileIds, at);
+        ExecuteAsync("UPDATE files.files SET created_at = $2, shared_at = $2 WHERE id = ANY($1)", fileIds, at);
 }

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using AwesomeAssertions;
+using Backroom.Modules.Files.Application.Tabs;
+using Backroom.Modules.Permissions.Contracts;
 using Backroom.Testing.ClamAv;
 using Backroom.Testing.Keycloak;
 using Backroom.Testing.Postgres;
@@ -169,6 +171,87 @@ public sealed class ConversationFilesPrivacyTests(PostgresDatabase database, Key
 
         Limits.Set(org, null);
         FileIds(await FilesPageAsync(org, source, Alice)).Should().Equal(visibleFile, hiddenFile);
+    }
+
+    [Fact]
+    public async Task List_WhenOlderFilesAreHidden_NoCursorNamesOneNorRevealsItsKindOrSharerAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        await AddBobAsync(org, channel);
+        var bob = await AccountAsync(Bob);
+        var alice = await AccountAsync(Alice);
+        var hidden = new List<Guid>();
+        foreach (var (user, content, type, name) in new[]
+        {
+            (Bob, TestFiles.Pdf(), "application/pdf", "hidden-a.pdf"),
+            (Alice, TestFiles.Png(), "image/png", "hidden-b.png"),
+            (Bob, TestFiles.Text("a,b\n1,2"), "text/csv", "hidden-c.csv"),
+        })
+        {
+            var (file, message) = await ShareAsync(org, channel, user, content, type, name);
+            await AgeAsync(message);
+            hidden.Add(file);
+        }
+
+        var visible = new List<Guid>();
+        for (var i = 0; i < 3; i++)
+        {
+            visible.Add((await ShareAsync(org, channel, i == 1 ? Bob : Alice)).FileId);
+        }
+
+        Limits.Set(org, 14);
+        var floor = DateTimeOffset.UtcNow.AddDays(-14);
+        foreach (var query in new[] { string.Empty, "&kind=document", "&kind=image", "&kind=spreadsheet", $"&sharedBy={bob}", $"&sharedBy={alice}", $"&kind=image&sharedBy={bob}" })
+        {
+            string? cursor = null;
+            var pages = 0;
+            do
+            {
+                var page = await FilesPageAsync(org, channel, Alice, "?limit=1" + query + (cursor is null ? string.Empty : $"&before={cursor}"));
+                cursor = page["next"]?.GetValue<string>();
+                if (cursor is not null)
+                {
+                    FileTabCursor.TryDecode(cursor, out var at, out var named).Should().BeTrue();
+                    hidden.Should().NotContain(named, $"the cursor of '{query}' names only rows that were listed");
+                    at.Should().BeAfter(floor, "the cursor's time is never one from before the plan's moment");
+                }
+
+                page.ToJsonString().Should().NotContain("hidden-");
+                pages++;
+            }
+            while (cursor is not null && pages < 10);
+
+            pages.Should().BeLessThan(10, query);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task List_ForADirectConversationAnOwnerOrAdminIsNotIn_AnswersNotFoundAsync(bool ownerIsOutsider)
+    {
+        // Alice provisions the organization, so she is its Owner; Bob is an Admin. The one who is not in the conversation is the outsider.
+        var org = await ProvisionForAsync(Alice);
+        await AddMemberAsync(org, Bob, SystemRoles.Admin);
+        var (creator, outsider) = ownerIsOutsider ? (Bob, Alice) : (Alice, Bob);
+        var silent = Guid.CreateVersion7();
+        await ExecuteAsync(
+            """
+            INSERT INTO organization.members (org_id, account_id, display_name, email, locale, status, version, joined_at)
+            VALUES ($1, $2, 'Silent', $3, 'en-US', 'active', 1, now())
+            """,
+            org, silent, $"{silent:N}@example.test");
+        using var opened = await PostAsync($"/api/v1/orgs/{org}/dms", creator, new { accountIds = new[] { silent } });
+        opened.StatusCode.Should().Be(HttpStatusCode.Created);
+        var dm = (await ReadJsonAsync(opened))["id"]!.GetValue<Guid>();
+        var (file, _) = await ShareAsync(org, dm, creator, TestFiles.Pdf(), "application/pdf", SecretName);
+
+        FileIds(await FilesPageAsync(org, dm, creator)).Should().Equal([file], "a member of the direct conversation sees its files");
+        using var refused = await FilesTabAsync(org, dm, outsider);
+        refused.StatusCode.Should().Be(HttpStatusCode.NotFound, "no role, owner included, reads a direct conversation it is not in");
+        (await ErrorCodeAsync(refused)).Should().Be("files.conversation_not_found");
+        (await refused.Content.ReadAsStringAsync(CancellationToken)).Should().NotContain("layoff");
     }
 
     [Fact]

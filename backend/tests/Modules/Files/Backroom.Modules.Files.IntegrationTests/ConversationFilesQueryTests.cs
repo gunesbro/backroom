@@ -14,7 +14,7 @@ namespace Backroom.Modules.Files.IntegrationTests;
 
 /// <summary>
 /// The Files tab's candidate statements on a busy conversation (docs/contracts/phase-2.md, "Server details (step 25, tabs)"): 60,000 attached files in the conversation
-/// (a tenth of them images, a fiftieth shared by the person asked about) among 60,000 files of other conversations, unattached and deleted ones included, on analyzed
+/// (a tenth of them images, a seventh shared by the person asked about, so the two filters overlap in every seventieth and each also matches rows the other drops) among 60,000 files of other conversations, unattached and deleted ones included, on analyzed
 /// tables, run as the application role under row-level security like a request. Each variant must walk its own partial index, read no table sequentially and read
 /// only about a page of rows; the timings are written to the test output and reported in the PR.
 /// </summary>
@@ -44,17 +44,20 @@ public sealed class ConversationFilesQueryTests(PostgresDatabase database, Keycl
             ("kind, first page", ConversationFileStore.ListByKindSql, "image", (Guid?)null, maxDate, "files_conversation_kind_idx"),
             ("kind, deep page", ConversationFileStore.ListByKindSql, "image", (Guid?)null, DateTimeOffset.UtcNow.AddMinutes(-40_000), "files_conversation_kind_idx"),
             ("sharer, first page", ConversationFileStore.ListByUploaderSql, (string?)null, sharer, maxDate, "files_conversation_uploader_idx"),
-            ("kind and sharer, first page", ConversationFileStore.ListByKindAndUploaderSql, "image", sharer, maxDate, "files_conversation_"),
+            ("kind and sharer, first page", ConversationFileStore.ListByKindAndUploaderSql, "image", sharer, maxDate, "files_conversation_uploader_kind_idx"),
+            ("kind and sharer, deep page", ConversationFileStore.ListByKindAndUploaderSql, "image", sharer, DateTimeOffset.UtcNow.AddMinutes(-40_000), "files_conversation_uploader_kind_idx"),
         })
         {
             var (plan, _) = await RunAsync(organizationId, conversationId, sql, kind, uploader, cursorAt, explain: true);
             plan.Should().Contain(index, name);
             plan.Should().NotContain("Seq Scan on files", name);
+            plan.Should().NotContain("Gather", name).And.NotContain("Sort", name);
             // The walk reads the page and little else: the rows the filters drop are the other kind or sharer on the way, never the whole conversation.
             var scanned = Regex.Matches(plan, @"Index (?:Only )?Scan using \w+ on files f\s*\(actual time=[\d.]+\.\.[\d.]+ rows=(\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
             var removed = Regex.Matches(plan, @"Rows Removed by Filter: (\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).DefaultIfEmpty(0).Max();
             scanned.Should().NotBeEmpty(name);
-            (scanned.Max() + removed).Should().BeLessThan(PageSize * 4, $"{name}: read {scanned.Max()} rows and dropped {removed}");
+            removed.Should().Be(0, $"{name}: every filter is a column of the index, so the walk drops nothing");
+            scanned.Max().Should().Be(PageSize, $"{name}: the walk reads exactly the page");
 
             var timings = new List<double>();
             var rows = 0;
@@ -73,7 +76,6 @@ public sealed class ConversationFilesQueryTests(PostgresDatabase database, Keycl
         }
 
         TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
-        File.AppendAllText(Path.Combine(Path.GetTempPath(), "tabs-perf.txt"), "files: " + report.ToString().Replace(Environment.NewLine, " | ", StringComparison.Ordinal) + Environment.NewLine);
     }
 
     private async Task<(string Plan, int Rows)> RunAsync(
@@ -98,14 +100,14 @@ public sealed class ConversationFilesQueryTests(PostgresDatabase database, Keycl
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff") });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.MinValue });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = PageSize });
-        if (kind is not null)
-        {
-            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = kind });
-        }
-
         if (uploader is { } who)
         {
             command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = who });
+        }
+
+        if (kind is not null)
+        {
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = kind });
         }
 
         var plan = new StringBuilder();
@@ -136,18 +138,18 @@ public sealed class ConversationFilesQueryTests(PostgresDatabase database, Keycl
         // other people's. Messages are not needed: the statement reads only this table.
         await ExecuteAsync(
             """
-            INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, detected_type, kind, storage_key, status, created_at, ready_at, message_id, disposition_stored)
-            SELECT gen_random_uuid(), $1, CASE WHEN n % 50 = 0 THEN $3 ELSE gen_random_uuid() END, $2, 'f' || n, 1000, 'image/png', 'image/png',
-                CASE WHEN n % 10 = 0 THEN 'image' ELSE 'document' END, $1 || '/' || gen_random_uuid(), 'attached', now() - make_interval(mins => ($4 - n)::int), now(), gen_random_uuid(), true
+            INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, detected_type, kind, storage_key, status, created_at, shared_at, ready_at, message_id, disposition_stored)
+            SELECT gen_random_uuid(), $1, CASE WHEN n % 7 = 0 THEN $3 ELSE gen_random_uuid() END, $2, 'f' || n, 1000, 'image/png', 'image/png',
+                CASE WHEN n % 10 = 0 THEN 'image' ELSE 'document' END, $1 || '/' || gen_random_uuid(), 'attached', now() - make_interval(mins => ($4 - n)::int), now() - make_interval(mins => ($4 - n)::int), now(), gen_random_uuid(), true
             FROM generate_series(1, $4) AS n
             """,
             organizationId, conversationId, sharer, Files);
         // Other conversations of the organization: attached, deleted and merely ready files, as many again.
         await ExecuteAsync(
             """
-            INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, detected_type, kind, storage_key, status, created_at, ready_at, message_id, disposition_stored, deleted_at)
+            INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, detected_type, kind, storage_key, status, created_at, shared_at, ready_at, message_id, disposition_stored, deleted_at)
             SELECT gen_random_uuid(), $1, gen_random_uuid(), gen_random_uuid(), 'o' || n, 1000, 'image/png', 'image/png', 'image', $1 || '/' || gen_random_uuid(),
-                CASE n % 3 WHEN 0 THEN 'attached' WHEN 1 THEN 'deleted' ELSE 'ready' END, now() - make_interval(mins => (n % 5000)::int), now(),
+                CASE n % 3 WHEN 0 THEN 'attached' WHEN 1 THEN 'deleted' ELSE 'ready' END, now() - make_interval(mins => (n % 5000)::int), CASE WHEN n % 3 = 0 THEN now() - make_interval(mins => (n % 5000)::int) END, now(),
                 CASE WHEN n % 3 = 2 THEN NULL ELSE gen_random_uuid() END, true, CASE WHEN n % 3 = 1 THEN now() END
             FROM generate_series(1, $2) AS n
             """,
