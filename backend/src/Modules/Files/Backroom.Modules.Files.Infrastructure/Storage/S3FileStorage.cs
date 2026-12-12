@@ -81,6 +81,27 @@ internal sealed class S3FileStorage : IFileStorage, IDisposable
         return new Uri(await _signer.GetPreSignedURLAsync(request), UriKind.Absolute);
     }
 
+    public async Task<Uri> CreateThumbnailUrlAsync(string key, DateTimeOffset expiresAt, CancellationToken cancellationToken)
+    {
+        var request = new GetPreSignedUrlRequest
+        {
+            BucketName = _bucket,
+            Key = key,
+            Verb = HttpVerb.GET,
+            Expires = SdkExpiry(expiresAt),
+            Protocol = _clientProtocol,
+        };
+        request.ResponseHeaderOverrides.ContentType = "image/webp";
+        request.ResponseHeaderOverrides.ContentDisposition = "inline";
+        return new Uri(await _signer.GetPreSignedURLAsync(request), UriKind.Absolute);
+    }
+
+    public async Task PutAsync(string key, ReadOnlyMemory<byte> content, string contentType, CancellationToken cancellationToken)
+    {
+        using var body = new MemoryStream(content.ToArray(), writable: false);
+        await _client.PutObjectAsync(new PutObjectRequest { BucketName = _bucket, Key = key, InputStream = body, ContentType = contentType }, cancellationToken);
+    }
+
     public async Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken)
     {
         try
