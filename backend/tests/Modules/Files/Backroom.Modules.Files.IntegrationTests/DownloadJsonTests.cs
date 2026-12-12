@@ -141,7 +141,8 @@ public sealed class DownloadJsonTests(PostgresDatabase database, KeycloakRealm k
     {
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
-        const string Name = "İstanbul \"rapor\" 😀.pdf";
+        // The double space checks that signing, which collapses spaces, still accepts the header as sent.
+        const string Name = "İstanbul  \"rapor\" 😀.pdf";
         var content = TestFiles.Pdf();
         var upload = await StartAsync(org, channel, Alice, Name, content.Length, "application/pdf");
         upload.Headers["Content-Disposition"].Should().Be(DownloadDisposition.For(Name));
@@ -161,7 +162,7 @@ public sealed class DownloadJsonTests(PostgresDatabase database, KeycloakRealm k
         using var fetched = await StorageClient.GetAsync(url, CancellationToken);
         fetched.Content.Headers.ContentDisposition!.DispositionType.Should().Be("attachment");
         fetched.Content.Headers.ContentDisposition.FileNameStar.Should().Be(Name);
-        fetched.Content.Headers.ContentDisposition.FileName.Should().Be("Istanbul _rapor_ _.pdf");
+        fetched.Content.Headers.ContentDisposition.FileName.Should().Be("Istanbul  _rapor_ _.pdf");
         fetched.Headers.TryGetValues("X-Content-Type-Options", out _).Should().BeFalse("the store's own headers are a deploy-phase matter");
     }
 
