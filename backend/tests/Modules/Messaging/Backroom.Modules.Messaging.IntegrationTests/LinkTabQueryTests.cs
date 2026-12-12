@@ -78,6 +78,104 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
         File.AppendAllText(Path.Combine(Path.GetTempPath(), "tabs-perf.txt"), "links: " + report.ToString().Replace(Environment.NewLine, " | ", StringComparison.Ordinal) + Environment.NewLine);
     }
 
+    [Fact]
+    public async Task FilterFiles_ForAFullBatchOnABusyConversation_ReadsByTheFileIndexAndProbesOncePerConversationAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        var conversationId = await CreateChannelAsync(organizationId, Alice, "busy");
+        var author = await AccountAsync(Alice);
+        await SeedAsync(organizationId, conversationId, author);
+        // Every third message of the busy conversation carries two files; a batch is the newest 100 file ids and one id nobody carries.
+        await ExecuteAsync(
+            """
+            INSERT INTO messaging.message_attachments (org_id, message_id, file_id, position)
+            SELECT m.org_id, m.id, gen_random_uuid(), p FROM messaging.messages m CROSS JOIN generate_series(1, 2) AS p WHERE m.conversation_id = $1 AND m.seq % 3 = 0
+            """,
+            conversationId);
+        await ExecuteAsync("VACUUM ANALYZE messaging.message_attachments");
+        var files = new List<Guid>();
+        await using (var connection = new NpgsqlConnection(Database.SuperuserConnectionString))
+        {
+            await connection.OpenAsync(CancellationToken);
+            await using var command = new NpgsqlCommand(
+                "SELECT a.file_id FROM messaging.message_attachments a JOIN messaging.messages m ON m.id = a.message_id WHERE m.conversation_id = $1 ORDER BY m.seq DESC, a.position LIMIT 100", connection);
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+            await using var reader = await command.ExecuteReaderAsync(CancellationToken);
+            while (await reader.ReadAsync(CancellationToken))
+            {
+                files.Add(reader.GetGuid(0));
+            }
+        }
+
+        files.Add(Guid.NewGuid());
+        var report = new StringBuilder();
+        foreach (var (name, visibleFrom) in new[] { ("no limit", (DateTimeOffset?)null), ("plan limit", DateTimeOffset.UtcNow.AddMinutes(-6000)) })
+        {
+            var (plan, rows) = await RunFilterAsync(organizationId, conversationId, files, visibleFrom, explain: true);
+            plan.Should().Contain("message_attachments_file_key", name);
+            plan.Should().NotContain("Seq Scan on message_attachments", name);
+            plan.Should().NotContain("Seq Scan on messages", name);
+            var probes = Regex.Matches(plan, @"messages_conversation_created_idx[^\n]*loops=(\d+)").Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)).ToArray();
+            probes.Should().OnlyContain(count => count <= 1, $"{name}: one boundary probe for the one carrier conversation, however many files the batch has");
+            var timings = new List<double>();
+            for (var run = 0; run < Runs; run++)
+            {
+                var watch = Stopwatch.StartNew();
+                (_, rows) = await RunFilterAsync(organizationId, conversationId, files, visibleFrom, explain: false);
+                timings.Add(watch.Elapsed.TotalMilliseconds);
+            }
+
+            rows.Should().Be(100, $"{name}: the unknown id is left out, every carried file is listable");
+            timings.Sort();
+            report.AppendLine(string.Create(CultureInfo.InvariantCulture, $"file filter, 101 ids, {name}: p50 {timings[Runs / 2]:F2} ms, p95 {timings[(Runs * 95 / 100) - 1]:F2} ms, max {timings[^1]:F2} ms"));
+            timings[(Runs * 95 / 100) - 1].Should().BeLessThan(500, name);
+            TestContext.Current.TestOutputHelper?.WriteLine(name + Environment.NewLine + plan);
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(report.ToString());
+        File.AppendAllText(Path.Combine(Path.GetTempPath(), "tabs-perf.txt"), "file filter: " + report.ToString().Replace(Environment.NewLine, " | ", StringComparison.Ordinal) + Environment.NewLine);
+    }
+
+    private async Task<(string Plan, int Rows)> RunFilterAsync(Guid organizationId, Guid conversationId, IReadOnlyList<Guid> files, DateTimeOffset? visibleFrom, bool explain)
+    {
+        await using var connection = new NpgsqlConnection(Database.ApplicationConnectionString());
+        await connection.OpenAsync(CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+        await using (var context = new NpgsqlCommand("SELECT set_config('app.org_id', $1, true)", connection, transaction))
+        {
+            context.Parameters.Add(new NpgsqlParameter<string> { TypedValue = organizationId.ToString() });
+            await context.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        var statement = explain ? "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + ConversationTabStore.FilterFilesSql : ConversationTabStore.FilterFilesSql;
+#pragma warning disable CA2100 // The statement is the store's constant.
+        await using var command = new NpgsqlCommand(statement, connection, transaction);
+#pragma warning restore CA2100
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. files] });
+        command.Parameters.Add(SyncStore.VisibleFromParameter(visibleFrom));
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = conversationId });
+        var plan = new StringBuilder();
+        var rows = 0;
+        await using (var result = await command.ExecuteReaderAsync(CancellationToken))
+        {
+            while (await result.ReadAsync(CancellationToken))
+            {
+                if (explain)
+                {
+                    plan.AppendLine(result.GetString(0));
+                }
+                else
+                {
+                    rows++;
+                }
+            }
+        }
+
+        await transaction.RollbackAsync(CancellationToken);
+        return (plan.ToString(), rows);
+    }
+
     private async Task<(string Plan, int Rows)> RunAsync(
         Guid organizationId, Guid conversationId, DateTimeOffset cursorAt, Guid cursorId, int position, long visibleFromSeq, DateTimeOffset floor, bool explain)
     {
