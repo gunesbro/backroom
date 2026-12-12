@@ -43,10 +43,31 @@ public static class FilesEndpoints
 
     private static async Task<IResult> StartUploadAsync(StartUploadRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken)
     {
-        var result = await files.StartAsync(account.AccountId, request.ConversationId, request.Name, request.Size, request.ContentType, cancellationToken);
-        return result.ToHttpResult(upload => TypedResults.Created(
-            (string?)null,
-            new StartUploadResponse(upload.FileId, upload.UploadUrl, "PUT", upload.Headers, upload.ExpiresAt)));
+        var outcome = await files.StartAsync(account.AccountId, request.ConversationId, request.Name, request.Size, request.ContentType, cancellationToken);
+        if (outcome.Upload is { } upload)
+        {
+            return TypedResults.Created(
+                (string?)null,
+                new StartUploadResponse(
+                    upload.FileId, upload.UploadUrl, "PUT", upload.Headers, upload.ExpiresAt,
+                    upload.Usage is { QuotaBytes: { } quota } usage ? new QuotaUsageResponse(usage.UsedBytes, quota) : null));
+        }
+
+        // 409 files.quota_exceeded carries the counted bytes and the quota, so the client can say how full the organization is.
+        if (outcome.Refused is { } refused)
+        {
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                detail: outcome.Error!.Description,
+                extensions: new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    [ErrorResults.CodeExtension] = outcome.Error.Code,
+                    ["usedBytes"] = refused.UsedBytes,
+                    ["quotaBytes"] = refused.QuotaBytes,
+                });
+        }
+
+        return outcome.Error!.ToProblem();
     }
 
     private static async Task<IResult> CompleteAsync(Guid fileId, ICurrentAccount account, FileService files, CancellationToken cancellationToken)

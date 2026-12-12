@@ -214,12 +214,6 @@ internal sealed partial class MessageService
             return Result.Success;
         }
 
-        // The tombstone has erased the attachment rows; the files become deleted in the same transaction (their objects go by a job within the hour), so no
-        // download works from the commit on (docs/contracts/phase-2.md, flow 6, step 6).
-        // The files are released whenever the Files module is registered, whatever the flag says (its fallback releases nothing), so no file stays attached to a message
-        // that no longer carries it.
-        await fileAttachments.ReleaseAsync(organizationId, messageId, now, cancellationToken);
-
         await outbox.AddAsync(
             new MessageDeleted(ids.NewId(), organizationId, now, head.ConversationId, messageId, isAuthor ? null : accountId),
             cancellationToken);
@@ -236,6 +230,14 @@ internal sealed partial class MessageService
                 liveEvents.Add(new MessageDeletedPayload(organizationId, parent, rowId, rowChange.ChangeSeq, rowChange.ChangeSeq, epoch));
             }
         }
+
+        // The tombstone has erased the attachment rows; the files become deleted in the same transaction (their objects go by a job within the hour), so no
+        // download works from the commit on (docs/contracts/phase-2.md, flow 6, step 6). This is the last step that takes a lock: it holds the organization's
+        // file counter row until the commit, and every conversation lock (the channel's too, for a reply shown there) is taken before it, so no other path
+        // that holds a conversation lock waits for the counter (flow 12, "Server details (step 24)").
+        // The files are released whenever the Files module is registered, whatever the flag says (its fallback releases nothing), so no file stays attached to a
+        // message that no longer carries it.
+        await fileAttachments.ReleaseAsync(organizationId, messageId, now, cancellationToken);
 
         LogDeleted(logger, messageId, head.ConversationId, organizationId, accountId);
         return Result.Success;

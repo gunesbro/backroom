@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Backroom.BuildingBlocks.Application.Accounts;
+using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Presentation.Errors;
 using Backroom.BuildingBlocks.Presentation.Organizations;
 using Backroom.Modules.Organization.Application.Invitations;
@@ -68,12 +69,21 @@ public static class OrganizationEndpoints
         return result.ToHttpResult(organization => TypedResults.Ok(new OrganizationResponse(organization.Id, organization.Name)));
     }
 
-    private static async Task<IResult> GetLimitsAsync(IOrganizationLimits limits, HttpResponse response, CancellationToken cancellationToken)
+    private static async Task<IResult> GetLimitsAsync(
+        IOrganizationLimits limits, IOrganizationFileUsage fileUsage, ICurrentAccount account, IOrganizationPermissionCheck permissions, HttpResponse response, CancellationToken cancellationToken)
     {
         var current = await limits.GetAsync(cancellationToken);
+        // The usage is for those who manage the organization's settings; members see the limits only (flow 12, "Admin view and transparency").
+        LimitsUsageResponse? usage = null;
+        if (await permissions.HasPermissionAsync(account.AccountId, SystemRoles.OrganizationManageSettings, cancellationToken)
+            && await fileUsage.GetCountedBytesAsync(cancellationToken) is { } counted)
+        {
+            usage = new LimitsUsageResponse(counted, current.FileQuotaBytes);
+        }
+
         // Per member and organization; a shared cache must not keep it.
         response.Headers.CacheControl = "private, no-store";
-        return TypedResults.Ok(new OrganizationLimitsResponse(current.VisibleHistoryDays, current.FileQuotaBytes));
+        return TypedResults.Ok(new OrganizationLimitsResponse(current.VisibleHistoryDays, current.FileQuotaBytes, usage));
     }
 
     private static async Task<IResult> ListMembersAsync(Guid? after, int? limit, ICurrentAccount account, OrganizationQueries queries, CancellationToken cancellationToken)

@@ -39,6 +39,8 @@ public static class OrganizationModule
         services.TryAddSingleton<OrganizationLimitsCache>();
         services.TryAddScoped<IOrganizationLimitsStore, OrganizationLimitsStore>();
         services.TryAddScoped<IOrganizationLimits, OrganizationLimitsReader>();
+        // Files replaces this fallback with the real accounting when it is registered.
+        services.TryAddScoped<IOrganizationFileUsage, NoFileUsage>();
         services.TryAddScoped<OrganizationQueries>();
         return services;
     }

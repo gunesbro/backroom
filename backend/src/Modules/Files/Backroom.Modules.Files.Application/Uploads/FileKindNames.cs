@@ -30,4 +30,14 @@ internal static class FileKindNames
         kind = default;
         return false;
     }
+
+    public static FileKind Parse(string value) => value switch
+    {
+        "document" => FileKind.Document,
+        "image" => FileKind.Image,
+        "spreadsheet" => FileKind.Spreadsheet,
+        "archive" => FileKind.Archive,
+        "other" => FileKind.Other,
+        _ => throw new InvalidOperationException("A stored file has an unknown kind."),
+    };
 }

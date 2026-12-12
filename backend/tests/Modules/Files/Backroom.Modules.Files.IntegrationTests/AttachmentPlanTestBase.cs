@@ -37,7 +37,7 @@ public abstract class AttachmentPlanTestBase(PostgresDatabase database, Keycloak
     {
         private readonly ConcurrentDictionary<Guid, PlanLimits> _limits = new();
 
-        public void Set(Guid organizationId, int? days) => _limits[organizationId] = new PlanLimits(days, null);
+        public void Set(Guid organizationId, int? days, long? quotaBytes = null) => _limits[organizationId] = new PlanLimits(days, quotaBytes);
 
         internal sealed class Reader(ScriptedLimits script, IOrganizationContext context) : IOrganizationLimits
         {
