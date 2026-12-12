@@ -299,6 +299,10 @@ export function removeAttachmentFromCache(
     if (key[4] === 'messages' && typeof conversationId === 'string') {
       changeMessage(queryClient, orgId, conversationId, messageId, without);
     }
+    // The pins panel keeps its own copy of a pinned message.
+    if (key[4] === 'pins' && typeof conversationId === 'string') {
+      changePinned(queryClient, orgId, conversationId, messageId, without);
+    }
   }
   queryClient.setQueryData<Message>(threadRootKey(orgId, messageId), (root) =>
     root ? (without(root) ?? root) : root,

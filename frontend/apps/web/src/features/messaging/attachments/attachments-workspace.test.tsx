@@ -381,12 +381,11 @@ describe('Attachments in the workspace', () => {
     expect(screen.getByText('New version is ready.').closest('[role="article"]')).toHaveFocus();
   });
 
-  it('Discard_OfAMessageTheServerRefused_DeletesItsUploadedFiles', async () => {
+  it('Discard_OfAMessageWhoseAnswerWasLost_DeletesNothing', async () => {
+    // The server may have stored the message and attached the files: a delete could remove files of a delivered message.
     const files = fakeFiles();
     const api = fakeApi(files, []);
-    api.sendMessage.mockRejectedValue(
-      new ApiError(400, 'messaging.attachment_invalid', undefined, 'attachments.files'),
-    );
+    api.sendMessage.mockRejectedValue(new ApiError(503, 'server.unavailable'));
     const { container } = renderWorkspace(api);
     await screen.findByRole('textbox', { name: 'Message #general' });
     fireEvent.change(required(container.querySelector<HTMLInputElement>('input[type="file"]')), {
@@ -396,7 +395,47 @@ describe('Attachments in the workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Discard' }));
 
-    expect(files.remove).toHaveBeenCalledWith('org-1', 'up-notes.txt');
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
+    });
+    expect(files.remove).not.toHaveBeenCalled();
+  });
+
+  it('Unmount_AfterTheMessageWasSent_DeletesNothing', async () => {
+    const files = fakeFiles();
+    const api = fakeApi(files, []);
+    const { container, unmount } = renderWorkspace(api);
+    await screen.findByRole('textbox', { name: 'Message #general' });
+    fireEvent.change(required(container.querySelector<HTMLInputElement>('input[type="file"]')), {
+      target: { files: [new File(['hello'], 'notes.txt', { type: 'text/plain' })] },
+    });
+    await screen.findByText(/Ready/);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      expect(api.sendMessage).toHaveBeenCalled();
+    });
+    unmount();
+
+    expect(files.remove).not.toHaveBeenCalled();
+  });
+
+  it('Delete_OfTheLastFileOfTheThreadRoot_MovesTheFocusToTheRoot', async () => {
+    const root: Message = {
+      ...withFiles('m-root', OWN_ID, [REPORT], 'Root with a file'),
+      kind: 'text',
+      thread: { threadId: 't-1', replyCount: 1, lastReplyAt: '2026-11-22T10:20:00Z' },
+    };
+    renderWorkspace(fakeApi(fakeFiles(), [root], [{ ...withFiles('r-1', OTHER_ID, [], 'a reply'), seq: 1 }]));
+
+    fireEvent.click(await screen.findByRole('button', { name: /1 reply/ }));
+    const panel = await screen.findByRole('complementary', { name: 'Thread' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Delete tasarim-v2.pdf' }));
+    fireEvent.click(within(within(panel).getByRole('group')).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(within(panel).queryByRole('list', { name: 'Files' })).not.toBeInTheDocument();
+    });
+    expect(within(panel).getByText('Root with a file').closest('[role="article"]')).toHaveFocus();
   });
 
   it('Delete_WhenAskedAndCancelled_CallsNothing', async () => {

@@ -421,6 +421,7 @@ function ThreadRoot({
   now: Date;
 }) {
   const t = useTranslate(messages);
+  const headId = useId();
   const attachmentsOn = useAttachments() !== null;
   const forward = message.forward;
   const files =
@@ -436,10 +437,11 @@ function ThreadRoot({
   }
 
   return (
-    <div className="bm-message bm-thread__rootmessage">
+    // An article like the messages in the list: it is where the focus goes when the last file of the message is deleted.
+    <div className="bm-message bm-thread__rootmessage" role="article" aria-labelledby={headId} tabIndex={-1}>
       <Avatar name={name} toneKey={message.authorAccountId} shape="square" size="lg" />
       <div className="bm-message__body">
-        <p className="bm-message__head">
+        <p className="bm-message__head" id={headId}>
           <b>{name}</b>{' '}
           <time className="ph-muted" dateTime={message.createdAt}>
             {formatMessageTime(new Date(message.createdAt), locale, now)}
