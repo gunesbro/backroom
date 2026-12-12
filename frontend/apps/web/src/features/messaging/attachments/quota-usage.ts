@@ -1,0 +1,104 @@
+import { useSyncExternalStore } from 'react';
+import type { Locale } from '@backroom/i18n';
+import { onSignOut } from '@/shared/sign-out-hooks';
+import { sizeParts } from './format';
+
+/** What counts toward the organization's file quota (`usedBytes` includes the bytes of uploads not yet completed). */
+export type QuotaUsage = { usedBytes: number; quotaBytes: number };
+
+/** From this share of the quota on, the composer says how much is used. */
+const SHOW_FROM = 0.8;
+/** Organizations a person works in at the same time are few; the map never grows past this. */
+const MAX_ORGANIZATIONS = 20;
+
+// The last usage the server told, per organization, in memory only: never stored, gone on sign-out and on reload.
+const known = new Map<string, QuotaUsage>();
+const listeners = new Set<() => void>();
+// Registered only while something is remembered, so a sign-out with nothing to forget stays synchronous.
+let stopSignOutHook: (() => void) | undefined;
+
+function changed() {
+  for (const listener of listeners) listener();
+}
+
+/** Remembers the usage an upload start (or a refusal) reported; `undefined` means the organization has no quota. */
+export function noteQuotaUsage(orgId: string, usage: QuotaUsage | undefined): void {
+  if (!usage) {
+    if (known.delete(orgId)) changed();
+    return;
+  }
+  const before = known.get(orgId);
+  if (before?.usedBytes === usage.usedBytes && before.quotaBytes === usage.quotaBytes) return;
+  known.delete(orgId);
+  known.set(orgId, usage);
+  stopSignOutHook ??= onSignOut(forgetQuotaUsage);
+  // Oldest first: a Map keeps insertion order.
+  for (const key of known.keys()) {
+    if (known.size <= MAX_ORGANIZATIONS) break;
+    known.delete(key);
+  }
+  changed();
+}
+
+/** A usage read from a server answer, or `undefined` when it is not two sensible numbers. */
+export function parseQuotaUsage(value: unknown): QuotaUsage | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { usedBytes, quotaBytes } = value as Record<string, unknown>;
+  if (
+    typeof usedBytes === 'number' &&
+    typeof quotaBytes === 'number' &&
+    Number.isFinite(usedBytes) &&
+    Number.isFinite(quotaBytes) &&
+    usedBytes >= 0 &&
+    quotaBytes > 0
+  ) {
+    return { usedBytes, quotaBytes };
+  }
+  return undefined;
+}
+
+/** Forgets everything (sign-out, tests). */
+export function forgetQuotaUsage(): void {
+  known.clear();
+  stopSignOutHook?.();
+  stopSignOutHook = undefined;
+  changed();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** The usage to show for the organization: only at 80 % or more of the quota, otherwise `undefined`. */
+export function useQuotaUsageToShow(orgId: string): QuotaUsage | undefined {
+  const usage = useSyncExternalStore(
+    subscribe,
+    () => known.get(orgId),
+    () => undefined,
+  );
+  return usage && usage.usedBytes >= usage.quotaBytes * SHOW_FROM ? usage : undefined;
+}
+
+/**
+ * The numbers of the usage line, in the locale. Turkish suffixes follow the last vowel of how the size is read: "GB", "MB"
+ * and "KB" are read gigabayt, megabayt and kilobayt (back vowel a: "5 GB'ın", "4,3 GB'ı"), only a plain "B" is read
+ * "be" (front vowel e: "5 B'in"). The unit decides, never the digits, so every value gets the right suffix.
+ */
+export function usageParts(
+  usage: QuotaUsage,
+  locale: Locale,
+): { used: string; quota: string; quotaSuffix: string; usedSuffix: string } {
+  const used = sizeParts(usage.usedBytes, locale);
+  const quota = sizeParts(usage.quotaBytes, locale);
+  const text = (part: { key: string; value: string }) =>
+    `${part.value} ${part.key === 'sizeBytes' ? 'B' : part.key === 'sizeKb' ? 'KB' : part.key === 'sizeMb' ? 'MB' : 'GB'}`;
+  return {
+    used: text(used),
+    quota: text(quota),
+    quotaSuffix: locale === 'tr' ? (quota.key === 'sizeBytes' ? 'in' : 'ın') : '',
+    usedSuffix: locale === 'tr' ? (used.key === 'sizeBytes' ? 'i' : 'ı') : '',
+  };
+}

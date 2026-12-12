@@ -1,6 +1,7 @@
 import { ApiError } from '@/shared/http';
 import { uploadFailure, type UploadFailure } from './upload-errors';
 import { onFileOutcome, type FileOutcome } from './file-events';
+import { noteQuotaUsage, parseQuotaUsage } from './quota-usage';
 import type { CompletedFile, FilesApi } from './types';
 
 /** Loaded only when the first file is added: the calls of one upload, from the start to a file that is `ready`. */
@@ -113,6 +114,7 @@ export async function uploadFile({
       void api.remove(orgId, started.fileId).catch(() => undefined);
       return;
     }
+    noteQuotaUsage(orgId, parseQuotaUsage(started.usage));
     onStarted(started.fileId);
     // Listen from here on, so an outcome that comes before the first wait is not missed.
     let heard: (value: FileOutcome) => void = () => undefined;
@@ -124,16 +126,26 @@ export async function uploadFile({
       report({ phase: 'uploading', progress });
     });
     report({ phase: 'checking' });
-    const done = await untilReady(
-      api,
-      orgId,
-      await api.complete(orgId, started.fileId, signal),
-      outcome,
-      signal,
-    );
+    let first;
+    try {
+      first = await api.complete(orgId, started.fileId, signal);
+    } catch (error) {
+      // Unknown right after the bytes went out: a pending upload that waited too long (a sleeping laptop) has expired.
+      // A file the scan blocked is only unknown later, while waiting. Trying again starts a new upload.
+      if (error instanceof ApiError && error.code === 'files.not_found') {
+        report({ phase: 'failed', failure: { key: 'expired', final: false } });
+        return;
+      }
+      throw error;
+    }
+    const done = await untilReady(api, orgId, first, outcome, signal);
     report({ phase: 'ready', fileId: done.id, kind: done.kind });
   } catch (error) {
     if (signal.aborted) return;
+    // A full quota tells the usage: the line of the composer follows it.
+    if (error instanceof ApiError && error.code === 'files.quota_exceeded') {
+      noteQuotaUsage(orgId, parseQuotaUsage(error.extensions));
+    }
     report({ phase: 'failed', failure: uploadFailure(error) });
   } finally {
     stopListening();

@@ -3,6 +3,7 @@ import { Icon } from '@backroom/ui';
 import { useLocale, useTranslate } from '@/shared/locale';
 import { attachmentMessages, type AttachmentKey } from './attachments-messages';
 import { sizeParts } from './format';
+import { usageParts } from './quota-usage';
 import { KindTile } from './kind-tile';
 import type { AddNotice, AttachmentUploads, UploadItem } from './use-attachment-uploads';
 import './attachments.css';
@@ -77,7 +78,11 @@ function TrayRow({
   const working = item.status === 'uploading' || item.status === 'checking';
   const statusText =
     item.status === 'failed' && item.failure
-      ? t(item.failure.key, { seconds: item.failure.seconds ?? 0, name: item.name })
+      ? t(item.failure.key, {
+          seconds: item.failure.seconds ?? 0,
+          name: item.name,
+          ...(item.failure.usage ? usageParts(item.failure.usage, locale) : {}),
+        })
       : t(
           item.status === 'uploading'
             ? 'statusUploading'
