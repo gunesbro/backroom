@@ -2,12 +2,15 @@
 .bm-tabrow {
   display: flex;
   flex: none;
+  overflow-x: auto;
   gap: var(--ph-space-4);
   padding: 0 var(--ph-space-20);
   border-bottom: 1px solid var(--ph-line);
 }
 
 .bm-tabrow__tab {
+  flex: none;
+  white-space: nowrap;
   padding: var(--ph-space-8) var(--ph-space-12);
   border: 0;
   border-bottom: 2px solid transparent;
@@ -31,34 +34,37 @@
   outline-offset: -2px;
 }
 
-/* The messages (list, thread, composer) stay in the page while another tab shows, so the scroll position, the
-   draft and the files being attached are kept. */
+/* The messages (list, thread, composer) stay in the page while another tab shows, in the same place and of the same
+   size, so the scroll position, "following the newest", the draft, the files being attached and a reply being
+   written in the thread are all as they were. Away, they are not drawn and not reachable (visibility, inert). The
+   tab's content lies over them in the same cell. */
+.bm-stage {
+  display: grid;
+  flex: 1;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+}
+
+.bm-stage > * {
+  grid-area: 1 / 1;
+}
+
 .bm-view {
   display: flex;
-  flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
 
 .bm-view[data-away='true'] {
-  display: none;
-}
-
-@supports (content-visibility: hidden) {
-  /* Not drawn and not in the accessibility tree, but kept as it is, with its scroll positions. */
-  .bm-view[data-away='true'] {
-    display: flex;
-    flex: none;
-    height: 0;
-    content-visibility: hidden;
-  }
+  visibility: hidden;
 }
 
 .bm-tabview {
   position: relative;
+  z-index: 1;
   display: flex;
-  flex: 1;
+  background: var(--ph-panel);
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -101,7 +107,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--ph-space-6);
-  width: 260px;
+  width: min(260px, 90vw);
+  max-height: min(24rem, 60dvh);
   padding: var(--ph-space-8);
   border: 1px solid var(--ph-line);
   border-radius: var(--ph-radius-md);
@@ -110,7 +117,8 @@
 }
 
 .bm-tabs__people {
-  max-height: 220px;
+  flex: 1;
+  min-height: 4rem;
   margin: 0;
   padding: 0;
   overflow: auto;
@@ -224,8 +232,7 @@
   opacity: 0.55;
 }
 
-.bm-tabs__more,
-.bm-tabs__note {
+.bm-tabs__more {
   display: flex;
   justify-content: center;
   padding: var(--ph-space-8);

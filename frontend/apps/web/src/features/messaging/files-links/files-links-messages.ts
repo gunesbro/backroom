@@ -28,7 +28,6 @@ export type FilesLinksKey =
   | 'filesUnavailable'
   | 'linksUnavailable'
   | 'loadMore'
-  | 'newestOnly'
   | 'sharedByPeople'
   | 'sharedByAnyone'
   | 'goToMessageOfFile'
@@ -59,7 +58,6 @@ export const filesLinksMessages: Messages<FilesLinksKey> = {
     filesUnavailable: 'The file list is not available yet.',
     linksUnavailable: 'The link list is not available yet.',
     loadMore: 'Load more',
-    newestOnly: 'Showing the newest {count}. Use the filters to narrow the list.',
     sharedByPeople: 'People who can share in this conversation',
     sharedByAnyone: 'Anyone',
     goToMessageOfFile: 'Go to the message with {name}',
@@ -89,7 +87,6 @@ export const filesLinksMessages: Messages<FilesLinksKey> = {
     filesUnavailable: 'Dosya listesi henüz kullanılamıyor.',
     linksUnavailable: 'Bağlantı listesi henüz kullanılamıyor.',
     loadMore: 'Daha fazla yükle',
-    newestOnly: 'En yeni {count} gösteriliyor. Listeyi daraltmak için süzgeçleri kullan.',
     sharedByPeople: 'Bu konuşmada paylaşabilenler',
     sharedByAnyone: 'Herkes',
     goToMessageOfFile: '{name} dosyasının mesajına git',

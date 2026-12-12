@@ -19,8 +19,8 @@ import { filesLinksMessages } from './files-links-messages';
 import { shortDate } from './format';
 import { RowIcon } from './row-icons';
 import { SharerPicker, type Sharer } from './sharer-picker';
-import { useConversationFiles, useConversationLinks } from './tab-lists';
-import type { ConversationFile, ConversationLink, FileFilter, FileKindFilter } from './types';
+import { filesTabKey, linkId, linksTabKey, useConversationFiles, useConversationLinks } from './tab-lists';
+import type { ConversationFile, FileFilter, FileKindFilter } from './types';
 import { VirtualRows } from './virtual-rows';
 import '../attachments/attachments.css';
 import './files-links.css';
@@ -111,6 +111,7 @@ function FilesView({
   const people = useConversationPeople(
     pickerOpen,
     locale,
+    useMemo(() => [...new Set(items.map((item) => item.sharedBy))], [items]),
     api,
     orgId,
     conversationId,
@@ -193,6 +194,7 @@ function FilesView({
       {query.data && (items.length > 0 || query.hasNextPage) && (
         <VirtualRows
           query={query}
+          listKey={filesTabKey(orgId, conversationId, filter)}
           items={items}
           rowKey={(file) => file.fileId}
           loadingText={t('filesLoading')}
@@ -272,6 +274,8 @@ function FilesView({
 function useConversationPeople(
   wanted: boolean,
   locale: Locale,
+  /** People found in the loaded rows: they are offered even after they left the conversation. */
+  sharerIds: readonly string[],
   api: MessagingApi,
   orgId: string,
   conversationId: string,
@@ -302,10 +306,8 @@ function useConversationPeople(
   const ids = useMemo(() => {
     const found =
       participantIds ?? data?.pages.flatMap((page) => page.members.map((member) => member.accountId)) ?? [];
-    return ownAccountId !== undefined && !found.includes(ownAccountId)
-      ? [...found, ownAccountId]
-      : [...found];
-  }, [participantIds, data, ownAccountId]);
+    return [...new Set([...found, ...(ownAccountId === undefined ? [] : [ownAccountId]), ...sharerIds])];
+  }, [participantIds, data, ownAccountId, sharerIds]);
   useNamesOf(ids, isNameKnown, onNeedNames);
   const list = useMemo(
     () =>
@@ -365,8 +367,9 @@ function LinksView({
       {query.data && (items.length > 0 || query.hasNextPage) && (
         <VirtualRows
           query={query}
+          listKey={linksTabKey(orgId, conversationId)}
           items={items}
-          rowKey={linkKey}
+          rowKey={linkId}
           loadingText={t('linksLoading')}
           row={(link) => {
             // An address that is not safe to link is shown as text, never as a link.
@@ -410,6 +413,3 @@ function LinksView({
     </>
   );
 }
-
-/** A message with three links is three rows: the key is the message and the address, and an address repeated in a message is one row. */
-const linkKey = (link: ConversationLink): string => `${link.messageId}\n${link.url}`;

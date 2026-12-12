@@ -80,6 +80,12 @@ export function SharerPicker({
     <div
       ref={root}
       className="bm-tabs__sharer"
+      onBlur={(event) => {
+        // Tabbing (or clicking) out of the chip and its list closes the list.
+        if (open && !(event.relatedTarget instanceof Node && root.current?.contains(event.relatedTarget))) {
+          close(false);
+        }
+      }}
       onKeyDown={(event: KeyboardEvent) => {
         if (event.key !== 'Escape' || !open) return;
         event.stopPropagation();
@@ -151,6 +157,9 @@ export function SharerPicker({
             </Status>
           )}
           {!loading && shown.length === 0 && <p className="ph-muted">{tm('noPeopleFound')}</p>}
+          {matches.length > MAX_SHOWN && (
+            <p className="ph-muted bm-tabs__hint">{tm('morePeopleMatch', { count: MAX_SHOWN })}</p>
+          )}
         </div>
       )}
     </div>

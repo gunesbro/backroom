@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   useInfiniteQuery,
   type InfiniteData,
@@ -22,10 +22,36 @@ export const filesTabKey = (orgId: string, conversationId: string, filter: FileF
 export const linksTabKey = (orgId: string, conversationId: string) =>
   ['orgs', orgId, 'conversations', conversationId, 'links'] as const;
 
-/** Reading stops after this many pages (50 items each): the list keeps its start and says it shows the newest ones. */
+/** Reading pauses after this many pages (50 items each) until the person asks for more; the list keeps its start. */
 export const MAX_PAGES = 40;
-/** The lists are read when a tab opens; a list read a moment ago is good enough, and live events keep it current. */
-const STALE_MS = 30_000;
+
+// A list is read when its tab is first opened and then kept current by the live events (a new row is merged into
+// the first page, a removed one is taken out) and by the reconnect read, so it is never read again on opening a tab,
+// on focusing the window or on a timer.
+const NEVER_REFETCH = {
+  staleTime: Infinity,
+  refetchOnMount: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
+
+type Reader = { read: (signal: AbortSignal) => Promise<TabPage<unknown>>; idOf: (item: unknown) => string };
+/** How a mounted list reads its first page on its own (for the merge), by the list's key. */
+const readers = new Map<string, Reader>();
+const hashOf = (queryKey: readonly unknown[]) => JSON.stringify(queryKey);
+
+function useFirstPageReader(queryKey: readonly unknown[], reader: Reader) {
+  const hash = hashOf(queryKey);
+  useEffect(() => {
+    readers.set(hash, reader);
+    return () => {
+      if (readers.get(hash) === reader) readers.delete(hash);
+    };
+  }, [hash, reader]);
+}
+
+const fileId = (item: unknown) => (item as ConversationFile).fileId;
+export const linkId = (link: ConversationLink): string => `${link.messageId}\n${link.url}`;
 
 export function useConversationFiles(
   api: MessagingApi,
@@ -35,8 +61,26 @@ export function useConversationFiles(
   enabled: boolean,
 ) {
   const tabs = api.tabs;
+  const queryKey = filesTabKey(orgId, conversationId, filter);
+  const reader = useMemo<Reader>(
+    () => ({
+      read: (signal) =>
+        tabs
+          ? tabs.listFiles(
+              orgId,
+              conversationId,
+              { kind: filter.kind, sharedBy: filter.sharedBy },
+              undefined,
+              signal,
+            )
+          : Promise.reject(new Error('no tabs')),
+      idOf: fileId,
+    }),
+    [tabs, orgId, conversationId, filter.kind, filter.sharedBy],
+  );
+  useFirstPageReader(queryKey, reader);
   return useInfiniteQuery({
-    queryKey: filesTabKey(orgId, conversationId, filter),
+    queryKey,
     queryFn: ({ pageParam, signal }) =>
       tabs
         ? tabs.listFiles(orgId, conversationId, filter, pageParam, signal)
@@ -44,7 +88,7 @@ export function useConversationFiles(
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: TabPage<ConversationFile>) => last.next ?? undefined,
     enabled: enabled && tabs !== undefined,
-    staleTime: STALE_MS,
+    ...NEVER_REFETCH,
     retry: false,
   });
 }
@@ -56,14 +100,26 @@ export function useConversationLinks(
   enabled: boolean,
 ) {
   const tabs = api.tabs;
+  const queryKey = linksTabKey(orgId, conversationId);
+  const reader = useMemo<Reader>(
+    () => ({
+      read: (signal) =>
+        tabs
+          ? tabs.listLinks(orgId, conversationId, undefined, signal)
+          : Promise.reject(new Error('no tabs')),
+      idOf: (item) => linkId(item as ConversationLink),
+    }),
+    [tabs, orgId, conversationId],
+  );
+  useFirstPageReader(queryKey, reader);
   return useInfiniteQuery({
-    queryKey: linksTabKey(orgId, conversationId),
+    queryKey,
     queryFn: ({ pageParam, signal }) =>
       tabs ? tabs.listLinks(orgId, conversationId, pageParam, signal) : Promise.reject(new Error('no tabs')),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last: TabPage<ConversationLink>) => last.next ?? undefined,
     enabled: enabled && tabs !== undefined,
-    staleTime: STALE_MS,
+    ...NEVER_REFETCH,
     retry: false,
   });
 }
@@ -82,7 +138,7 @@ export function useFollowPages<T>(
   query: UseInfiniteQueryResult<{ pages: TabPage<T>[] }>,
   itemCount: number,
   lastIndex: number,
-): { stalled: boolean; capped: boolean; continueReading: () => void } {
+): { paused: boolean; continueReading: () => void } {
   const { hasNextPage, isFetchingNextPage, fetchNextPage, isError, data } = query;
   const pages = data?.pages ?? [];
   let trailingEmpty = 0;
@@ -90,17 +146,18 @@ export function useFollowPages<T>(
   // Where the person told the reader to go on: the empty pages before it no longer count.
   const [resumedAt, setResumedAt] = useState(0);
   const stalled = trailingEmpty - resumedAt >= MAX_EMPTY_FOLLOWS;
-  // The list is read only as far as it is scrolled, and never past MAX_PAGES: it keeps its start.
-  const capped = hasNextPage && pages.length >= MAX_PAGES;
+  // The list is read only as far as it is scrolled, and pauses at MAX_PAGES pages until the person asks for more.
+  const [allowed, setAllowed] = useState(MAX_PAGES);
+  const capped = hasNextPage && pages.length >= allowed;
   useEffect(() => {
     if (!hasNextPage || isFetchingNextPage || isError || stalled || capped) return;
     if (lastIndex >= itemCount - LOAD_AHEAD) void fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, isError, stalled, capped, lastIndex, itemCount, fetchNextPage]);
   return {
-    stalled,
-    capped,
+    paused: (stalled || capped) && hasNextPage,
     continueReading: () => {
       setResumedAt(trailingEmpty);
+      setAllowed(Math.max(allowed, pages.length + MAX_PAGES));
     },
   };
 }
@@ -111,22 +168,107 @@ const REFRESH_DELAY_MS = 1000;
 
 type Lists = InfiniteData<TabPage<unknown>, string | undefined>;
 const isTabKey = (queryKey: readonly unknown[]) => queryKey[4] === 'files' || queryKey[4] === 'links';
+const scopeOf = (orgId: string, conversationId: string) => ['orgs', orgId, 'conversations', conversationId];
+
+// The lists whose last refresh failed (the rows are kept, "Try again" reads the first page once more).
+const failed = new Set<string>();
+const failedListeners = new Set<() => void>();
+const setFailed = (hash: string, on: boolean) => {
+  if (failed.has(hash) === on) return;
+  if (on) failed.add(hash);
+  else failed.delete(hash);
+  for (const listener of failedListeners) listener();
+};
+/** True while the list's last refresh failed. */
+export function useRefreshFailed(queryKey: readonly unknown[]): boolean {
+  const hash = hashOf(queryKey);
+  return useSyncExternalStore(
+    (listener) => {
+      failedListeners.add(listener);
+      return () => {
+        failedListeners.delete(listener);
+      };
+    },
+    () => failed.has(hash),
+  );
+}
+
+// Reads of a first page that are on their way, so a removal can stop them (a deleted row must not come back).
+const merges = new Map<string, AbortController>();
+
+/** Resolves when no read of the list is running (a read of a next page keeps its result only if nothing changed it meanwhile). */
+function whenIdle(queryClient: QueryClient, queryKey: readonly unknown[]): Promise<void> {
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  if (!query || query.state.fetchStatus !== 'fetching') return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = queryClient.getQueryCache().subscribe((event) => {
+      if (event.query !== query) return;
+      if (event.type === 'removed' || query.state.fetchStatus !== 'fetching') {
+        stop();
+        resolve();
+      }
+    });
+  });
+}
 
 /**
- * Cuts every cached list of the conversation back to its first page and reads that page again: a new or changed
- * item is among the newest, so one request is enough (the pages after it are read when scrolled to). Lists that no
- * screen shows are only marked old.
+ * Reads the first page of one open list on its own and merges the items it does not hold yet in front of the held
+ * pages: the reader scrolled deep into the list stays where they are, and one request is enough. A page with nothing
+ * in common with what is held and more behind it means an unknown gap, so the list starts over from that page.
+ */
+async function mergeFirstPage(queryClient: QueryClient, queryKey: readonly unknown[], reader: Reader) {
+  const hash = hashOf(queryKey);
+  await whenIdle(queryClient, queryKey);
+  merges.get(hash)?.abort();
+  const controller = new AbortController();
+  merges.set(hash, controller);
+  try {
+    const page = await reader.read(controller.signal);
+    if (controller.signal.aborted) return;
+    setFailed(hash, false);
+    queryClient.setQueryData<Lists>(queryKey, (data) => {
+      if (!data) return data;
+      const held = new Set(data.pages.flatMap((held) => held.items.map(reader.idOf)));
+      const added = page.items.filter((item) => !held.has(reader.idOf(item)));
+      if (added.length === 0) return data;
+      const overlaps = added.length < page.items.length;
+      if (held.size > 0 && !overlaps && page.next !== null) {
+        return { pages: [page], pageParams: [undefined] };
+      }
+      const [first, ...rest] = data.pages;
+      if (!first) return { pages: [page], pageParams: [undefined] };
+      return { ...data, pages: [{ ...first, items: [...added, ...first.items] }, ...rest] };
+    });
+  } catch {
+    if (!controller.signal.aborted) setFailed(hash, true);
+  } finally {
+    if (merges.get(hash) === controller) merges.delete(hash);
+  }
+}
+
+/**
+ * The first page of every held list of the conversation is read again and merged (see `mergeFirstPage`). A list that
+ * no screen shows is dropped instead, so it is read fresh when its tab is next opened.
  */
 function refreshFirstPages(queryClient: QueryClient, orgId: string, conversationId: string): void {
-  const scope = ['orgs', orgId, 'conversations', conversationId];
-  queryClient.setQueriesData<Lists>(
-    { queryKey: scope, predicate: ({ queryKey }) => isTabKey(queryKey) },
-    (data) =>
-      data && data.pages.length > 1
-        ? { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) }
-        : data,
-  );
-  void queryClient.invalidateQueries({ queryKey: scope, predicate: ({ queryKey }) => isTabKey(queryKey) });
+  const cache = queryClient.getQueryCache();
+  for (const query of cache.findAll({
+    queryKey: scopeOf(orgId, conversationId),
+    predicate: ({ queryKey }) => isTabKey(queryKey),
+  })) {
+    const reader = readers.get(hashOf(query.queryKey));
+    if (query.getObserversCount() === 0 || !reader) {
+      queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+    } else {
+      void mergeFirstPage(queryClient, query.queryKey, reader);
+    }
+  }
+}
+
+/** "Try again" after a failed refresh: the first page is read and merged once more. */
+export function retryRefresh(queryClient: QueryClient, queryKey: readonly unknown[]): void {
+  const reader = readers.get(hashOf(queryKey));
+  if (reader) void mergeFirstPage(queryClient, queryKey, reader);
 }
 
 /**
@@ -150,8 +292,9 @@ export function refreshConversationTabs(
 }
 
 /**
- * The message left the lists (deleted, or edited so that it has no file or link any more): its rows are taken out of
- * the cached lists at once, without a request. Returns true if a row was found.
+ * The message left the lists (deleted, or edited so that it has no file or link any more): the reads of the
+ * conversation's lists that are on their way are stopped first (an answer made before the change could bring the row
+ * back), then its rows are taken out of the held lists, without a request. Returns true if a row was found.
  */
 export function removeMessageFromTabs(
   queryClient: QueryClient,
@@ -159,23 +302,33 @@ export function removeMessageFromTabs(
   conversationId: string,
   messageId: string,
 ): boolean {
-  let found = false;
-  queryClient.setQueriesData<Lists>(
-    {
-      queryKey: ['orgs', orgId, 'conversations', conversationId],
-      predicate: ({ queryKey }) => isTabKey(queryKey),
-    },
-    (data) => {
+  const filter = {
+    queryKey: scopeOf(orgId, conversationId),
+    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => isTabKey(queryKey),
+  };
+  const found = queryClient
+    .getQueryCache()
+    .findAll(filter)
+    .some((query) =>
+      ((query.state.data as Lists | undefined)?.pages ?? []).some((page) =>
+        page.items.some((item) => (item as { messageId: string }).messageId === messageId),
+      ),
+    );
+  for (const query of queryClient.getQueryCache().findAll(filter)) {
+    const hash = hashOf(query.queryKey);
+    merges.get(hash)?.abort();
+    merges.delete(hash);
+  }
+  void queryClient.cancelQueries(filter).then(() => {
+    queryClient.setQueriesData<Lists>(filter, (data) => {
       if (!data) return data;
       const pages = data.pages.map((page) => {
         const items = page.items.filter((item) => (item as { messageId: string }).messageId !== messageId);
         return items.length === page.items.length ? page : { ...page, items };
       });
-      const changed = pages.some((page, index) => page !== data.pages[index]);
-      if (changed) found = true;
-      return changed ? { ...data, pages } : data;
-    },
-  );
+      return pages.some((page, index) => page !== data.pages[index]) ? { ...data, pages } : data;
+    });
+  });
   return found;
 }
 

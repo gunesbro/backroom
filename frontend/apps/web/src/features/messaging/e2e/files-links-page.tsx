@@ -82,46 +82,48 @@ function Page() {
         <h2 className="bm-header__title">general</h2>
       </header>
       <ConversationTabs base={base} tabs={TABS} selected={tab} onSelect={setTab} buttons={buttons} />
-      {tab !== 'messages' && (
+      <div className="bm-stage">
+        {tab !== 'messages' && (
+          <div
+            role="tabpanel"
+            id={panelId(base, tab)}
+            aria-labelledby={tabId(base, tab)}
+            className="bm-tabview"
+          >
+            <FilesLinksContent
+              tab={tab === 'links' ? 'links' : 'files'}
+              api={api}
+              orgId="org-1"
+              conversationId="c-1"
+              ownAccountId="a1"
+              nameOf={() => 'Ayşe'}
+              isNameKnown={() => true}
+              onNeedNames={() => undefined}
+              locale="en"
+              participantIds={undefined}
+              onGoTo={() => {
+                setTab('messages');
+              }}
+            />
+          </div>
+        )}
         <div
+          className="bm-view"
+          data-away={tab !== 'messages' || undefined}
+          inert={tab !== 'messages' || undefined}
           role="tabpanel"
-          id={panelId(base, tab)}
-          aria-labelledby={tabId(base, tab)}
-          className="bm-tabview"
+          id={panelId(base, 'messages')}
+          aria-labelledby={tabId(base, 'messages')}
         >
-          <FilesLinksContent
-            tab={tab === 'links' ? 'links' : 'files'}
-            api={api}
-            orgId="org-1"
-            conversationId="c-1"
-            ownAccountId="a1"
-            nameOf={() => 'Ayşe'}
-            isNameKnown={() => true}
-            onNeedNames={() => undefined}
-            locale="en"
-            participantIds={undefined}
-            onGoTo={() => {
-              setTab('messages');
-            }}
-          />
+          <div role="feed" aria-label="Messages" data-testid="feed" style={{ flex: 1, overflowY: 'auto' }}>
+            {Array.from({ length: 200 }, (_, index) => (
+              <p key={index} style={{ margin: 0, padding: 12 }}>
+                message {index}
+              </p>
+            ))}
+          </div>
+          <textarea aria-label="Write a message" />
         </div>
-      )}
-      <div
-        className="bm-view"
-        data-away={tab !== 'messages' || undefined}
-        inert={tab !== 'messages' || undefined}
-        role="tabpanel"
-        id={panelId(base, 'messages')}
-        aria-labelledby={tabId(base, 'messages')}
-      >
-        <div role="feed" aria-label="Messages" data-testid="feed" style={{ flex: 1, overflowY: 'auto' }}>
-          {Array.from({ length: 200 }, (_, index) => (
-            <p key={index} style={{ margin: 0, padding: 12 }}>
-              message {index}
-            </p>
-          ))}
-        </div>
-        <textarea aria-label="Write a message" />
       </div>
     </main>
   );

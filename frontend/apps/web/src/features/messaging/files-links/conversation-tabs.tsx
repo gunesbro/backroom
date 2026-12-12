@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react';
+import { useEffect, type KeyboardEvent } from 'react';
 import { useTranslate } from '@/shared/locale';
 import { messages } from '../messages';
 import { filesLinksMessages } from './files-links-messages';
@@ -32,6 +32,14 @@ export function ConversationTabs({
     files: t('files'),
     links: t('links'),
   };
+
+  // In a narrow window the row scrolls sideways; the chosen tab is brought into view.
+  useEffect(() => {
+    const button = buttons.current.get(selected);
+    if (button && typeof button.scrollIntoView === 'function') {
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [selected, buttons]);
 
   const move = (event: KeyboardEvent, from: MainTab) => {
     const at = tabs.indexOf(from);

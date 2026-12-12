@@ -1,10 +1,11 @@
 import { useRef, type ReactNode, type RefObject } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Button, Spinner, Status } from '@backroom/ui';
 import { useTranslate } from '@/shared/locale';
 import { messages } from '../messages';
 import { filesLinksMessages } from './files-links-messages';
-import { useFollowPages } from './tab-lists';
+import { retryRefresh, useFollowPages, useRefreshFailed } from './tab-lists';
 import type { UseInfiniteQueryResult } from '@tanstack/react-query';
 import type { TabPage } from './types';
 
@@ -17,12 +18,15 @@ const ESTIMATED_ROW = 48;
  */
 export function VirtualRows<T>({
   query,
+  listKey,
   items,
   rowKey,
   row,
   loadingText,
 }: {
   query: UseInfiniteQueryResult<{ pages: TabPage<T>[] }>;
+  /** The list's query key, to read its first page again after a failed refresh. */
+  listKey: readonly unknown[];
   items: readonly T[];
   rowKey: (item: T) => string;
   row: (item: T) => ReactNode;
@@ -30,6 +34,7 @@ export function VirtualRows<T>({
 }) {
   const t = useTranslate(filesLinksMessages);
   const tm = useTranslate(messages);
+  const queryClient = useQueryClient();
   const scrollRef: RefObject<HTMLDivElement | null> = useRef(null);
   // The virtualizer is used only in this component and its functions are not passed to memoized children.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -45,10 +50,10 @@ export function VirtualRows<T>({
   });
   const virtualItems = virtualizer.getVirtualItems();
   const lastIndex = virtualItems.at(-1)?.index ?? -1;
-  const { stalled, capped, continueReading } = useFollowPages(query, items.length, lastIndex);
+  const { paused, continueReading } = useFollowPages(query, items.length, lastIndex);
   // A failed refresh keeps the list and offers to read it again; a failed next page offers that page.
   const failedNext = query.isFetchNextPageError;
-  const failedRefresh = query.isRefetchError;
+  const failedRefresh = useRefreshFailed(listKey);
   return (
     <div ref={scrollRef} className="bm-tabs__scroll">
       <ul className="bm-tabs__rows" style={{ height: virtualizer.getTotalSize() }}>
@@ -74,18 +79,17 @@ export function VirtualRows<T>({
           {loadingText}
         </Status>
       )}
-      {stalled && query.hasNextPage && !query.isFetchingNextPage && (
+      {paused && !query.isFetchingNextPage && (
         <div className="bm-tabs__more">
           <Button onClick={continueReading}>{t('loadMore')}</Button>
         </div>
       )}
-      {capped && <p className="ph-muted bm-tabs__note">{t('newestOnly', { count: items.length })}</p>}
       {(failedNext || failedRefresh) && (
         <div className="bm-tabs__more">
           <Button
             onClick={() => {
               if (failedNext) void query.fetchNextPage();
-              else void query.refetch();
+              else retryRefresh(queryClient, listKey);
             }}
           >
             {tm('tryAgain')}

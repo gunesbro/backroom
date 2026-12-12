@@ -24,7 +24,7 @@ import { forgetSeqs } from './seq-memory';
 import { REPORT_DELAY_MS } from './use-read-reporting';
 import { Workspace } from './workspace';
 
-const flags = vi.hoisted(() => ({ readState: true, reply: false }));
+const flags = vi.hoisted(() => ({ readState: true, reply: false, attachments: false }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
@@ -36,6 +36,9 @@ vi.mock('@/config', async (importOriginal) => {
       },
       get messageReplyEnabled() {
         return flags.reply;
+      },
+      get attachmentsEnabled() {
+        return flags.attachments;
       },
       messageReactionsEnabled: false,
       messagePinsEnabled: false,
@@ -317,6 +320,7 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   flags.readState = true;
   flags.reply = false;
+  flags.attachments = false;
   documentVisible = true;
   documentFocused = true;
   FakeIntersectionObserver.instances = [];
@@ -1313,5 +1317,60 @@ describe('Seen', () => {
     await settle();
 
     expect(api.getSeen).not.toHaveBeenCalled();
+  });
+});
+
+describe('While another tab shows', () => {
+  const tabs = {
+    listFiles: () => Promise.resolve({ items: [], next: null }),
+    listLinks: () => Promise.resolve({ items: [], next: null }),
+  };
+  const withTabs = () => {
+    flags.attachments = true;
+    return fakeApi(FOUR, { extra: { tabs } });
+  };
+  const press = () => {
+    act(() => {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+    });
+  };
+
+  it('Escape_OnTheFilesTab_MarksNothingAndOnTheMessagesTabItDoes', async () => {
+    const api = withTabs();
+    renderWorkspace(api);
+    await openLog();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Files' }));
+
+    press();
+    await settle();
+    expect(api.putReadState).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+    press();
+    await waitFor(() => {
+      expect(api.putReadState).toHaveBeenCalledWith(ORG, GENERAL.id, {
+        mode: 'explicit',
+        epoch: EPOCH,
+        lastReadSeq: 4,
+      });
+    });
+  });
+
+  it('RowsReportedInView_WhileAway_AreNotReadAndAreOnceTheMessagesAreBack', async () => {
+    const api = withTabs();
+    renderWorkspace(api);
+    await openLog();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Files' }));
+
+    FakeIntersectionObserver.current()?.show(1, 2, 3, 4);
+    await pastReportDelay();
+    expect(api.putReadState).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+    FakeIntersectionObserver.current()?.show(1, 2, 3, 4);
+    await pastReportDelay();
+    await waitFor(() => {
+      expect(api.putReadState).toHaveBeenCalled();
+    });
   });
 });

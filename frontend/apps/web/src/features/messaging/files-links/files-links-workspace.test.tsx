@@ -18,7 +18,7 @@ import { forgetSeqs } from '../seq-memory';
 import { Workspace } from '../workspace';
 import type { ConversationFile, ConversationLink, TabPage } from './types';
 
-const flags = vi.hoisted(() => ({ attachments: true, richText: true }));
+const flags = vi.hoisted(() => ({ attachments: true, richText: true, pins: false }));
 const saved = vi.hoisted(() => ({ calls: [] as { name: string; url: string }[] }));
 
 vi.mock('@/config', async (importOriginal) => {
@@ -33,6 +33,9 @@ vi.mock('@/config', async (importOriginal) => {
       },
       get attachmentsEnabled() {
         return flags.attachments;
+      },
+      get messagePinsEnabled() {
+        return flags.pins;
       },
     },
   };
@@ -134,6 +137,9 @@ function fakeApi({
     }),
   ),
   listMessages = vi.fn(() => Promise.resolve({ messages, next: null })),
+  listPins = vi.fn(() => Promise.resolve({ messages: [], next: null })),
+  unpinMessage = vi.fn(() => Promise.resolve()),
+  permissions = [],
 }: {
   files?: FilesApi;
   messages?: Message[];
@@ -142,6 +148,9 @@ function fakeApi({
   listConversationMembers?: ReturnType<typeof vi.fn>;
   listMembers?: ReturnType<typeof vi.fn>;
   listMessages?: ReturnType<typeof vi.fn>;
+  listPins?: ReturnType<typeof vi.fn>;
+  unpinMessage?: ReturnType<typeof vi.fn>;
+  permissions?: string[];
 } = {}) {
   return {
     files,
@@ -161,12 +170,13 @@ function fakeApi({
         role: 'member' as const,
       }),
     listConversationMembers,
-    listMyPermissions: () => Promise.resolve([]),
+    listMyPermissions: () => Promise.resolve(permissions),
+    unpinMessage,
     listMessages,
     listFollowedThreads: vi.fn(() => Promise.resolve({ threads: [], next: null })),
     putReadState: vi.fn(),
     getSeen: vi.fn(() => Promise.resolve({})),
-    listPins: vi.fn(() => Promise.resolve({ messages: [], next: null })),
+    listPins,
     ...noSyncApi,
     listMembers,
   } as unknown as MessagingApi;
@@ -249,6 +259,7 @@ beforeAll(async () => {
 beforeEach(() => {
   flags.attachments = true;
   flags.richText = true;
+  flags.pins = false;
   saved.calls.length = 0;
   clearThumbnailUrls();
 });
@@ -583,30 +594,6 @@ describe('The Files tab', () => {
     ]);
     scrollToTop(container);
     expect(await within(panel).findByText('file-0.bin')).toBeInTheDocument();
-  });
-
-  it('Files_AfterFortyPages_StopsReadingAndSaysTheListShowsTheNewestOnes', async () => {
-    const listFiles = vi.fn((_org: string, _id: string, _filter: unknown, before: string | undefined) => {
-      const page = FLAT(before);
-      return Promise.resolve({ items: pageOf(page), next: String(page + 1) });
-    });
-    const { container } = renderWorkspace(fakeApi({ listFiles }));
-    const panel = await openFiles();
-    await within(panel).findByText('file-0.bin');
-
-    for (let page = 2; page <= 40; page++) {
-      scrollToLoadedEnd(container, (page - 1) * 50);
-      await waitFor(() => {
-        expect(listFiles).toHaveBeenCalledTimes(page);
-      });
-    }
-    scrollToLoadedEnd(container, 2000);
-
-    expect(await within(panel).findByText(/Showing the newest 2000\./)).toBeInTheDocument();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(listFiles).toHaveBeenCalledTimes(40);
   });
 
   it('Files_WhenTheServerHasNoFileList_SaysItIsNotAvailableWithoutRetry', async () => {
@@ -1032,5 +1019,294 @@ describe('Thumbnails in messages', () => {
     await waitFor(() => {
       expect(container.querySelector('img.bm-thumb__image')).not.toBeNull();
     });
+  });
+});
+
+describe('The Pinned tab', () => {
+  const PINNED = message('m-pin', {
+    text: 'pinned text',
+    pinned: { by: OTHER_ID, at: '2026-11-22T11:00:00Z' },
+  });
+  const withPins = (extra: Parameters<typeof fakeApi>[0] = {}) => {
+    flags.pins = true;
+    return fakeApi({
+      messages: [PINNED],
+      listPins: vi.fn(() => Promise.resolve({ messages: [PINNED], next: null })),
+      permissions: ['messages.pin'],
+      ...extra,
+    });
+  };
+
+  it('PinnedTab_IsLastInTheRow_AndShowsThePinnedMessagesWithoutThePanelFrame', async () => {
+    renderWorkspace(withPins());
+
+    await screen.findByRole('tab', { name: 'Pinned' });
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Messages',
+      'Files',
+      'Links',
+      'Pinned',
+    ]);
+    expect(screen.queryByRole('button', { name: 'Pinned' })).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Pinned' }));
+    const panel = await screen.findByRole('tabpanel', { name: 'Pinned' });
+
+    expect(await within(panel).findByRole('button', { name: /^Go to the message from/ })).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: 'Close' })).toBeNull();
+  });
+
+  it('PinnedTab_InTurkish_IsCalledSabitlenenler', async () => {
+    renderWorkspace(withPins(), 'tr');
+
+    expect(await screen.findByRole('tab', { name: 'Sabitlenenler' })).toBeInTheDocument();
+  });
+
+  it('PinnedTab_Unpin_AsksTheServerAndTakesTheItemOut', async () => {
+    // The server's list no longer holds the message once it is unpinned.
+    let unpinned = false;
+    const unpinMessage = vi.fn(() => {
+      unpinned = true;
+      return Promise.resolve();
+    });
+    renderWorkspace(
+      withPins({
+        unpinMessage,
+        listPins: vi.fn(() => Promise.resolve({ messages: unpinned ? [] : [PINNED], next: null })),
+      }),
+    );
+    fireEvent.click(await screen.findByRole('tab', { name: 'Pinned' }));
+    const panel = await screen.findByRole('tabpanel', { name: 'Pinned' });
+
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Unpin the message from/ }));
+
+    await waitFor(() => {
+      expect(unpinMessage).toHaveBeenCalledExactlyOnceWith('org-1', 'm-pin');
+    });
+    await waitFor(() => {
+      expect(within(panel).queryByRole('button', { name: /^Unpin the message from/ })).toBeNull();
+    });
+  });
+
+  it('PinnedTab_FailedUnpin_IsSaidOverTheTabWithTheFocusOnItsButton', async () => {
+    const unpinMessage = vi.fn(() => Promise.reject(new ApiError(429, 'messaging.rate_limited')));
+    renderWorkspace(withPins({ unpinMessage }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Pinned' }));
+    const panel = await screen.findByRole('tabpanel', { name: 'Pinned' });
+
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Unpin the message from/ }));
+
+    const alert = await within(panel).findByText(/too often/);
+    expect(alert).toBeInTheDocument();
+    const close = within(panel).getByRole('button', { name: 'Close' });
+    await waitFor(() => {
+      expect(close).toHaveFocus();
+    });
+
+    fireEvent.click(close);
+    expect(within(panel).queryByText(/too often/)).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Pinned' })).toHaveFocus();
+  });
+
+  it('PinnedTab_GoTo_ShowsTheMessagesAgain', async () => {
+    renderWorkspace(withPins());
+    fireEvent.click(await screen.findByRole('tab', { name: 'Pinned' }));
+    const panel = await screen.findByRole('tabpanel', { name: 'Pinned' });
+
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Go to the message from/ }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: 'Messages' })).toHaveAttribute('aria-selected', 'true');
+    });
+    expect(screen.queryByRole('tabpanel', { name: 'Pinned' })).toBeNull();
+  });
+});
+
+describe('Reading deep into a list and coming back', () => {
+  it('LiveFile_ForAReaderThreePagesDeep_IsMergedAtTheTopWithOneRequestAndNoJump', async () => {
+    let newest: ConversationFile[] = [];
+    const listFiles = vi.fn((_org: string, _id: string, _filter: unknown, before: string | undefined) => {
+      const page = FLAT(before);
+      return Promise.resolve({
+        items: page === 0 ? [...newest, ...pageOf(0)] : pageOf(page),
+        next: String(page + 1),
+      });
+    });
+    const { container } = renderWorkspace(fakeApi({ listFiles }));
+    const panel = await openFiles();
+    await within(panel).findByText('file-0.bin');
+    for (let page = 2; page <= 3; page++) {
+      scrollToLoadedEnd(container, (page - 1) * 50);
+      await waitFor(() => {
+        expect(listFiles).toHaveBeenCalledTimes(page);
+      });
+    }
+    scrollToLoadedEnd(container, 150);
+    const scroller = container.querySelector<HTMLElement>('.bm-tabs__scroll');
+    const before = scroller?.scrollTop;
+    const calls = listFiles.mock.calls.length;
+
+    newest = [{ ...ARCHIVE, fileId: 'f-new', name: 'brand-new.bin', messageId: 'm-brand-new' }];
+    emit('MessagePosted.v2', posted({ attachments: [{ ...PHOTO, hasThumbnail: false }] }));
+    await passDebounce();
+
+    await waitFor(() => {
+      expect(listFiles).toHaveBeenCalledTimes(calls + 1);
+    });
+    expect(listFiles).toHaveBeenLastCalledWith('org-1', 'c-general', {}, undefined, expect.anything());
+    // Position kept: nothing was read twice, the reader is where they were, and the new file is at the top.
+    expect(scroller?.scrollTop).toBe(before);
+    scrollToTop(container);
+    expect(await within(panel).findByText('brand-new.bin')).toBeInTheDocument();
+  });
+
+  it('Files_ReopenedAfterThirtySecondsAndOnWindowFocus_ReadsNothingAgain', async () => {
+    const listFiles = vi.fn(() => Promise.resolve({ items: [ARCHIVE], next: null }));
+    renderWorkspace(fakeApi({ listFiles }));
+    const panel = await openFiles();
+    await within(panel).findByText('icon-set-v3.bin');
+    const calls = listFiles.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+    fireEvent.click(screen.getByRole('tab', { name: 'Files' }));
+    await within(await screen.findByRole('tabpanel', { name: 'Files' })).findByText('icon-set-v3.bin');
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
+
+    expect(listFiles).toHaveBeenCalledTimes(calls);
+  });
+
+  it('DeleteOfAFile_WhilePageTwoIsBeingRead_DoesNotComeBackWithThatPage', async () => {
+    let release: (() => void) | undefined;
+    const listFiles = vi.fn((_org: string, _id: string, _filter: unknown, before: string | undefined) =>
+      before === undefined
+        ? Promise.resolve({ items: pageOf(0), next: 'p2' })
+        : new Promise((resolve) => {
+            release = () => {
+              resolve({
+                items: [{ ...ARCHIVE, fileId: 'f-gone', name: 'gone.bin', messageId: 'm-gone' }],
+                next: null,
+              });
+            };
+          }),
+    );
+    const { container } = renderWorkspace(
+      fakeApi({
+        listFiles,
+        messages: [message('m-gone', { attachments: [{ ...PHOTO, fileId: 'f-gone', hasThumbnail: false }] })],
+      }),
+    );
+    const panel = await openFiles();
+    await within(panel).findByText('file-0.bin');
+    scrollToLoadedEnd(container, 50);
+    await waitFor(() => {
+      expect(release).toBeDefined();
+    });
+
+    emit('MessageDeleted', deleted('m-gone'));
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
+    scrollToLoadedEnd(container, 50);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(within(panel).queryByText('gone.bin')).toBeNull();
+  });
+});
+
+describe('Pausing at forty pages', () => {
+  it('Files_AtFortyPages_OffersLoadMoreAndReadsOnWhenAsked', async () => {
+    const listFiles = vi.fn((_org: string, _id: string, _filter: unknown, before: string | undefined) => {
+      const page = FLAT(before);
+      return Promise.resolve({ items: pageOf(page), next: String(page + 1) });
+    });
+    const { container } = renderWorkspace(fakeApi({ listFiles }));
+    const panel = await openFiles();
+    await within(panel).findByText('file-0.bin');
+    for (let page = 2; page <= 40; page++) {
+      scrollToLoadedEnd(container, (page - 1) * 50);
+      await waitFor(() => {
+        expect(listFiles).toHaveBeenCalledTimes(page);
+      });
+    }
+    scrollToLoadedEnd(container, 2000);
+
+    const more = await within(panel).findByRole('button', { name: 'Load more' });
+    expect(within(panel).queryByText(/Showing the newest/)).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listFiles).toHaveBeenCalledTimes(40);
+
+    fireEvent.click(more);
+    await waitFor(() => {
+      expect(listFiles.mock.calls.length).toBeGreaterThan(40);
+    });
+  });
+
+  it('Links_AtFortyPages_OffersLoadMoreToo', async () => {
+    const listLinks = vi.fn((_org: string, _id: string, before: string | undefined) => {
+      const page = FLAT(before);
+      return Promise.resolve({
+        items: Array.from({ length: 50 }, (_, index) => ({
+          ...LINK,
+          messageId: `m${String(page * 50 + index)}`,
+          url: `https://example.test/${String(page * 50 + index)}`,
+        })),
+        next: String(page + 1),
+      });
+    });
+    const { container } = renderWorkspace(fakeApi({ listLinks }));
+    const panel = await openTab('Links');
+    await within(panel).findByText('https://example.test/0');
+    for (let page = 2; page <= 40; page++) {
+      scrollToLoadedEnd(container, (page - 1) * 50);
+      await waitFor(() => {
+        expect(listLinks).toHaveBeenCalledTimes(page);
+      });
+    }
+    scrollToLoadedEnd(container, 2000);
+
+    expect(await within(panel).findByRole('button', { name: 'Load more' })).toBeInTheDocument();
+  });
+});
+
+describe('The thread panel across tabs', () => {
+  it('SwitchingTabs_KeepsTheOpenThreadPanelMounted', async () => {
+    const reply: ConversationFile = { ...ARCHIVE, threadId: 'th-1', rootMessageId: 'm-root' };
+    const listMessages = vi.fn((_org: string, id: string) =>
+      Promise.resolve({
+        messages:
+          id === 'th-1'
+            ? [message('m-fig')]
+            : [
+                message('m-root', {
+                  kind: 'text',
+                  thread: { threadId: 'th-1', replyCount: 1, lastReplyAt: '2026-11-22T10:00:00Z' },
+                }),
+              ],
+        next: null,
+      }),
+    );
+    renderWorkspace(
+      fakeApi({ listMessages, listFiles: vi.fn(() => Promise.resolve({ items: [reply], next: null })) }),
+    );
+    const panel = await openFiles();
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Go to the message with/ }));
+    const close = await screen.findByRole('button', { name: 'Close thread' });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Links' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+
+    expect(screen.getByRole('button', { name: 'Close thread' })).toBe(close);
   });
 });
