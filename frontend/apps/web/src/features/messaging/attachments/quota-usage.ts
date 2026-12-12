@@ -14,7 +14,8 @@ const MAX_ORGANIZATIONS = 20;
 // The last usage the server told, per organization, in memory only: never stored, gone on sign-out and on reload.
 const known = new Map<string, QuotaUsage>();
 const listeners = new Set<() => void>();
-// The order of the requests: a start takes a ticket before it is sent, and only the newest answer counts.
+// The order of the requests: a start takes a ticket before it is sent, and an answer is accepted unless a start sent
+// later was already noted.
 const tickets = new Map<string, number>();
 let lastTicket = 0;
 
@@ -24,11 +25,14 @@ export function nextTicket(): number {
   return lastTicket;
 }
 
-/** A file of `bytes` was deleted: what is remembered goes down by that much (never below zero). */
-export function releaseQuotaBytes(orgId: string, bytes: number): void {
-  const before = known.get(orgId);
-  if (!before) return;
-  noteQuotaUsage(orgId, { ...before, usedBytes: Math.max(0, before.usedBytes - bytes) });
+/**
+ * Files of the organization were deleted, so the remembered usage is stale: the line goes away until the next start
+ * answer brings true numbers. The order of requests is kept, so an answer already on its way is still accepted. (The
+ * order in which starts were sent is not the order in which the server committed them; the next start corrects any
+ * difference.)
+ */
+export function forgetOrganizationUsage(orgId: string): void {
+  if (known.delete(orgId)) changed();
 }
 
 // Registered only while something is remembered, so a sign-out with nothing to forget stays synchronous.

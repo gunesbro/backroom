@@ -5,7 +5,13 @@ import { ApiError } from '@/shared/http';
 import { runSignOutHooks } from '@/shared/sign-out-hooks';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { Composer } from '../composer';
-import { forgetQuotaUsage, nextTicket, noteQuotaUsage, releaseQuotaBytes, usageParts } from './quota-usage';
+import {
+  forgetOrganizationUsage,
+  forgetQuotaUsage,
+  nextTicket,
+  noteQuotaUsage,
+  usageParts,
+} from './quota-usage';
 import type { FilesApi, StartedUpload } from './types';
 
 const flags = vi.hoisted(() => ({ planLimits: true }));
@@ -308,21 +314,54 @@ describe('The remembered usage', () => {
     expect(await screen.findByText('4.5 GB of 5 GB used')).toBeInTheDocument();
   });
 
-  it('Release_AfterADelete_LowersTheUsageAndNeverBelowZero', async () => {
+  it('Forget_AfterADelete_HidesTheLineAndAnAnswerAlreadyOnItsWayIsStillAccepted', async () => {
     noteQuotaUsage('org-1', { usedBytes: 4.5 * GB, quotaBytes: 5 * GB });
+    const inFlight = nextTicket();
     renderComposer(fakeFiles());
     expect(await screen.findByText('4.5 GB of 5 GB used')).toBeInTheDocument();
 
     act(() => {
-      releaseQuotaBytes('org-1', 0.6 * GB);
+      forgetOrganizationUsage('org-1');
     });
     await waitFor(() => {
       expect(screen.queryByText(/used$/)).toBeNull();
     });
+    // The start sent before the delete answers after it: its numbers are still the newest news.
     act(() => {
-      releaseQuotaBytes('org-1', 100 * GB);
+      noteQuotaUsage('org-1', { usedBytes: 4.2 * GB, quotaBytes: 5 * GB }, inFlight);
     });
-    noteQuotaUsage('org-1', { usedBytes: 0, quotaBytes: 5 * GB });
+
+    expect(await screen.findByText('4.2 GB of 5 GB used')).toBeInTheDocument();
+  });
+
+  it('Remove_OfAnUploadedFile_ForgetsTheUsageUntilTheNextStart', async () => {
+    const { container } = renderComposer(
+      fakeFiles({
+        start: vi.fn(() => Promise.resolve(started('file-1', { usedBytes: 4.5 * GB, quotaBytes: 5 * GB }))),
+      }),
+    );
+    choose(container);
+    expect(await screen.findByText('4.5 GB of 5 GB used')).toBeInTheDocument();
+    await screen.findByText(/Ready/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove notes.txt' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/used$/)).toBeNull();
+    });
+  });
+
+  it('Unmount_WithUnsentFiles_ForgetsTheUsage', async () => {
+    const { container, unmount } = renderComposer(
+      fakeFiles({
+        start: vi.fn(() => Promise.resolve(started('file-1', { usedBytes: 4.5 * GB, quotaBytes: 5 * GB }))),
+      }),
+    );
+    choose(container);
+    await screen.findByText(/Ready/);
+    unmount();
+    renderComposer(fakeFiles());
+
     expect(screen.queryByText(/used$/)).toBeNull();
   });
 
@@ -373,6 +412,52 @@ describe('Retry after a failure', () => {
       await Promise.resolve();
     });
     await screen.findByText(/Ready/);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('Retry_ClickedRightWhenTheFailureIsOnScreen_IsNotLost', async () => {
+    const start = vi
+      .fn<FilesApi['start']>()
+      .mockRejectedValueOnce(new ApiError(503, 'cell.unavailable'))
+      .mockResolvedValue(started('file-1'));
+    const { container } = renderComposer(fakeFiles({ start }));
+
+    // The click comes from a mutation observer, in the microtask right after the commit that shows the button: the
+    // effects of that commit have not run yet, and the click must still see the failed state.
+    const observer = new MutationObserver(() => {
+      const button = screen.queryByRole('button', { name: 'Try again' });
+      if (button) {
+        observer.disconnect();
+        fireEvent.click(button);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    choose(container);
+
+    await screen.findByText(/Ready/);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('Retry_WhenTheDeleteNeverSettles_StartsAfterThreeSeconds', async () => {
+    const remove = vi.fn(() => new Promise<void>(() => undefined));
+    const start = vi
+      .fn<FilesApi['start']>()
+      .mockResolvedValueOnce(started('file-1'))
+      .mockResolvedValue(started('file-2'));
+    const { container } = renderComposer(fakeFiles({ start, complete: expiredOnce(), remove }));
+    choose(container);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fireEvent.click(retry);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2999);
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
     expect(start).toHaveBeenCalledTimes(2);
   });
 

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import type { UploadFailure } from './upload-errors';
 import { MAX_ATTACHMENTS, MAX_FILE_BYTES, nameLength, uploadName } from './format';
-import { releaseQuotaBytes } from './quota-usage';
+import { forgetOrganizationUsage } from './quota-usage';
 import type { Attachment, FilesApi } from './types';
 
 /** The longest a retry waits for the delete of the old file, whose reserved bytes the new start would count. */
@@ -104,7 +104,9 @@ export type AttachmentUploads = {
 export function useAttachmentUploads(config: ComposerAttachments | undefined): AttachmentUploads {
   const [state, dispatch] = useReducer(reduce, { items: [], notice: undefined });
   const latest = useRef(state);
-  useEffect(() => {
+  // A layout effect: "Try again" can be clicked as soon as the DOM shows it, before passive effects have run, and it must
+  // see the failed state then.
+  useLayoutEffect(() => {
     latest.current = state;
   });
   const running = useRef(new Map<string, AbortController>());
@@ -112,7 +114,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
   const files = useRef(new Map<string, File>());
   const counter = useRef(0);
   const target = useRef(config);
-  useEffect(() => {
+  useLayoutEffect(() => {
     target.current = config;
   });
   // Set at once, so a second add in the same event sees the first one's files.
@@ -122,7 +124,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
   }, [state.items.length]);
 
   /** Deletes the unattached file of the item (it would be removed in a day; this frees its space). Never rejects. */
-  const discardUploaded = useCallback((key: string, size = 0): Promise<void> => {
+  const discardUploaded = useCallback((key: string): Promise<void> => {
     const fileId = fileIds.current.get(key);
     fileIds.current.delete(key);
     files.current.delete(key);
@@ -131,7 +133,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
     return current.api
       .remove(current.orgId, fileId)
       .then(() => {
-        releaseQuotaBytes(current.orgId, size);
+        forgetOrganizationUsage(current.orgId);
       })
       .catch(() => undefined);
   }, []);
@@ -225,7 +227,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
     (key: string) => {
       running.current.get(key)?.abort();
       running.current.delete(key);
-      void discardUploaded(key, latest.current.items.find((item) => item.key === key)?.size);
+      void discardUploaded(key);
       dispatch({ type: 'remove', key });
     },
     [discardUploaded],
@@ -238,7 +240,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
       if (item?.status !== 'failed' || !file) return;
       const waiting = new AbortController();
       running.current.set(key, waiting);
-      const deleted = discardUploaded(key, item.size);
+      const deleted = discardUploaded(key);
       dispatch({ type: 'change', key, change: { status: 'uploading' } });
       // The old file may still hold reserved bytes: the new start waits for its delete (a short while at most), or a
       // full quota would refuse it for a reason that is about to be gone. Removing the item meanwhile cancels the retry.
@@ -269,6 +271,9 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
     return () => {
       for (const controller of controllers.values()) controller.abort();
       controllers.clear();
+      const orgId = target.current?.orgId;
+      // Unattached files are deleted: the remembered usage is stale until the next start answer.
+      if (uploaded.size > 0 && orgId) forgetOrganizationUsage(orgId);
       for (const key of [...uploaded.keys()]) void discardUploaded(key);
     };
   }, [discardUploaded]);

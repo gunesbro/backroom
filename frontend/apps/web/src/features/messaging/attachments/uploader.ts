@@ -1,7 +1,7 @@
 import { ApiError } from '@/shared/http';
 import { uploadFailure, type UploadFailure } from './upload-errors';
 import { onFileOutcome, type FileOutcome } from './file-events';
-import { nextTicket, noteQuotaUsage, parseQuotaUsage, releaseQuotaBytes } from './quota-usage';
+import { nextTicket, noteQuotaUsage, parseQuotaUsage, forgetOrganizationUsage } from './quota-usage';
 import type { CompletedFile, FilesApi } from './types';
 
 /** Loaded only when the first file is added: the calls of one upload, from the start to a file that is `ready`. */
@@ -115,7 +115,7 @@ export async function uploadFile({
       void api
         .remove(orgId, started.fileId)
         .then(() => {
-          releaseQuotaBytes(orgId, file.size);
+          forgetOrganizationUsage(orgId);
         })
         .catch(() => undefined);
       return;
