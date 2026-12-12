@@ -55,6 +55,8 @@ export function applyLiveMessage(
 ): boolean {
   // A live quote may carry nulls (the wire's missing values): read it as the HTTP API's.
   let message = event.replyTo ? { ...event, replyTo: readQuote(event.replyTo) } : event;
+  // A copy's files come with its original's content (`forward.attachments`); the HTTP API puts them on the message.
+  message = withCopyFiles(message);
   // The quote is a snapshot: if the original is already a tombstone here, the reply shows it as deleted.
   const quoted = message.replyTo;
   if (quoted && !quoted.deleted && findMessage(queryClient, orgId, channelId, quoted.messageId)?.deletedAt) {
@@ -259,6 +261,50 @@ export function applyChangedMessage(
   if (message.seq >= oldestLoadedSeq) applyLiveMessage(queryClient, orgId, conversationId, message);
 }
 
+/**
+ * A forwarded copy shows its original's files: a live copy carries them inside `forward`, where the HTTP API has them on the
+ * message itself. Either way a message's own `attachments` is the list that is drawn.
+ */
+function withCopyFiles(message: Message): Message {
+  const forward = message.forward;
+  const files = forward?.attachments;
+  if (!forward || !files) return message;
+  return { ...message, forward: withoutFiles(forward), attachments: files };
+}
+
+function withoutFiles(forward: Forward): Forward {
+  const rest = { ...forward };
+  delete rest.attachments;
+  return rest;
+}
+
+/**
+ * A file the person deleted leaves the cached message at once (the list of the open conversation, the thread's, the
+ * followed threads' root). The version stays: the live event of the same change carries the number and the new list.
+ */
+export function removeAttachmentFromCache(
+  queryClient: QueryClient,
+  orgId: string,
+  messageId: string,
+  fileId: string,
+): void {
+  const without = (current: Message): Message | undefined =>
+    current.attachments?.some((file) => file.fileId === fileId)
+      ? { ...current, attachments: current.attachments.filter((file) => file.fileId !== fileId) }
+      : undefined;
+  for (const [key] of queryClient.getQueriesData<MessagePages>({
+    queryKey: ['orgs', orgId, 'conversations'],
+  })) {
+    const conversationId = key[3];
+    if (key[4] === 'messages' && typeof conversationId === 'string') {
+      changeMessage(queryClient, orgId, conversationId, messageId, without);
+    }
+  }
+  queryClient.setQueryData<Message>(threadRootKey(orgId, messageId), (root) =>
+    root ? (without(root) ?? root) : root,
+  );
+}
+
 /** A live edit: new content, unless the event is not newer than the version the cache has (or the message is gone). */
 export function applyMessageEdited(queryClient: QueryClient, event: MessageEdited): void {
   const conversationId = cacheOf(event);
@@ -277,7 +323,16 @@ export function applyMessageEdited(queryClient: QueryClient, event: MessageEdite
           editedAt: event.editedAt,
           versionSeq: event.versionSeq,
           // A copy follows its original: its content changed, the note is its own.
-          ...(event.forward ? { forward: followedForward(current.forward, event.forward) } : {}),
+          ...(event.forward
+            ? { forward: withoutFiles(followedForward(current.forward, event.forward)) }
+            : {}),
+          // The files: a copy takes its original's list (none when that is gone), any other message the new list when
+          // the event has one (absent: unchanged).
+          ...(event.forward
+            ? { attachments: event.forward.attachments ?? [] }
+            : event.attachments
+              ? { attachments: event.attachments }
+              : {}),
           ...(event.forward && event.noteBlocks !== undefined ? { noteBlocks: event.noteBlocks } : {}),
         }
       : undefined;

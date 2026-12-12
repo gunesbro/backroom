@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslate } from '@/shared/locale';
+import { attachmentMessages } from './attachments/attachments-messages';
+import { textOrFiles } from './attachments/file-summary';
 import { messages } from './messages';
 import type { Row } from './message-list';
 
@@ -33,9 +35,10 @@ export function NewMessageAnnouncer({
   const wasActive = useRef(active);
   const queue = useRef<string[]>([]);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const latest = useRef({ t, authorName });
+  const ta = useTranslate(attachmentMessages);
+  const latest = useRef({ t, ta, authorName });
   useEffect(() => {
-    latest.current = { t, authorName };
+    latest.current = { t, ta, authorName };
   });
 
   useEffect(() => {
@@ -53,7 +56,7 @@ export function NewMessageAnnouncer({
         fresh.push(
           latest.current.t('announceMessage', {
             name: latest.current.authorName(message.authorAccountId),
-            text: message.text.slice(0, MAX_ANNOUNCED_CHARACTERS),
+            text: textOrFiles(message, message.text, latest.current.ta).slice(0, MAX_ANNOUNCED_CHARACTERS),
           }),
         );
       }

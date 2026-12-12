@@ -39,8 +39,10 @@ import { isKnownThread, isKnownUnfollowed, scheduleThreadsRefresh } from './thre
 import { scheduleAllDmsRefresh } from './all-dms/list';
 import { applySavedChanged } from './saved/saved-actions';
 import { refreshSavedLists } from './saved/saved-cache';
+import { clearBoundaryTimers, scheduleBoundarySync } from './plan-limits/boundary-event';
 import { clearPollReads, notePollVersion } from './polls/poll-live';
 import { scheduledKey } from './scheduled/scheduled-queries';
+import { noteFileOutcome } from './attachments/file-events';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 import type { MessageSync } from './sync/use-sync';
@@ -161,6 +163,7 @@ export function useLiveUpdates({
       client.unsubscribeOrganization(orgId);
       // Reads that wait for a poll of the organization being left must not run in the next one.
       clearPollReads();
+      clearBoundaryTimers();
     };
   }, [client, orgId]);
 
@@ -319,6 +322,16 @@ export function useLiveUpdates({
       gated('MessageEdited', (event) => {
         if (event.orgId === latest.current.orgId) applyMessageEdited(queryClient, event);
       }),
+      // The scan of an uploaded file finished (to the uploader only): the upload that waits for it goes on or stops.
+      gated('FileReady', (event) => {
+        if (config.attachmentsEnabled && event.orgId === latest.current.orgId && event.status === 'ready') {
+          noteFileOutcome(event.fileId, 'ready');
+        }
+      }),
+      gated('FileRejected', (event) => {
+        if (config.attachmentsEnabled && event.orgId === latest.current.orgId)
+          noteFileOutcome(event.fileId, 'rejected');
+      }),
       gated('MessageDeleted', (event) => {
         if (event.orgId !== latest.current.orgId) return;
         applyMessageDeleted(queryClient, event);
@@ -385,6 +398,11 @@ export function useLiveUpdates({
         // marked stale and read when it comes into view. The event carries no counts.
         notePollVersion(queryClient, event.orgId, event.conversationId, event.messageId, event.versionSeq);
       }),
+      gated('HistoryBoundaryChanged', (event) => {
+        if (!config.planLimitsEnabled || event.orgId !== latest.current.orgId) return;
+        // Only a signal: the sync runs after a random wait of 0 to 30 seconds and carries the new boundaries.
+        scheduleBoundarySync(queryClient, event.orgId, () => latest.current.sync);
+      }),
       gated('ChannelCreated', ({ orgId: eventOrg }) => {
         if (eventOrg === latest.current.orgId) noteChannelCreated(queryClient, eventOrg);
       }),
@@ -444,6 +462,7 @@ export function useLiveUpdates({
     return () => {
       disposed = true;
       clearPollReads();
+      clearBoundaryTimers();
       controller?.abort();
       catchUpRef.current = undefined;
       document.removeEventListener('visibilitychange', onVisibility);

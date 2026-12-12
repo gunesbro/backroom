@@ -5,10 +5,14 @@ import { createScheduledApi } from './scheduled/scheduled-api';
 import type { ScheduledApi } from './scheduled/types';
 import { createSidebarApi } from './sidebar/sidebar-api';
 import type { SidebarApi, SidebarPrefs } from './sidebar/types';
+import { createFilesApi } from './attachments/files-api';
+import type { Attachment, FilesApi } from './attachments/types';
 import { createPollsApi } from './polls/polls-api';
 import type { PollsApi } from './polls/types';
 import { createSavedApi } from './saved/saved-api';
 import type { SavedApi, SavedState } from './saved/types';
+import { createPlanLimitsApi } from './plan-limits/plan-limits-api';
+import type { HistoryBoundary, PlanLimits } from './plan-limits/types';
 import type { DeltaPage, SnapshotPage } from './sync/types';
 
 /** The kinds of conversation (docs/contracts/phase-2.md, flow 1); the sidebar lists channels only so far. */
@@ -48,6 +52,13 @@ export type Channel = {
   hiddenAtSeq?: number | undefined;
   /** When (ms) the newest live message of this session was posted; orders "recent activity" until the list is read again. Client only. */
   lastActivityAt?: number | undefined;
+  /** Plan limits (step 20): where the visible history starts, as the last sync carried it; missing when nothing is hidden. */
+  historyBoundary?: HistoryBoundary | undefined;
+  /**
+   * Plan limits (step 20): the list said `lastMessageAt: null`, the conversation has messages but none is visible. A
+   * conversation without any send has no `lastMessageAt` at all.
+   */
+  noVisibleMessages?: boolean | undefined;
 };
 /** One conversation as its reader sees it. `role` is the reader's own (null without a membership). */
 export type ConversationDetail = {
@@ -128,7 +139,14 @@ export type Forward = {
   blocks?: unknown;
   text?: string | null | undefined;
   deleted: boolean;
+  /**
+   * Plan limits (step 20): the original is hidden by the organization's visible history. The copy then has no content,
+   * no attachments and no link, and shows a placeholder.
+   */
+  hidden?: boolean | undefined;
   createdAt?: string | null | undefined;
+  /** Live events only: the original's files; the cache moves them to the copy's `attachments`. */
+  attachments?: Attachment[] | null | undefined;
 };
 
 export type Message = {
@@ -181,6 +199,11 @@ export type Message = {
   forward?: Forward | null | undefined;
   /** The note of a forwarded copy; missing without one. */
   noteBlocks?: unknown;
+  /**
+   * The files of the message in attach order (Phase 2 step 22); missing when the server has attachments off and on a
+   * tombstone. A forwarded copy carries its original's files (none when the original is deleted or hidden).
+   */
+  attachments?: Attachment[] | null | undefined;
 };
 
 /** A root message's thread: its id (a conversation id), the number of replies posted and the latest reply's time. */
@@ -209,6 +232,8 @@ export type FollowedThread = {
   lastReplyAt: string;
   /** The person's position in the thread; `unreadCount` stops at 100. */
   readState: ReadState;
+  /** Plan limits (step 20): the plan hides the root message; the list shows a placeholder for it. */
+  rootHidden?: boolean | undefined;
 };
 
 /** One page of followed threads, newest reply first; `next` is an opaque cursor. */
@@ -246,11 +271,21 @@ export type WireMessage = Omit<Message, 'clientMessageId' | 'authorAccountId' | 
 };
 
 /** A conversation of the list as the server sends it: a DM has no name. */
-type WireChannel = Omit<Channel, 'name'> & { name: string | null };
+type WireChannel = Omit<Channel, 'name' | 'lastMessageAt'> & {
+  name: string | null;
+  /** `null` (step 20): every message of the conversation is hidden by the plan. */
+  lastMessageAt?: string | null | undefined;
+};
 
 /** Reads a conversation of the wire into ours: no name is the empty string (a DM is titled by its people). */
 function readChannel(raw: WireChannel): Channel {
-  return { ...raw, name: raw.name ?? '' };
+  const { lastMessageAt, ...rest } = raw;
+  return {
+    ...rest,
+    name: raw.name ?? '',
+    ...(typeof lastMessageAt === 'string' ? { lastMessageAt } : {}),
+    ...(lastMessageAt === null ? { noVisibleMessages: true } : {}),
+  };
 }
 
 /** A deleted original keeps no author and no text, whatever else the quote carries. */
@@ -280,6 +315,17 @@ export function readMessage(raw: WireMessage): Message {
     ...(raw.thread ? { thread: raw.thread } : {}),
   };
 }
+/** What a page of messages says about the plan's boundary (step 20); nothing without a limit. */
+function boundaryOf(raw: {
+  historyBoundary?: HistoryBoundary | undefined;
+  historyBoundaryReached?: boolean | undefined;
+}): Pick<MessagePage, 'historyBoundary' | 'historyBoundaryReached'> {
+  return {
+    ...(raw.historyBoundary ? { historyBoundary: raw.historyBoundary } : {}),
+    ...(raw.historyBoundaryReached === true ? { historyBoundaryReached: true } : {}),
+  };
+}
+
 /**
  * Where a page starts: the newest messages (none), earlier than a seq, later than a seq, or around a message (a jump
  * to it, docs/contracts/phase-2.md, "Jump to a message"). `epoch` is the cell epoch a seq cursor belongs to: the pages
@@ -297,6 +343,10 @@ export type MessagePage = {
   epoch?: string;
   /** The page reaches the conversation's newest message (a read `after`, or around, with nothing newer). */
   newest?: boolean;
+  /** Plan limits (step 20): where the visible history starts, when the organization limits it. */
+  historyBoundary?: HistoryBoundary;
+  /** Plan limits (step 20): this page ends at the boundary while older messages are hidden (`next` is then null). */
+  historyBoundaryReached?: boolean;
 };
 export type Member = { accountId: string; displayName: string; email: string | null };
 export type MemberPage = { members: Member[]; next: string | null };
@@ -316,6 +366,10 @@ export interface MessagingApi {
   scheduled?: ScheduledApi;
   /** Polls (Phase 2 step 19); present on the real client, used only with the feature on. */
   polls?: PollsApi;
+  /** The file calls (Phase 2 step 22); absent in a client without them. */
+  files?: FilesApi;
+  /** The organization's plan limits (Phase 2 step 20); present on the real client, used only with the feature on. */
+  planLimits?: { get: (orgId: string, signal?: AbortSignal) => Promise<PlanLimits> };
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
   listConversations: (
     orgId: string,
@@ -422,7 +476,14 @@ export interface MessagingApi {
   sendMessage: (
     orgId: string,
     conversationId: string,
-    input: { clientMessageId: string; text: string; blocks?: Block[]; replyToMessageId?: string },
+    input: {
+      clientMessageId: string;
+      text: string;
+      blocks?: Block[];
+      replyToMessageId?: string;
+      /** Ids of ready files of the sender in this conversation, at most 10. */
+      attachments?: string[];
+    },
   ) => Promise<Message>;
   /**
    * Replies in a thread (`POST .../conversations/{id}/messages/{rootId}/replies`); the first reply creates the thread.
@@ -433,7 +494,13 @@ export interface MessagingApi {
     orgId: string,
     conversationId: string,
     rootId: string,
-    input: { clientMessageId: string; text: string; blocks?: Block[]; alsoSendToChannel?: boolean },
+    input: {
+      clientMessageId: string;
+      text: string;
+      blocks?: Block[];
+      alsoSendToChannel?: boolean;
+      attachments?: string[];
+    },
   ) => Promise<SentReply>;
   /** The threads the person follows, newest reply first (`GET .../threads`); `unread`: only those with unread replies. */
   listFollowedThreads: (
@@ -549,6 +616,8 @@ export function createMessagingApi(
     saved: createSavedApi(org, getAccessToken, readMessage),
     scheduled: createScheduledApi(org, getAccessToken),
     polls: createPollsApi(org, getAccessToken, readMessage),
+    files: createFilesApi(org, getAccessToken, allowLoopbackHttp),
+    planLimits: createPlanLimitsApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (options?.archived) query.set('archived', 'true');
@@ -650,28 +719,38 @@ export function createMessagingApi(
           before: number | null;
           after: number | null;
           epoch: string;
+          historyBoundary?: HistoryBoundary;
+          historyBoundaryReached?: boolean;
         }>(url(), getAccessToken, { signal });
         return {
           messages: raw.items.map(readMessage),
           next: raw.before,
           epoch: raw.epoch,
           newest: raw.after === null,
+          ...boundaryOf(raw),
         };
       }
 
       if (cursor && 'before' in cursor) query.set('before', String(cursor.before));
       if (cursor && 'after' in cursor) query.set('after', String(cursor.after));
       if (cursor?.epoch !== undefined) query.set('epoch', cursor.epoch);
-      const raw = await requestJson<{ items: WireMessage[]; next: number | null; epoch?: string }>(
-        url(),
-        getAccessToken,
-        { signal },
-      );
+      const raw = await requestJson<{
+        items: WireMessage[];
+        next: number | null;
+        epoch?: string;
+        historyBoundary?: HistoryBoundary;
+        historyBoundaryReached?: boolean;
+      }>(url(), getAccessToken, { signal });
       // The answer's epoch is the one of its seqs: the cursors that continue from the page carry it, so a restore
       // between two reads is noticed by the server (`409 messaging.resync_required`).
       const answered = raw.epoch ?? cursor?.epoch;
       const epoch = answered === undefined ? {} : { epoch: answered };
-      const page: MessagePage = { messages: raw.items.map(readMessage), next: raw.next, ...epoch };
+      const page: MessagePage = {
+        messages: raw.items.map(readMessage),
+        next: raw.next,
+        ...epoch,
+        ...boundaryOf(raw),
+      };
       if (!(cursor && 'after' in cursor)) return page;
       // `after` answers oldest first and its `next` points forward. Pages are kept newest first and a refetch rebuilds
       // the pages below the first one with `before={next}`, so `next` is made the cursor of the page below this one:
@@ -683,6 +762,7 @@ export function createMessagingApi(
         next: newestFirst.at(-1)?.seq ?? null,
         newest: raw.next === null,
         ...epoch,
+        ...boundaryOf(raw),
       };
     },
     listChanged: async (orgId, conversationId, changedAfter, epoch, signal) => {

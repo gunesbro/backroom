@@ -6,6 +6,7 @@ import { advanceOwnPosition } from './read-state';
 import { messagesKey } from './queries';
 import type { Message, MessageQuote, MessagingApi } from './api';
 import type { Block } from './rich-text/blocks';
+import type { Attachment } from './attachments/types';
 
 /**
  * A message the person sent that is not in a fetched page yet. `confirmed` ones have the server's message and stay
@@ -17,6 +18,8 @@ export type PendingMessage = {
   text: string;
   /** The rich text blocks, when the message was written in the rich text composer. */
   blocks?: Block[] | undefined;
+  /** The ready files the message carries (Phase 2 step 22); the send names their ids, and a retry names the same ones. */
+  attachments?: Attachment[] | undefined;
   /** The quote of the message this one replies to, as it was when the person sent it (drawn until the server answers). */
   replyTo?: MessageQuote | undefined;
   createdAt: string;
@@ -102,6 +105,9 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
             clientMessageId: pending.clientMessageId,
             text: pending.text,
             ...(pending.blocks ? { blocks: pending.blocks } : {}),
+            ...(pending.attachments?.length
+              ? { attachments: pending.attachments.map((file) => file.fileId) }
+              : {}),
             ...(alsoSendToChannel ? { alsoSendToChannel: true } : {}),
           });
           const threadKey = messagesKey(orgId, sent.threadId);
@@ -133,6 +139,9 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
           text: pending.text,
           ...(pending.blocks ? { blocks: pending.blocks } : {}),
           ...(pending.replyTo ? { replyToMessageId: pending.replyTo.messageId } : {}),
+          ...(pending.attachments?.length
+            ? { attachments: pending.attachments.map((file) => file.fileId) }
+            : {}),
         });
         // A fetch that started before the answer could return a page without the message and overwrite it.
         await queryClient.cancelQueries({ queryKey: messagesKey(orgId, channelId) });
@@ -168,12 +177,19 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
 
   /** `text` is already normalized (the plain text derived from `blocks`, when there are blocks). */
   const send = useCallback(
-    (channelId: string, text: string, blocks?: Block[], replyTo?: MessageQuote) => {
+    (
+      channelId: string,
+      text: string,
+      blocks?: Block[],
+      replyTo?: MessageQuote,
+      attachments?: Attachment[],
+    ) => {
       const known = replyTo !== undefined && deletedOriginals.current.has(replyTo.messageId);
       const pending: PendingMessage = {
         clientMessageId: crypto.randomUUID(),
         text,
         blocks,
+        attachments: attachments?.length ? attachments : undefined,
         replyTo: known ? deletedQuote(replyTo.messageId) : replyTo,
         createdAt: new Date().toISOString(),
         status: 'sending',
@@ -195,11 +211,13 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
       text: string,
       blocks: Block[] | undefined,
       alsoSendToChannel: boolean,
+      attachments?: Attachment[],
     ) => {
       const pending: PendingMessage = {
         clientMessageId: crypto.randomUUID(),
         text,
         blocks,
+        attachments: attachments?.length ? attachments : undefined,
         createdAt: new Date().toISOString(),
         status: 'sending',
         thread: { conversationId, rootId, alsoSendToChannel },
@@ -220,9 +238,17 @@ export function usePendingMessages(api: MessagingApi, orgId: string) {
 
   const discard = useCallback(
     (channelId: string, clientMessageId: string) => {
+      // A message that was refused or given up keeps no files: the uploads were never attached, so they are deleted now
+      // (best effort; the server also deletes unattached uploads after a day).
+      const dropped = latest.current[channelId]?.find((item) => item.clientMessageId === clientMessageId);
+      const files = api.files;
+      if (dropped?.status === 'failed' && files) {
+        for (const file of dropped.attachments ?? [])
+          void files.remove(orgId, file.fileId).catch(() => undefined);
+      }
       update(channelId, (list) => list.filter((item) => item.clientMessageId !== clientMessageId));
     },
-    [update],
+    [api, orgId, update],
   );
 
   /** Drops confirmed messages that a fetched page now contains. */

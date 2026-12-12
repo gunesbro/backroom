@@ -21,6 +21,15 @@ export type LiveBroadcast = {
  * (`originalMessageId` and the fields next to it) only for a public-channel source, and clients read a private source's
  * message again over HTTP to get the link.
  */
+/** A file a message carries (Phase 2 step 22). `hasThumbnail` is false until thumbnails exist. */
+export type LiveAttachment = {
+  fileId: string;
+  name: string;
+  size: number;
+  kind: string;
+  hasThumbnail: boolean;
+};
+
 export type LiveForward = {
   originalMessageId?: string | null | undefined;
   originalConversationId?: string | null | undefined;
@@ -32,6 +41,8 @@ export type LiveForward = {
   text?: string | null | undefined;
   deleted: boolean;
   createdAt?: string | null | undefined;
+  /** The original's files (none when it is deleted or hidden by the plan). */
+  attachments?: LiveAttachment[] | null | undefined;
 };
 
 export type LiveMessage = {
@@ -55,6 +66,8 @@ export type LiveMessage = {
   forward?: LiveForward | null | undefined;
   /** The note of a forwarded copy. */
   noteBlocks?: unknown;
+  /** The message's files in attach order; present (also empty) when the server has attachments on. */
+  attachments?: LiveAttachment[] | null | undefined;
 };
 
 /**
@@ -87,6 +100,12 @@ export type ThreadSummaryChanged = {
   changeSeq: number;
   epoch: string;
 };
+
+/** To the uploader's own account group: the scan of an uploaded file finished clean (`status` `ready`). */
+export type FileReady = { orgId: string; accountId: string; fileId: string; status: string; kind: string };
+
+/** To the uploader's own account group: the scan found malware or could not be completed (`reason`); never the name. */
+export type FileRejected = { orgId: string; accountId?: string; fileId: string; reason: string };
 
 export type ChannelCreated = { orgId: string; channel: { id: string; name: string; createdAt: string } };
 export type SessionRevoked = { reason: string };
@@ -129,6 +148,8 @@ export type MessageEdited = {
   forward?: LiveForward | null | undefined;
   /** The copy's own note, when it has one. */
   noteBlocks?: unknown;
+  /** The new list of files (Phase 2 step 22): present means the whole new list (`[]` none), absent means unchanged. */
+  attachments?: LiveAttachment[] | null | undefined;
   /** Set when the message is a reply in a thread: `conversationId` is then the thread's parent, and the numbers the thread's. */
   threadId?: string | null | undefined;
 };
@@ -279,6 +300,16 @@ export type PollChanged = {
   epoch: string;
 };
 
+/**
+ * The organization's visible history limit changed (docs/contracts/phase-2.md, "Server details (step 20, limit
+ * settings)"). `visibleFrom` is the first moment whose messages are visible when the event was handled (null: unlimited).
+ * It is only a signal: clients sync after a random delay of 0 to 30 seconds, and the sync carries the boundary.
+ */
+export type HistoryBoundaryChanged = {
+  orgId: string;
+  visibleFrom: string | null;
+};
+
 export type RealtimeEvents = {
   'MessagePosted.v2': MessagePostedV2;
   ThreadSummaryChanged: ThreadSummaryChanged;
@@ -299,7 +330,10 @@ export type RealtimeEvents = {
   SavedChanged: SavedChanged;
   ScheduledChanged: ScheduledChanged;
   PollChanged: PollChanged;
+  HistoryBoundaryChanged: HistoryBoundaryChanged;
   UserTyping: UserTyping;
+  FileReady: FileReady;
+  FileRejected: FileRejected;
 };
 
 export type RealtimeEventName = keyof RealtimeEvents;
@@ -324,7 +358,10 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'SavedChanged',
   'ScheduledChanged',
   'PollChanged',
+  'HistoryBoundaryChanged',
   'UserTyping',
+  'FileReady',
+  'FileRejected',
 ];
 
 /** What a client reports about its person's input; the server takes one report per 10 s per connection. */

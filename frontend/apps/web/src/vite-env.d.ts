@@ -19,6 +19,8 @@ interface ImportMetaEnv {
   readonly VITE_THREADS_ENABLED?: string;
   readonly VITE_SCHEDULED_ENABLED?: string;
   readonly VITE_POLLS_ENABLED?: string;
+  readonly VITE_ATTACHMENTS_ENABLED?: string;
+  readonly VITE_PLAN_LIMITS_ENABLED?: string;
   readonly VITE_SIDEBAR_PREFS_ENABLED?: string;
   readonly VITE_DMS_ENABLED?: string;
   readonly VITE_SYNC_ENABLED?: string;

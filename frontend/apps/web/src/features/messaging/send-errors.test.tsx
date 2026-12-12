@@ -16,6 +16,7 @@ describe('refusalKey', () => {
     ['messaging.mention_invalid', 'group_mentions_unavailable', 'errorGroupMention'],
     ['messaging.mention_invalid', 'mention.account_id', 'errorMention'],
     ['messaging.mention_limit', undefined, 'errorMentionLimit'],
+    ['messaging.attachment_invalid', 'attachments.files', 'errorAttachments'],
   ])('RefusalKey_When%s_%s_Returns%s', (code, reason, expected) => {
     expect(refusalKey(code, reason)).toBe(expected);
   });

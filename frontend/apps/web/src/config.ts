@@ -119,6 +119,18 @@ export const config = {
    * message shows its question as plain text and no poll route is called. On in development.
    */
   pollsEnabled: import.meta.env.VITE_POLLS_ENABLED === 'true',
+  /**
+   * Attachments (Phase 2 step 22), with the cells' `Features:Attachments` and `Features:Files`: the composer's attach button,
+   * drag and drop and paste, the upload calls, the files of a message and their download and delete. Off: nothing of it
+   * is drawn or called, and a message shows no files. On in development.
+   */
+  attachmentsEnabled: import.meta.env.VITE_ATTACHMENTS_ENABLED === 'true',
+  /**
+   * Plan limits (Phase 2 step 20), with the cells' `Features:PlanLimits`: the notice at the boundary of the visible
+   * history, "Görünür mesaj yok" in the lists, the placeholders for hidden originals and roots, and the delayed sync on
+   * `HistoryBoundaryChanged`. Off: nothing of it is drawn or called. On in development.
+   */
+  planLimitsEnabled: import.meta.env.VITE_PLAN_LIMITS_ENABLED === 'true',
   /** The control plane's origin; empty means this origin (the development server proxies /api). */
   controlPlaneUrl: import.meta.env.VITE_CONTROL_PLANE_URL ?? '',
   /** Data regions offered for new organizations, comma-separated region ids. */

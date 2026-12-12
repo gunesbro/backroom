@@ -94,10 +94,17 @@ import { cancelListRefresh } from './read-state';
 import { cancelAllDmsRefresh } from './all-dms/list';
 import { useMessageSaving } from './saved/use-message-saving';
 import type { SavedItem } from './saved/types';
+import { floorOf } from './plan-limits/floors';
+import { HistoryBoundaryNotice } from './plan-limits/history-boundary-notice';
+import { useVisibleHistoryDays } from './plan-limits/use-plan-limits';
 import { PollsContext, PollsOnContext, type PollsContextValue } from './polls/polls-context';
+import { AttachmentsContext } from './attachments/attachments-context';
+import { attachmentMessages } from './attachments/attachments-messages';
+import { textOrFiles } from './attachments/file-summary';
+import { useAttachmentsContextValue, useComposerAttachments } from './attachments/use-attachments-wiring';
 import { useComposerPolls } from './polls/use-composer-polls';
 import { useComposerSchedule } from './scheduled/use-composer-schedule';
-import { cancelThreadsRefresh, knownThreadPosition, useThreadsMarker } from './threads-list';
+import { cancelThreadsRefresh, knownThreadPosition, useIsRootHidden, useThreadsMarker } from './threads-list';
 import { turkishSince } from './text';
 import { UnreadBanner } from './unread-banner';
 import { useFirstUnread } from './use-first-unread';
@@ -986,6 +993,12 @@ function ChannelView({
   const t = useTranslate(messages);
   const { user } = useAuth();
   const query = useChannelMessages(api, orgId, channel.id);
+  // Plan limits (step 20): the oldest page ends at the boundary of the visible history, so say why nothing older shows.
+  const atBoundary =
+    config.planLimitsEnabled &&
+    !query.hasNextPage &&
+    query.data?.pages.at(-1)?.historyBoundaryReached === true;
+  const visibleDays = useVisibleHistoryDays(api, orgId, atBoundary);
   // A window in the history (after a jump to a message, or reading far back): no live messages, no unsent rows.
   const { detached } = query;
   // Names of the organization's members, loaded page by page only while an author on screen is unknown.
@@ -1642,9 +1655,10 @@ function ChannelView({
     onReplyTargetChange(channel.id, undefined);
     setFocusRequest((count) => count + 1);
   }, [onReplyTargetChange, channel.id]);
+  const ta = useTranslate(attachmentMessages);
   const replyBar = activeReply && {
     name: activeReply.authorAccountId === ownAccountId ? user.name : authorName(activeReply.authorAccountId),
-    text: truncateQuote(activeReply.text),
+    text: truncateQuote(textOrFiles(activeReply, activeReply.text, ta)),
   };
   // Scheduling what the composer holds (Phase 2 step 18), and the warning when a DM's people are outside working hours.
   const clearReplyTarget = useCallback(() => {
@@ -1659,6 +1673,9 @@ function ChannelView({
         : null,
     [api.polls, orgId, channel.id, ownAccountId, nameOf],
   );
+  // Attachments (Phase 2 step 22): the composer's attach button and the files of the messages in the list.
+  const attachmentsValue = useAttachmentsContextValue(api, orgId, ownAccountId);
+  const composerAttachments = useComposerAttachments(api, orgId, channel.id);
   const { schedule: composerSchedule, banner: offHoursBanner } = useComposerSchedule({
     api,
     orgId,
@@ -1677,6 +1694,8 @@ function ChannelView({
     threadId?: string;
     root?: Message;
     focusId?: string;
+    /** Plan limits (step 20): the root is outside the visible history (a read of it answered 404). */
+    rootHidden?: boolean;
   }>();
   /** The message whose summary (or row) takes the focus back when the panel closes. */
   const threadOpener = useRef<string>(undefined);
@@ -1717,7 +1736,7 @@ function ChannelView({
     () => (threadsAvailable ? { open: openThread, openThread: openThreadById } : undefined),
     [threadsAvailable, openThread, openThreadById],
   );
-  const threadRoot =
+  const rawThreadRoot =
     thread &&
     (confirmed.find((message) =>
       thread.rootId !== undefined
@@ -1725,6 +1744,16 @@ function ChannelView({
         : message.thread?.threadId === thread.threadId,
     ) ??
       thread.root);
+  // The plan hides the root now (the boundary moved): neither the list nor the panel's own copy may show it.
+  const rootFloor = config.planLimitsEnabled ? floorOf(orgId, channel.id) : 0;
+  const rootNowHidden = rawThreadRoot !== undefined && rawThreadRoot.seq < rootFloor;
+  const threadRoot = rootNowHidden ? undefined : rawThreadRoot;
+  if (rootNowHidden && thread?.root) {
+    // The panel's own copy of the root goes too (adjusted while rendering, as React allows for the component's own state).
+    const next = { ...thread, rootHidden: true };
+    delete next.root;
+    setThread(next);
+  }
   const threadId = threadRoot?.thread?.threadId ?? thread?.threadId;
   // A root that is not loaded (a reference row far from it) is read with the window around it, once.
   const missingRootId = thread && !threadRoot ? thread.rootId : undefined;
@@ -1738,12 +1767,21 @@ function ChannelView({
         if (found)
           setThread((current) => (current?.rootId === missingRootId ? { ...current, root: found } : current));
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        // The plan hides the root: the panel shows its placeholder instead of "not loaded".
+        if (config.planLimitsEnabled && error instanceof ApiError && error.status === 404) {
+          setThread((current) =>
+            current?.rootId === missingRootId ? { ...current, rootHidden: true } : current,
+          );
+        }
+      });
     return () => {
       controller.abort();
     };
   }, [missingRootId, api, orgId, channel.id]);
   const shownThread = threadsAvailable && thread !== undefined ? thread : undefined;
+  // A followed thread whose root the plan hides says so in the list the person opened it from.
+  const knownRootHidden = useIsRootHidden(orgId, threadId);
   // The workspace catches the open thread up with the channel after a reconnect.
   useEffect(() => {
     onThreadChange(shownThread ? threadId : undefined);
@@ -2006,6 +2044,10 @@ function ChannelView({
             conversationId={channel.id}
             channelName={name}
             root={threadRoot}
+            rootHidden={
+              config.planLimitsEnabled &&
+              (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
+            }
             threadId={threadId}
             pending={pending}
             authorName={authorName}
@@ -2014,7 +2056,13 @@ function ChannelView({
             ownName={user.name}
             locale={locale}
             readOn={readOn}
-            canReply={composerShown}
+            canReply={
+              composerShown &&
+              !(
+                config.planLimitsEnabled &&
+                (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
+              )
+            }
             initialPosition={initialThreadPosition}
             followOverride={threadId === undefined ? undefined : followChoices[threadId]}
             onFollowingChange={changeFollowing}
@@ -2059,52 +2107,55 @@ function ChannelView({
           {rows.length === 0 && (
             <p className="ph-muted bm-empty">{t(isDirect ? 'emptyDm' : 'emptyChannel')}</p>
           )}
-          <PollsOnContext.Provider value={pollsValue !== null}>
-            <PollsContext.Provider value={pollsValue}>
-              <MessageList
-                channelName={name}
-                rows={rows}
-                hasEarlier={query.hasNextPage}
-                loadingEarlier={query.isFetchingNextPage}
-                onLoadEarlier={loadEarlier}
-                hasNewer={query.hasPreviousPage}
-                loadingNewer={query.isFetchingPreviousPage}
-                onLoadNewer={loadNewer}
-                authorName={authorName}
-                mentionName={mentionName}
-                ownAccountId={ownAccountId}
-                ownName={user.name}
-                locale={locale}
-                onRetry={retry}
-                onDiscard={discard}
-                onJoin={join}
-                editing={editing}
-                editingId={activeEditingId}
-                onReply={replyEnabled ? startReply : undefined}
-                reacting={reacting}
-                pinning={pinning}
-                saving={messageSaving}
-                threading={threading}
-                forwarding={forwarding}
-                onViewed={readOn ? viewed : undefined}
-                newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
-                onMarkUnread={readOn ? markUnread : undefined}
-                seenLine={seenLine}
-                detached={detached}
-                onJumpToLatest={jumpToLatest}
-                onJumpUnloaded={
-                  config.messageReplyEnabled ||
-                  config.messagePinsEnabled ||
-                  config.forwardingEnabled ||
-                  readOn
-                    ? jumpUnloaded
-                    : undefined
-                }
-                quotesJumpUnloaded={config.messageReplyEnabled}
-                ref={listRef}
-              />
-            </PollsContext.Provider>
-          </PollsOnContext.Provider>
+          <AttachmentsContext.Provider value={attachmentsValue}>
+            <PollsOnContext.Provider value={pollsValue !== null}>
+              <PollsContext.Provider value={pollsValue}>
+                <MessageList
+                  channelName={name}
+                  rows={rows}
+                  hasEarlier={query.hasNextPage}
+                  loadingEarlier={query.isFetchingNextPage}
+                  historyNotice={atBoundary ? <HistoryBoundaryNotice days={visibleDays} /> : undefined}
+                  onLoadEarlier={loadEarlier}
+                  hasNewer={query.hasPreviousPage}
+                  loadingNewer={query.isFetchingPreviousPage}
+                  onLoadNewer={loadNewer}
+                  authorName={authorName}
+                  mentionName={mentionName}
+                  ownAccountId={ownAccountId}
+                  ownName={user.name}
+                  locale={locale}
+                  onRetry={retry}
+                  onDiscard={discard}
+                  onJoin={join}
+                  editing={editing}
+                  editingId={activeEditingId}
+                  onReply={replyEnabled ? startReply : undefined}
+                  reacting={reacting}
+                  pinning={pinning}
+                  saving={messageSaving}
+                  threading={threading}
+                  forwarding={forwarding}
+                  onViewed={readOn ? viewed : undefined}
+                  newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
+                  onMarkUnread={readOn ? markUnread : undefined}
+                  seenLine={seenLine}
+                  detached={detached}
+                  onJumpToLatest={jumpToLatest}
+                  onJumpUnloaded={
+                    config.messageReplyEnabled ||
+                    config.messagePinsEnabled ||
+                    config.forwardingEnabled ||
+                    readOn
+                      ? jumpUnloaded
+                      : undefined
+                  }
+                  quotesJumpUnloaded={config.messageReplyEnabled}
+                  ref={listRef}
+                />
+              </PollsContext.Provider>
+            </PollsOnContext.Provider>
+          </AttachmentsContext.Provider>
           {/* Always in the page, so a screen reader hears the text when it appears. */}
           <p className="bm-jump-notice" role="status">
             {jumpNotice && (
@@ -2199,6 +2250,7 @@ function ChannelView({
           <Composer
             schedule={composerSchedule}
             polls={composerPolls}
+            attachments={composerAttachments}
             onTyping={notifyTyping}
             focusOnMount={joinedFromBar}
             channelName={name}
@@ -2209,7 +2261,7 @@ function ChannelView({
             reply={replyBar}
             onCancelReply={cancelReply}
             ref={composerRef}
-            onSend={(text, blocks) => {
+            onSend={(text, blocks, files) => {
               pending.send(
                 channel.id,
                 text,
@@ -2218,8 +2270,9 @@ function ChannelView({
                   messageId: activeReply.id,
                   deleted: false,
                   authorAccountId: activeReply.authorAccountId,
-                  text: truncateQuote(activeReply.text),
+                  text: truncateQuote(textOrFiles(activeReply, activeReply.text, ta)),
                 },
+                files,
               );
               if (activeReply) onReplyTargetChange(channel.id, undefined);
               // The new message goes after the newest ones: a window in the history makes way for them.

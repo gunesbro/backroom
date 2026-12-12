@@ -32,7 +32,15 @@ export const scopeOf = (cellId: string, orgId: string) => `${cellId}/${orgId}`;
 export type CachedList = { conversations: Channel[]; complete: boolean; epoch?: string | undefined };
 
 /** What is known of one conversation: its numbers at the last sync, and the change number its cached messages are current to. */
-export type ConversationMeta = { changeSeq: number; lastMessageSeq: number; synced?: number | undefined };
+export type ConversationMeta = {
+  changeSeq: number;
+  lastMessageSeq: number;
+  synced?: number | undefined;
+  /** Plan limits (step 20): the lowest seq the plan shows, as the last sync carried it; missing without a limit. */
+  boundarySeq?: number | undefined;
+  /** Plan limits: whether a cached message quotes or copies another (a boundary move may make it show a hidden one); missing: not known. */
+  links?: boolean | undefined;
+};
 export type MetaMap = Record<string, ConversationMeta>;
 
 const LIST_KEY = 'list';
@@ -83,6 +91,8 @@ export async function readMeta(store: SyncStore, scope: string): Promise<MetaMap
       changeSeq: entry.changeSeq,
       lastMessageSeq: entry.lastMessageSeq,
       ...(typeof entry.synced === 'number' ? { synced: entry.synced } : {}),
+      ...(typeof entry.boundarySeq === 'number' ? { boundarySeq: entry.boundarySeq } : {}),
+      ...(typeof entry.links === 'boolean' ? { links: entry.links } : {}),
     };
   }
 
