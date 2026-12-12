@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { hasFormatting } from '../rich-text/blocks';
-import { longTextFile, longTextFileName } from './long-text';
+import { hasLostStyles, type Block } from '../rich-text/blocks';
+import { blocksToFileText, longTextFile, longTextFileName } from './long-text';
 
 /** The server's rules for a display name (FileName.TryNormalize), as a check on what the client produces. */
 function serverAccepts(name: string): boolean {
@@ -124,16 +124,92 @@ describe('longTextFile', () => {
   });
 });
 
-describe('hasFormatting', () => {
-  it('HasFormatting_PlainParagraphs_IsFalse', () => {
-    expect(hasFormatting([{ type: 'paragraph', children: [{ type: 'text', text: 'a' }] }])).toBe(false);
+const run = (
+  text: string,
+  ...marks: ({ type: 'bold' | 'italic' | 'strike' | 'code' } | { type: 'link'; href: string })[]
+) => ({
+  type: 'text' as const,
+  text,
+  ...(marks.length > 0 ? { marks } : {}),
+});
+
+describe('blocksToFileText', () => {
+  it('FileText_Link_WritesTextAndAddress', () => {
+    const blocks: Block[] = [
+      {
+        type: 'paragraph',
+        children: [run('see '), run('the docs', { type: 'link', href: 'https://example.test/docs' })],
+      },
+    ];
+    expect(blocksToFileText(blocks)).toBe('see the docs (https://example.test/docs)');
   });
 
-  it('HasFormatting_ListsQuotesAndMarks_IsTrue', () => {
-    expect(hasFormatting([{ type: 'quote', children: [{ type: 'text', text: 'a' }] }])).toBe(true);
+  it('FileText_LinkWhoseTextIsTheAddress_WritesTheAddressOnce', () => {
+    const blocks: Block[] = [
+      {
+        type: 'paragraph',
+        children: [
+          run('https://example.test', { type: 'link', href: 'https://example.test/' }),
+          run(' '),
+          run('a@example.test', { type: 'link', href: 'mailto:a@example.test' }),
+          run(' '),
+          run('mail me', { type: 'link', href: 'mailto:a@example.test' }),
+        ],
+      },
+    ];
+    expect(blocksToFileText(blocks)).toBe(
+      'https://example.test a@example.test mail me (mailto:a@example.test)',
+    );
+  });
+
+  it('FileText_ListsQuotesAndCode_KeepTheirMarkers', () => {
+    const blocks: Block[] = [
+      {
+        type: 'bulleted_list',
+        children: [
+          { type: 'list_item', children: [run('a')] },
+          { type: 'list_item', children: [run('b')] },
+        ],
+      },
+      {
+        type: 'numbered_list',
+        children: [
+          { type: 'list_item', children: [run('x')] },
+          { type: 'list_item', children: [run('y')] },
+        ],
+      },
+      { type: 'quote', children: [run('line one\nline two')] },
+      { type: 'code_block', children: [run('const a = 1;\n  b();')] },
+      {
+        type: 'paragraph',
+        children: [run('use '), run('npm', { type: 'code' }), run(' now', { type: 'bold' })],
+      },
+    ];
+    expect(blocksToFileText(blocks)).toBe(
+      '- a\n- b\n1. x\n2. y\n> line one\n> line two\n```\nconst a = 1;\n  b();\n```\nuse `npm` now',
+    );
+  });
+});
+
+describe('hasLostStyles', () => {
+  it('HasLostStyles_PlainLinksListsAndCode_IsFalse', () => {
     expect(
-      hasFormatting([
-        { type: 'paragraph', children: [{ type: 'text', text: 'a', marks: [{ type: 'bold' }] }] },
+      hasLostStyles([
+        { type: 'paragraph', children: [run('a', { type: 'link', href: 'https://example.test/' })] },
+        { type: 'bulleted_list', children: [{ type: 'list_item', children: [run('a', { type: 'code' })] }] },
+      ]),
+    ).toBe(false);
+  });
+
+  it('HasLostStyles_BoldItalicStrikeAlsoInLists_IsTrue', () => {
+    expect(hasLostStyles([{ type: 'paragraph', children: [run('a', { type: 'bold' })] }])).toBe(true);
+    expect(hasLostStyles([{ type: 'quote', children: [run('a', { type: 'strike' })] }])).toBe(true);
+    expect(
+      hasLostStyles([
+        {
+          type: 'numbered_list',
+          children: [{ type: 'list_item', children: [run('a', { type: 'italic' })] }],
+        },
       ]),
     ).toBe(true);
   });

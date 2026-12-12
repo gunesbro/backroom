@@ -4,17 +4,17 @@ import { attachmentMessages } from './attachments-messages';
 import './attachments.css';
 
 /**
- * The offer above the composer's toolbar when the text is over the limit: send it as a `.txt` file instead. Loaded only
- * then. The person decides; nothing happens until the button is pressed.
+ * The offer above the composer's toolbar when the text is over the limit: attach it as a `.txt` file instead. The
+ * person decides; nothing happens until the button is pressed.
  */
-export function LongTextOffer({ formatted, onAccept }: { formatted: boolean; onAccept: () => void }) {
+export function LongTextOffer({ lostStyles, onAccept }: { lostStyles: boolean; onAccept: () => void }) {
   const t = useTranslate(attachmentMessages);
   const textId = useId();
   return (
     <div className="bm-longtext" role="group" aria-labelledby={textId}>
       <p id={textId} className="bm-longtext__text">
         {t('longTextOffer')}
-        {formatted ? ` ${t('longTextPlain')}` : ''}
+        {lostStyles ? ` ${t('longTextPlain')}` : ''}
       </p>
       <button type="button" className="bm-file__button" onClick={onAccept}>
         {t('longTextButton')}

@@ -141,12 +141,14 @@ export function blocksToText(blocks: readonly Block[]): string {
   return normalizeMessageText(lines.join('\n'));
 }
 
-/** Whether the blocks hold anything a plain text file cannot keep: a block other than a paragraph, or a mark (bold, link, code). */
-export function hasFormatting(blocks: readonly Block[]): boolean {
-  return blocks.some(
-    (block) =>
-      block.type !== 'paragraph' ||
-      block.children.some((run) => run.marks !== undefined && run.marks.length > 0),
+/** Whether the blocks hold bold, italic or strikethrough, which the text file of a long message does not keep. */
+export function hasLostStyles(blocks: readonly Block[]): boolean {
+  const lost = (runs: readonly TextNode[]) =>
+    runs.some((run) => run.marks?.some((mark) => ['bold', 'italic', 'strike'].includes(mark.type)) === true);
+  return blocks.some((block) =>
+    block.type === 'bulleted_list' || block.type === 'numbered_list'
+      ? block.children.some((item) => lost(item.children))
+      : lost(block.children),
   );
 }
 

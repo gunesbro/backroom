@@ -24,7 +24,7 @@ import {
   blocksJsonBytes,
   blocksToText,
   distinctWebLinks,
-  hasFormatting,
+  hasLostStyles,
   type Block,
 } from './rich-text/blocks';
 import type { RichFieldHandle, RichValue } from './rich-text/rich-field';
@@ -38,6 +38,8 @@ import { scheduledMessages } from './scheduled/scheduled-messages';
 import { toSendAt } from './scheduled/times';
 import { whenText } from './scheduled/when-text';
 import { MAX_FILE_BYTES } from './attachments/format';
+import { blocksToFileText, longTextFile } from './attachments/long-text';
+import { LongTextNote, LongTextOffer } from './attachments/long-text-offer';
 import { COUNTER_FROM_REMAINING, MAX_MESSAGE_LENGTH, normalizeMessageText } from './text';
 
 type SoonKey =
@@ -62,14 +64,6 @@ const PollMenu = lazy(() => import('./polls/poll-menu').then(({ PollMenu: menu }
 /** The tray of files (their rows, states and texts) loads only when a file was chosen. */
 const AttachmentTray = lazy(() =>
   import('./attachments/attachment-tray').then(({ AttachmentTray: tray }) => ({ default: tray })),
-);
-
-/** The offer to send a long text as a file, and the note after it; they load only when the text is over the limit. */
-const LongTextOffer = lazy(() =>
-  import('./attachments/long-text-offer').then(({ LongTextOffer: offer }) => ({ default: offer })),
-);
-const LongTextNote = lazy(() =>
-  import('./attachments/long-text-offer').then(({ LongTextNote: note }) => ({ default: note })),
 );
 
 /** What the composer set aside when the text became a file: it comes back if the file goes away unsent. */
@@ -203,6 +197,7 @@ export function Composer({
   const hintId = useId();
   const replyId = useId();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const richRef = useRef<RichFieldHandle>(null);
   useImperativeHandle(ref, () => ({
     focus: () => {
@@ -273,6 +268,7 @@ export function Composer({
     if (!canSend || scheduleRunning.current) return;
     setScheduleNote(undefined);
     // The file is sent: what was set aside is in it now.
+    settingAside.current = false;
     setSetAside(undefined);
     setRestoredAs(undefined);
     if (files.length > 0) onSend(text, rich ? blocks : undefined, [...files]);
@@ -337,25 +333,35 @@ export function Composer({
   };
 
   // The offer was accepted: the text becomes a file (named after its first words) and the field is emptied for a short message.
+  // Set at once: a second click before the next render must not attach the text again.
+  const settingAside = useRef(false);
   const sendAsFile = () => {
-    const source = text;
+    if (settingAside.current) return;
     const content = latestContent.current;
-    void import('./attachments/long-text').then(({ longTextFile }) => {
-      // Typing went on while the code loaded: the offer is for the text the person saw.
-      if (latestText.current !== source) return;
-      const file = longTextFile(source, locale, ta('longTextDefaultName'));
-      const [key] = uploads.add([file]);
-      // Refused (too many files, a name the server would not take): the text stays where it is, the tray says why.
-      if (key === undefined) return;
-      setSetAside({ key, name: file.name, value: content.value, blocks: content.blocks });
-      setRestoredAs(undefined);
-      clear();
-    });
+    const file = longTextFile(
+      rich ? blocksToFileText(content.blocks) : text,
+      locale,
+      ta('longTextDefaultName'),
+    );
+    const [key] = uploads.add([file]);
+    // Refused (no room left): the text stays where it is, the tray says why.
+    if (key === undefined) return;
+    settingAside.current = true;
+    setSetAside({ key, name: file.name, value: content.value, blocks: content.blocks });
+    setRestoredAs(undefined);
+    clear();
+  };
+
+  // Puts the caret back only where it was: not when the person went to another field meanwhile.
+  const focusHere = (focus: () => void) => {
+    const active = document.activeElement;
+    if (!active || active === document.body || formRef.current?.contains(active)) focus();
   };
 
   // The text comes back in front of whatever was typed meanwhile (the short message), so nothing is lost either way.
   const putTextBack = (aside: SetAside) => {
     const now = latestContent.current;
+    settingAside.current = false;
     setSetAside(undefined);
     if (rich) {
       const next = [...aside.blocks, ...now.blocks];
@@ -363,13 +369,13 @@ export function Composer({
       setBlocks(next);
       lastText.current = blocksToText(next);
       setRestoredAs(lastText.current);
-      richRef.current?.focus({ atEnd: true });
+      focusHere(() => richRef.current?.focus({ atEnd: true }));
     } else {
       const rest = normalizeMessageText(now.value);
       const next = rest === '' ? aside.value : `${aside.value}\n\n${rest}`;
       setValue(next);
       setRestoredAs(normalizeMessageText(next));
-      inputRef.current?.focus();
+      focusHere(() => inputRef.current?.focus());
     }
   };
   const putBackRef = useRef(putTextBack);
@@ -415,6 +421,7 @@ export function Composer({
   );
   return (
     <form
+      ref={formRef}
       className={[
         compact ? 'bm-composer bm-composer--compact' : 'bm-composer',
         dropping ? 'bm-composer--dropping' : '',
@@ -533,20 +540,14 @@ export function Composer({
           <AttachmentTray uploads={uploads} scheduleNote={schedule !== undefined} />
         </Suspense>
       )}
-      {offered && (
-        <Suspense fallback={null}>
-          <LongTextOffer formatted={rich && hasFormatting(blocks)} onAccept={sendAsFile} />
-        </Suspense>
-      )}
+      {offered && <LongTextOffer lostStyles={rich && hasLostStyles(blocks)} onAccept={sendAsFile} />}
       {setAside && (
-        <Suspense fallback={null}>
-          <LongTextNote
-            name={setAside.name}
-            onUndo={() => {
-              uploads.remove(setAside.key);
-            }}
-          />
-        </Suspense>
+        <LongTextNote
+          name={setAside.name}
+          onUndo={() => {
+            uploads.remove(setAside.key);
+          }}
+        />
       )}
       {attachments && (
         <p className="ph-visually-hidden" role="status">

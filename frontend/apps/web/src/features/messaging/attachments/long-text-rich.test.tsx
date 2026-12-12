@@ -81,7 +81,7 @@ beforeAll(async () => {
 afterEach(cleanup);
 
 const big = 'y'.repeat(4000);
-const offer = () => screen.findByRole('button', { name: 'Send as .txt file' });
+const offer = () => screen.findByRole('button', { name: 'Attach as .txt file' });
 
 describe('Rich composer long text', () => {
   it('SendAsFile_RichText_UploadsTheServersPlainTextOfTheBlocks', async () => {
@@ -94,8 +94,8 @@ describe('Rich composer long text', () => {
       expect(api.put).toHaveBeenCalled();
     });
     const sent = (api.put.mock.calls[0] as unknown as [unknown, Blob])[1];
-    expect(await sent.text()).toBe(blocksToText(blocks));
-    expect(await sent.text()).toBe(`Heading line\none\ntwo\n${big}`);
+    expect(await sent.text()).toBe(`Heading line\n- one\n- two\n${big}`);
+    expect(blocksToText(blocks)).not.toBe(await sent.text());
     await screen.findByText(/Ready/);
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -109,14 +109,47 @@ describe('Rich composer long text', () => {
     const { write } = await setup();
     write([para('bold start', [{ type: 'bold' }]), para(big)]);
     await offer();
-    expect(screen.getByRole('group', { name: /formatting is not kept/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole('group', { name: /bold, italic and strikethrough are not kept/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('SendAsFile_LinksQuotesAndCode_AreWrittenInTheFile', async () => {
+    const { write, api } = await setup();
+    write([
+      {
+        type: 'paragraph',
+        children: [
+          { type: 'text', text: 'docs', marks: [{ type: 'link', href: 'https://example.test/docs' }] },
+          { type: 'text', text: ' ' },
+          {
+            type: 'text',
+            text: 'https://example.test',
+            marks: [{ type: 'link', href: 'https://example.test/' }],
+          },
+        ],
+      },
+      { type: 'quote', children: [{ type: 'text', text: 'quoted' }] },
+      { type: 'code_block', children: [{ type: 'text', text: 'x = 1' }] },
+      para(big),
+    ]);
+    fireEvent.click(await offer());
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalled();
+    });
+    const sent = (api.put.mock.calls[0] as unknown as [unknown, Blob])[1];
+    expect(await sent.text()).toBe(
+      `docs (https://example.test/docs) https://example.test\n> quoted\n\`\`\`\nx = 1\n\`\`\`\n${big}`,
+    );
+    // Nothing the file cannot keep: the offer does not warn about styles.
+    expect(screen.queryByText(/are not kept/)).toBeNull();
   });
 
   it('Offer_WithPlainParagraphs_DoesNotMentionFormatting', async () => {
     const { write } = await setup();
     write([para(`${big}z`)]);
     await offer();
-    expect(screen.queryByText(/formatting is not kept/)).toBeNull();
+    expect(screen.queryByText(/bold, italic and strikethrough are not kept/)).toBeNull();
   });
 
   it('Undo_RichText_PutsTheBlocksBackWithTheirFormatting', async () => {
@@ -153,7 +186,7 @@ describe('Rich composer long text', () => {
     await waitFor(() => {
       expect(screen.getByText(/characters over the limit/)).toBeInTheDocument();
     });
-    expect(screen.queryByRole('button', { name: 'Send as .txt file' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Attach as .txt file' })).toBeNull();
   });
 
   it('Offer_RichComposer_HasNoAxeViolations', async () => {

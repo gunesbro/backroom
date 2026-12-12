@@ -55,21 +55,23 @@ const field = (name = 'Message #general') => screen.getByRole<HTMLTextAreaElemen
 const type = (value: string, name?: string) => {
   fireEvent.change(field(name), { target: { value } });
 };
-const offerButton = () => screen.queryByRole('button', { name: 'Send as .txt file' });
+const offerButton = () => screen.queryByRole('button', { name: 'Attach as .txt file' });
 
 afterEach(cleanup);
 
 describe('Composer long text', () => {
-  it('Offer_AtTheLimit_IsNotShown', () => {
+  it('Offer_AtTheLimit_IsNotShownAndOneOverIsShownAtOnce', () => {
     renderComposer(fakeFiles());
     type(longText(0));
     expect(offerButton()).toBeNull();
+    type(longText(1));
+    expect(offerButton()).toBeInTheDocument();
   });
 
   it('Offer_OneOverTheLimit_IsShown', async () => {
     renderComposer(fakeFiles());
     type(longText());
-    expect(await screen.findByRole('button', { name: 'Send as .txt file' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Attach as .txt file' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: /over 4,000 characters/ })).toBeInTheDocument();
   });
 
@@ -91,7 +93,7 @@ describe('Composer long text', () => {
   it('Offer_IsAnnouncedOnceNotOnEveryKeystroke', async () => {
     renderComposer(fakeFiles());
     type(longText());
-    await screen.findByRole('button', { name: 'Send as .txt file' });
+    await screen.findByRole('button', { name: 'Attach as .txt file' });
     const statuses = () =>
       screen.getAllByRole('status').filter((node) => /over 4,000 characters/.test(node.textContent));
     expect(statuses()).toHaveLength(1);
@@ -106,7 +108,7 @@ describe('Composer long text', () => {
     renderComposer(api);
     const text = longText();
     type(text);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
 
     await waitFor(() => {
       expect(api.start).toHaveBeenCalledTimes(1);
@@ -133,7 +135,7 @@ describe('Composer long text', () => {
     const api = fakeFiles();
     const { onSend } = renderComposer(api);
     type(longText());
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     await screen.findByText(/Ready/);
     type('The report, as promised');
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
@@ -152,7 +154,7 @@ describe('Composer long text', () => {
     const api = fakeFiles();
     const { onSend } = renderComposer(api);
     type(longText());
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     await screen.findByText(/Ready/);
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -164,7 +166,7 @@ describe('Composer long text', () => {
     renderComposer(api);
     const text = `  ${longText(50)}`;
     type(text);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     await screen.findByText(/Ready/);
     fireEvent.click(screen.getByRole('button', { name: 'Put the text back' }));
 
@@ -175,7 +177,7 @@ describe('Composer long text', () => {
     expect(api.remove).toHaveBeenCalledWith('org-1', 'file-1');
     expect(screen.queryByRole('button', { name: 'Put the text back' })).toBeNull();
     // Over the limit again, so the offer is back, and the status says the text is back.
-    expect(await screen.findByRole('button', { name: 'Send as .txt file' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Attach as .txt file' })).toBeInTheDocument();
     expect(
       screen
         .getAllByRole('status')
@@ -186,7 +188,7 @@ describe('Composer long text', () => {
   it('Undo_AnnouncesThatTheTextIsBack', async () => {
     renderComposer(fakeFiles());
     type(longText());
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     await screen.findByText(/Ready/);
     fireEvent.click(screen.getByRole('button', { name: 'Put the text back' }));
     await waitFor(() => {
@@ -207,7 +209,7 @@ describe('Composer long text', () => {
     renderComposer(fakeFiles());
     const text = longText(20);
     type(text);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     await screen.findByText(/Ready/);
     type('short note');
     fireEvent.click(screen.getByRole('button', { name: 'Put the text back' }));
@@ -221,7 +223,7 @@ describe('Composer long text', () => {
     renderComposer(api);
     const text = longText(10);
     type(text);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     await screen.findByText(/Ready/);
     fireEvent.click(screen.getByRole('button', { name: /^Remove / }));
     await waitFor(() => {
@@ -235,7 +237,7 @@ describe('Composer long text', () => {
     renderComposer(api);
     const text = longText(10);
     type(text);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     fireEvent.click(await screen.findByRole('button', { name: /^Cancel upload of / }));
     await waitFor(() => {
       expect(field().value).toBe(text);
@@ -247,7 +249,7 @@ describe('Composer long text', () => {
     renderComposer(api);
     const text = longText(10);
     type(text);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
 
     expect((await screen.findAllByText(/no storage space left/))[0]).toBeInTheDocument();
     expect(field().value).toBe('');
@@ -267,7 +269,7 @@ describe('Composer long text', () => {
     const api = fakeFiles({ put });
     const { onSend } = renderComposer(api);
     type(longText());
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     await screen.findByText(/Ready/, undefined, { timeout: 5000 });
     expect(screen.getByRole('button', { name: 'Put the text back' })).toBeInTheDocument();
@@ -275,12 +277,12 @@ describe('Composer long text', () => {
     expect(onSend).toHaveBeenCalledTimes(1);
   });
 
-  it('SendAsFile_WhenTheFileIsRefusedOnAdd_KeepsTheTextInTheField', async () => {
+  it('Offer_WhenTheTrayIsFull_IsNotShownAndTheTextStays', async () => {
     const api = fakeFiles();
     renderComposer(api);
     const text = longText();
     type(text);
-    // Ten files are already in the tray: there is no room, so there is no offer at all.
+    // Ten files are in the tray: there is no room for the text file, so there is no offer at all.
     const input = document.querySelector<HTMLInputElement>('input[type="file"]');
     const files = Array.from(
       { length: 10 },
@@ -293,23 +295,91 @@ describe('Composer long text', () => {
     expect(field().value).toBe(text);
   });
 
-  it('TextChangedWhileTheCodeLoads_IsNotReplaced', async () => {
+  it('SendAsFile_DoubleClick_AttachesTheTextOnce', async () => {
     const api = fakeFiles();
     renderComposer(api);
     type(longText());
-    const button = await screen.findByRole('button', { name: 'Send as .txt file' });
-    fireEvent.click(button);
-    type('typed right away');
-    await act(async () => {
-      await Promise.resolve();
+    const button = await screen.findByRole('button', { name: 'Attach as .txt file' });
+    act(() => {
+      button.click();
+      button.click();
     });
-    expect(field().value === 'typed right away' || field().value === '').toBe(true);
+    await screen.findByText(/Ready/);
+    expect(api.start).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+
+  it('SendAsFile_AfterUndo_CanBeDoneAgain', async () => {
+    const api = fakeFiles();
+    renderComposer(api);
+    type(longText());
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
+    await screen.findByText(/Ready/);
+    fireEvent.click(screen.getByRole('button', { name: 'Put the text back' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
+    await waitFor(() => {
+      expect(api.start).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('Unmount_AfterTheTextBecameAFile_DeletesTheUpload', async () => {
+    const api = fakeFiles();
+    const { unmount } = renderComposer(api);
+    type(longText());
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
+    await screen.findByText(/Ready/);
+    unmount();
+    await waitFor(() => {
+      expect(api.remove).toHaveBeenCalledWith('org-1', 'file-1');
+    });
+  });
+
+  it('Unmount_RightAfterTheClick_LeavesNoUploadRunning', async () => {
+    let signal: AbortSignal | undefined;
+    const api = fakeFiles({
+      put: vi.fn((_upload: StartedUpload, _file: Blob, abort?: AbortSignal) => {
+        signal = abort;
+        return new Promise<void>(() => undefined);
+      }),
+    });
+    const { unmount } = renderComposer(api);
+    type(longText());
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
+    await waitFor(() => {
+      expect(signal).toBeDefined();
+    });
+    unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('PuttingTheTextBack_WhenFocusIsInAnotherField_DoesNotTakeTheFocus', async () => {
+    const api = fakeFiles();
+    render(
+      <LocaleProvider>
+        <input aria-label="elsewhere" />
+        <Composer
+          channelName="general"
+          onSend={vi.fn()}
+          attachments={{ api, orgId: 'org-1', conversationId: 'c-1' }}
+        />
+      </LocaleProvider>,
+    );
+    type(longText());
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
+    await screen.findByText(/Ready/);
+    const other = screen.getByRole('textbox', { name: 'elsewhere' });
+    other.focus();
+    fireEvent.click(screen.getByRole('button', { name: /^Remove / }));
+    await waitFor(() => {
+      expect(field().value.length).toBeGreaterThan(LIMIT);
+    });
+    expect(other).toHaveFocus();
   });
 
   it('Offer_AfterConversion_IsNotMadeAgainForANewLongText', async () => {
     renderComposer(fakeFiles());
     type(longText());
-    fireEvent.click(await screen.findByRole('button', { name: 'Send as .txt file' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }));
     await screen.findByText(/Ready/);
     type(longText(30));
     expect(offerButton()).toBeNull();
@@ -319,7 +389,7 @@ describe('Composer long text', () => {
   it('Texts_InTurkish_UseTheSenForm', async () => {
     renderComposer(fakeFiles(), 'tr');
     type(longText(), '#general kanalına mesaj yaz');
-    fireEvent.click(await screen.findByRole('button', { name: '.txt dosyası olarak gönder' }));
+    fireEvent.click(await screen.findByRole('button', { name: '.txt dosyası olarak ekle' }));
     expect(await screen.findByRole('button', { name: 'Metni geri koy' })).toBeInTheDocument();
     expect(screen.getAllByText(/İstersen kısa bir mesaj yazıp gönderebilirsin/).length).toBeGreaterThan(0);
   });
@@ -328,7 +398,7 @@ describe('Composer long text', () => {
     const api = fakeFiles();
     renderComposer(api, 'tr');
     type(`İstanbul ıslak IŞIK ${'y'.repeat(LIMIT)}`, '#general kanalına mesaj yaz');
-    fireEvent.click(await screen.findByRole('button', { name: '.txt dosyası olarak gönder' }));
+    fireEvent.click(await screen.findByRole('button', { name: '.txt dosyası olarak ekle' }));
     await waitFor(() => {
       expect(api.start).toHaveBeenCalled();
     });
@@ -339,7 +409,7 @@ describe('Composer long text', () => {
   it('Offer_IsReachableByKeyboardAndHasNoAxeViolations', async () => {
     const { container } = renderComposer(fakeFiles());
     type(longText());
-    const button = await screen.findByRole('button', { name: 'Send as .txt file' });
+    const button = await screen.findByRole('button', { name: 'Attach as .txt file' });
     button.focus();
     expect(button).toHaveFocus();
     expect(button.tabIndex).toBe(0);
