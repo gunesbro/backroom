@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Backroom.BuildingBlocks.Infrastructure.Persistence;
 
 namespace Backroom.Modules.Files.Infrastructure.Migrations;
 
@@ -26,7 +27,9 @@ internal sealed class AddConversationFileIndexes : Migration
             SET LOCAL lock_timeout = '5s';
 
             ALTER TABLE files.files ADD COLUMN shared_at timestamptz;
-            UPDATE files.files SET shared_at = created_at WHERE status = 'attached';
+            """);
+        migrationBuilder.OrganizationDataSql(FilesDbContext.Schema, ["files"], "UPDATE files.files SET shared_at = created_at WHERE status = 'attached';");
+        migrationBuilder.Sql("""
             ALTER TABLE files.files ADD CONSTRAINT files_shared_check CHECK (status <> 'attached' OR shared_at IS NOT NULL);
 
             CREATE INDEX files_conversation_idx ON files.files (conversation_id, shared_at DESC, id DESC) WHERE status = 'attached';
