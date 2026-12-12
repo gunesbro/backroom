@@ -4,6 +4,7 @@ import { Avatar, Icon } from '@backroom/ui';
 import { config } from '@/config';
 import { useTranslate } from '@/shared/locale';
 import type { Forward, Message } from './api';
+import { planLimitsMessages } from './plan-limits/plan-limits-messages';
 import { messages, type MessageKey } from './messages';
 import { MessageBody } from './rich-text/message-blocks';
 
@@ -51,6 +52,7 @@ export function ForwardedContent({
   onGoToOriginal: (() => void) | undefined;
 }) {
   const t = useTranslate(messages);
+  const tp = useTranslate(planLimitsMessages);
   const labelId = useId();
   const kindId = useId();
   const note = message.text;
@@ -65,6 +67,16 @@ export function ForwardedContent({
     ) : (
       <p className="bm-text">{note}</p>
     );
+
+  // Plan limits (step 20): the original is outside the visible history. Nothing of it is drawn (the server sent none).
+  if (forward.hidden === true && config.planLimitsEnabled) {
+    return (
+      <>
+        {noteBody}
+        <p className="bm-forward bm-forward--deleted">{tp('hiddenByPlan')}</p>
+      </>
+    );
+  }
 
   if (forward.deleted) {
     return (

@@ -2,11 +2,13 @@ import { memo, useEffect, useId, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { formatMessageTime, type Locale } from '@backroom/i18n';
 import { Alert, Button, Icon, Spinner, Status } from '@backroom/ui';
+import { config } from '@/config';
 import { EmojiText } from '@/features/emoji';
 import { useTranslate } from '@/shared/locale';
 import type { Channel, FollowedThread, MessagingApi } from './api';
 import { ChannelMark } from './channel-mark';
 import { messages } from './messages';
+import { planLimitsMessages } from './plan-limits/plan-limits-messages';
 import { MAX_UNREAD } from './read-state';
 import { formatCount } from './reply-count';
 import { useFollowedThreads, useThreadRoot } from './threads-list';
@@ -188,7 +190,9 @@ const ThreadItem = memo(function ThreadItem({
   onOpen: (thread: FollowedThread) => void;
 }) {
   const t = useTranslate(messages);
-  const root = useThreadRoot(api, orgId, thread);
+  const tp = useTranslate(planLimitsMessages);
+  const hidden = config.planLimitsEnabled && thread.rootHidden === true;
+  const root = useThreadRoot(api, orgId, thread, !hidden);
   const unread = thread.readState.unreadCount;
   const count =
     thread.replyCount === 1
@@ -219,7 +223,9 @@ const ThreadItem = memo(function ThreadItem({
           t('thread')
         )}
       </span>
-      {rootMessage?.deletedAt ? (
+      {hidden ? (
+        <span className="bm-threads__text ph-muted">{tp('hiddenByPlan')}</span>
+      ) : rootMessage?.deletedAt ? (
         <span className="bm-threads__text ph-muted">{t('messageDeleted')}</span>
       ) : rootMessage ? (
         <>

@@ -110,6 +110,7 @@ export function createRealtimeClient(options: RealtimeOptions): RealtimeClient {
     SavedChanged: new Set(),
     ScheduledChanged: new Set(),
     PollChanged: new Set(),
+    HistoryBoundaryChanged: new Set(),
     UserTyping: new Set(),
   };
   const statusListeners = new Set<(status: ConnectionStatus, reconnected: boolean) => void>();

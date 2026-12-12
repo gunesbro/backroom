@@ -1,6 +1,7 @@
 // The wire shapes of the sync endpoints (docs/contracts/phase-2.md, "Server details (step 14)"). Types only, so the
 // API module can use them without loading the sync code.
 
+import type { HistoryBoundary } from '../plan-limits/types';
 import type { SidebarPrefs, SidebarSection } from '../sidebar/types';
 
 export type SyncReadState = { lastReadSeq: number; version: number; seenSeq: number; unreadCount: number };
@@ -15,6 +16,8 @@ export type SyncConversation = {
   readState?: SyncReadState | undefined;
   /** With `Features:SidebarPrefs`: the person's prefs (defaults without a row). */
   prefs?: SidebarPrefs | undefined;
+  /** With `Features:PlanLimits` and a limit: where the visible history starts (every conversation entry carries it). */
+  historyBoundary?: HistoryBoundary | undefined;
 };
 
 /** One row of the person's activity feed; `kind` is an open set (an unknown kind is ignored). */
@@ -52,6 +55,7 @@ export type SnapshotConversation = {
   readState?: SyncReadState | undefined;
   participantAccountIds?: string[] | undefined;
   prefs?: SidebarPrefs | undefined;
+  historyBoundary?: HistoryBoundary | undefined;
 };
 
 export type SnapshotThread = {

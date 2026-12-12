@@ -3,6 +3,7 @@ import { rememberSeq } from './seq-memory';
 import { useCallback, useEffect, useRef } from 'react';
 import { ApiError } from '@/shared/http';
 import type { ConversationPage, Message, MessageCursor, MessagePage, MessagingApi, PinPage } from './api';
+import { cutAtFloor, knownFloor } from './plan-limits/floors';
 
 // Explicit cache keys, per organization and conversation. The conversations list has its own segment so that
 // invalidating it never touches the messages of a conversation.
@@ -119,7 +120,11 @@ export function useChannelMessages(
   const query = useInfiniteQuery({
     queryKey: messagesKey(orgId, channelId),
     queryFn: async ({ pageParam, signal }) => {
-      const page = await api.listMessages(orgId, channelId, pageParam, signal);
+      // What the plan hides now is cut from an answer that was under way when the boundary moved.
+      const page = cutAtFloor(
+        await api.listMessages(orgId, channelId, pageParam, signal),
+        knownFloor(orgId, channelId),
+      );
       const newest = page.messages[0];
       if (newest && pageParam === undefined) rememberSeq(orgId, channelId, newest.seq);
       return page;

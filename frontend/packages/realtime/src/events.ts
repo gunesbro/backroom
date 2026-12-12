@@ -279,6 +279,16 @@ export type PollChanged = {
   epoch: string;
 };
 
+/**
+ * The organization's visible history limit changed (docs/contracts/phase-2.md, "Server details (step 20, limit
+ * settings)"). `visibleFrom` is the first moment whose messages are visible when the event was handled (null: unlimited).
+ * It is only a signal: clients sync after a random delay of 0 to 30 seconds, and the sync carries the boundary.
+ */
+export type HistoryBoundaryChanged = {
+  orgId: string;
+  visibleFrom: string | null;
+};
+
 export type RealtimeEvents = {
   'MessagePosted.v2': MessagePostedV2;
   ThreadSummaryChanged: ThreadSummaryChanged;
@@ -299,6 +309,7 @@ export type RealtimeEvents = {
   SavedChanged: SavedChanged;
   ScheduledChanged: ScheduledChanged;
   PollChanged: PollChanged;
+  HistoryBoundaryChanged: HistoryBoundaryChanged;
   UserTyping: UserTyping;
 };
 
@@ -324,6 +335,7 @@ export const EVENT_NAMES: readonly RealtimeEventName[] = [
   'SavedChanged',
   'ScheduledChanged',
   'PollChanged',
+  'HistoryBoundaryChanged',
   'UserTyping',
 ];
 

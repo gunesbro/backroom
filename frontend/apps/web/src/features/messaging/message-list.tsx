@@ -12,6 +12,7 @@ import {
   useState,
   type FocusEvent,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
 } from 'react';
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
@@ -121,6 +122,7 @@ export function MessageList({
   rows,
   hasEarlier,
   loadingEarlier,
+  historyNotice,
   onLoadEarlier,
   hasNewer,
   loadingNewer,
@@ -157,6 +159,8 @@ export function MessageList({
   rows: readonly Row[];
   hasEarlier: boolean;
   loadingEarlier: boolean;
+  /** Plan limits (step 20): the note shown at the top when the oldest visible message is the boundary of the plan. */
+  historyNotice?: ReactNode;
   onLoadEarlier: () => void;
   /** Pages of newer messages were dropped from memory and are loaded again near the end of the list. */
   hasNewer: boolean;
@@ -277,6 +281,9 @@ export function MessageList({
     return keep.length === 0 ? indexes : [...indexes, ...keep].sort((a, b) => a - b);
   }, []);
 
+  const showsNotice = !hasEarlier && historyNotice !== undefined && historyNotice !== null;
+  const [listTop, setListTop] = useState(0);
+  const listTopRef = useRef(0);
   // The virtualizer is used only in this component and its functions are not passed to memoized children.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
@@ -286,6 +293,7 @@ export function MessageList({
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 8,
     rangeExtractor,
+    scrollMargin: listTop,
   });
   const total = virtualizer.getTotalSize();
   // An edit started from elsewhere (ArrowUp in the composer) may be for a row far from the view: bring it in.
@@ -303,9 +311,10 @@ export function MessageList({
     (scrollTop: number) => {
       const visible = virtualizer.measurementsCache.find((item) => item.end > scrollTop);
       const row = visible && rows[visible.index];
-      return visible && row ? { anchor: { key: row.key, start: visible.start } } : {};
+      // Without the margin above the rows, so a change of the margin alone moves no anchor.
+      return visible && row ? { anchor: { key: row.key, start: visible.start - listTop } } : {};
     },
-    [rows, virtualizer],
+    [rows, virtualizer, listTop],
   );
 
   // A detached list never follows; once the newest messages are back after the person asked for them, it does.
@@ -340,7 +349,8 @@ export function MessageList({
       // reading where it was, by the move of the row at the top of the view.
       const { key, start } = before.anchor;
       const index = rows.findIndex((row) => row.key === key);
-      const now = virtualizer.measurementsCache[index]?.start;
+      const measured = virtualizer.measurementsCache[index]?.start;
+      const now = measured === undefined ? undefined : measured - listTop;
       if (now !== undefined && now !== start) element.scrollTop += now - start;
     }
 
@@ -348,7 +358,36 @@ export function MessageList({
     if (element.scrollHeight <= element.clientHeight) armed.current = true;
     // New messages below a view that stays where it is move it away from the end without a scroll event.
     updateFar(element);
-  }, [rows, total, updateFar, virtualizer, anchorAt, detached]);
+  }, [rows, total, updateFar, virtualizer, anchorAt, detached, listTop]);
+
+  // Whatever sits above the rows (the plan's note, the "loading earlier" line) moves them when it comes, goes or wraps
+  // differently: the reader who is not at the top or the end is kept where they were by the same amount, and the
+  // virtualizer is told where the rows start (`scrollMargin`), so a scroll to a row lands on it.
+  const syncListTop = useCallback(() => {
+    const element = scrollRef.current;
+    const list = element?.querySelector<HTMLElement>('.bm-rows');
+    if (!element || !list) return;
+    // Relative to the log (it is the offset parent), so it counts the padding and what sits above the rows.
+    const top = list.offsetTop;
+    const delta = top - listTopRef.current;
+    if (delta === 0) return;
+    listTopRef.current = top;
+    if (element.scrollTop > 0 && !following.current) element.scrollTop += delta;
+    setListTop(top);
+  }, []);
+  useLayoutEffect(() => {
+    syncListTop();
+  }, [showsNotice, loadingEarlier, syncListTop]);
+  useEffect(() => {
+    const note = scrollRef.current?.querySelector('.bm-log__boundary');
+    if (!showsNotice || !note || typeof ResizeObserver === 'undefined') return;
+    // The note wraps differently when the log is resized.
+    const observer = new ResizeObserver(syncListTop);
+    observer.observe(note);
+    return () => {
+      observer.disconnect();
+    };
+  }, [showsNotice, syncListTop]);
 
   // Which messages are on screen, for automatic reads (Phase 2 step 11): one observer for the log, which watches the
   // rows that are drawn (they come and go with the scroll). It tells the owner the highest seq in view when that changes.
@@ -706,6 +745,7 @@ export function MessageList({
         }}
       >
         {loadingEarlier && <p className="bm-log__status">{t('loadingEarlier')}</p>}
+        {!hasEarlier && historyNotice}
         <ol className="bm-rows" role="none" style={{ height: total }}>
           {items.map((item) => {
             const row = rows[item.index];
@@ -724,7 +764,7 @@ export function MessageList({
                 data-index={item.index}
                 data-seq={row.message?.seq}
                 className="bm-row"
-                style={{ transform: `translateY(${String(item.start)}px)` }}
+                style={{ transform: `translateY(${String(item.start - listTop)}px)` }}
               >
                 {newDay && (
                   <p className="bm-day">

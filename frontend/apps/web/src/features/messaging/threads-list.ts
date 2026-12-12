@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from 'react';
 import {
   useInfiniteQuery,
   useQuery,
@@ -5,6 +6,7 @@ import {
   type InfiniteData,
   type QueryClient,
 } from '@tanstack/react-query';
+import { config } from '@/config';
 import { ApiError } from '@/shared/http';
 import type { FollowedThread, FollowedThreadPage, Message, MessagingApi, ReadState } from './api';
 import { messagesKey, type MessagePages } from './queries';
@@ -154,7 +156,7 @@ function loadedRoot(queryClient: QueryClient, orgId: string, item: FollowedThrea
  * loaded for its conversation, or else from one read of just that message (`around` with `limit=1`); the list asks only
  * for the items on screen, and at most three reads run at a time.
  */
-export function useThreadRoot(api: MessagingApi, orgId: string, item: FollowedThread) {
+export function useThreadRoot(api: MessagingApi, orgId: string, item: FollowedThread, enabled = true) {
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: threadRootKey(orgId, item.rootMessageId),
@@ -176,6 +178,8 @@ export function useThreadRoot(api: MessagingApi, orgId: string, item: FollowedTh
     },
     staleTime: 5 * 60_000,
     retry: false,
+    // A root the plan hides is not asked for (it would answer 404).
+    enabled,
   });
 }
 
@@ -273,4 +277,22 @@ export function forgetConversationThreads(
   }
 
   void queryClient.invalidateQueries({ queryKey: threadsMarkerKey(orgId) });
+}
+
+/** Whether a followed thread of the cached lists is marked `rootHidden` (Phase 2 step 20): the plan hides its root message. */
+export function useIsRootHidden(orgId: string, threadId: string | undefined): boolean {
+  const queryClient = useQueryClient();
+  const read = useCallback(() => {
+    if (!config.planLimitsEnabled || threadId === undefined) return false;
+    const lists = queryClient.getQueriesData<{ pages: { threads: FollowedThread[] }[] }>({
+      queryKey: [...threadsScopeKey(orgId), 'list'],
+    });
+    return lists.some(([, data]) =>
+      data?.pages.some((page) =>
+        page.threads.some((item) => item.threadId === threadId && item.rootHidden === true),
+      ),
+    );
+  }, [queryClient, orgId, threadId]);
+  // The lists change under the panel (a sync, an event, a read): the answer follows them.
+  return useSyncExternalStore((notify) => queryClient.getQueryCache().subscribe(notify), read, read);
 }

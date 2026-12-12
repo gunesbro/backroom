@@ -35,6 +35,7 @@ export type {
   SavedChanged,
   ScheduledChanged,
   PollChanged,
+  HistoryBoundaryChanged,
   SeenChanged,
   RealtimeEventName,
   RealtimeEvents,
