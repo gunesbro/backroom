@@ -231,11 +231,11 @@ public sealed class AttachmentReviewTests(PostgresDatabase database, KeycloakRea
 
         private sealed class Failing(IFileStorage inner, string failingKey, Action count) : IFileStorage
         {
-            public Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
-                inner.CreateUploadAsync(key, size, contentType, expiresAt, cancellationToken);
+            public Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, string contentDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
+                inner.CreateUploadAsync(key, size, contentType, contentDisposition, expiresAt, cancellationToken);
 
-            public Task<Uri> CreateDownloadUrlAsync(string key, string contentType, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
-                inner.CreateDownloadUrlAsync(key, contentType, expiresAt, cancellationToken);
+            public Task<Uri> CreateDownloadUrlAsync(string key, string contentType, bool overrideDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
+                inner.CreateDownloadUrlAsync(key, contentType, overrideDisposition, expiresAt, cancellationToken);
 
             public Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken) => inner.GetSizeAsync(key, cancellationToken);
 
