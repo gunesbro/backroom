@@ -26,7 +26,7 @@ namespace Backroom.Modules.Files.Infrastructure.Thumbnails;
 /// no storage call under a lock), checks that each file is still <c>ready</c> or <c>attached</c> and only then inserts the rows and clears the queue. A file that left meanwhile has its two
 /// objects deleted after the commit; if that fails, or the process dies between the write and the commit, the second purge of the file removes them: a file that leaves while its thumbnails may be
 /// written (a ready image without thumbnail rows) gets <c>final_purge_at</c> an hour after it left, which is later than <see cref="WorkTimeout"/> plus the grace of the first purge. The keys depend only
-/// on the file (<see cref="ThumbnailSizes.Key"/>), so a repeated write overwrites. Images that cannot have thumbnails (damaged, over 50 megapixels, too tall, not decodable) are final: the file stays
+/// on the file (<see cref="ThumbnailSizes.Key"/>), so a repeated write overwrites. An apply that inserts rows for a file that is <c>attached</c> at that moment also writes <c>files.thumbnails-ready.v1</c> (ids only) in the same transaction, through <c>files.enqueue_thumbnails_ready</c> (the role has no privilege on the outbox; ADR 0010), so the clients of its message learn that the thumbnail exists. Images that cannot have thumbnails (damaged, over 50 megapixels, too tall, not decodable) are final: the file stays
 /// usable, <c>thumbnail_next_at</c> is cleared and nothing is retried. A failed read is retried by the claim's backoff and uses an attempt; a failed write is a storage problem, not the image's: it gives
 /// the attempt back (for a file younger than a day, so the retries stay bounded). One failing file never affects the others. A failure never touches the file's status. The role reads no name, type or
 /// account. Logs and spans carry ids, sizes and result codes only.
@@ -71,8 +71,8 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
     private const int PrefixBytes = 256 * 1024;
 
     // $1: now, $2: limit, $3: attempts allowed, $4: ids that are being worked on. A due file with attempts left gets the next attempt and its time moved ahead by a backoff (2 minutes doubled for every
-    // earlier attempt), also on the last attempt: the time stays set until an outcome is applied, so a restart or a lost outcome on the last attempt does not forget the file. A due file whose
-    // attempts are used up has its time cleared by the claim that finds it.
+    // earlier attempt), also on the last attempt: the time stays set until an outcome is applied, so a restart before the last attempt's outcome is applied keeps the file queued. A due file whose
+    // attempts are used up has its time cleared by the claim that finds it: an outcome that is lost on the last attempt (dropped after repeated failed applies) is not retried, the image stays without thumbnails.
     internal const string ClaimSql = """
         WITH due AS MATERIALIZED (
             SELECT id, thumbnail_attempts FROM files.files
@@ -104,11 +104,22 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
     private const string DoneSql = "UPDATE files.files SET thumbnail_next_at = NULL WHERE id = $1";
 
     // $1: the file, $2: now, $3: the refunds allowed. Storage failed, not the image: the attempt is given back and the file comes back in 2 minutes, a bounded number of times.
+    // A file that has its thumbnail rows already (an earlier outcome was applied) needs nothing and gets no refund (see AlreadyDoneSql).
     private const string RefundSql = """
-        UPDATE files.files
-        SET thumbnail_attempts = greatest(thumbnail_attempts - 1, 0), thumbnail_refunds = thumbnail_refunds + 1, thumbnail_next_at = $2 + interval '2 minutes'
-        WHERE id = $1 AND thumbnail_refunds < $3
+        UPDATE files.files f
+        SET thumbnail_attempts = greatest(f.thumbnail_attempts - 1, 0), thumbnail_refunds = f.thumbnail_refunds + 1, thumbnail_next_at = $2 + interval '2 minutes'
+        WHERE f.id = $1 AND f.thumbnail_refunds < $3 AND NOT EXISTS (SELECT 1 FROM files.thumbnails t WHERE t.file_id = f.id)
         """;
+
+    // Clears the queue of a file whose thumbnail rows exist already (a repeated claim of a file that was done meanwhile).
+    private const string AlreadyDoneSql = """
+        UPDATE files.files f SET thumbnail_next_at = NULL
+        WHERE f.id = $1 AND f.thumbnail_next_at IS NOT NULL AND EXISTS (SELECT 1 FROM files.thumbnails t WHERE t.file_id = f.id)
+        """;
+
+    // $1: event ids, $2: organizations, $3: files, $4: now. The only way this role writes the outbox (ADR 0010): the function writes `files.thumbnails-ready.v1` for a file that is attached
+    // and has its thumbnail rows, in this transaction.
+    private const string EnqueueReadySql = "SELECT files.enqueue_thumbnails_ready($1, $2, $3, $4)";
 
     // $1: the bound, $2: now. Claimed files have their time moved ahead, so this is the files nobody works on yet.
     private const string BacklogSql = """
@@ -508,6 +519,10 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         {
             OutOfMemoryException or FileNotFoundException or InvalidDataException or EndOfStreamException => false,
             Amazon.S3.AmazonS3Exception { StatusCode: System.Net.HttpStatusCode.NotFound } => false,
+            // A refusal that repeating cannot change (access denied, a bad request): the request is wrong, not the store down, so it uses an attempt. Throttling and timeouts are outages.
+            Amazon.S3.AmazonS3Exception { StatusCode: var code } when (int)code is >= 400 and < 500
+                && code is not (System.Net.HttpStatusCode.RequestTimeout or System.Net.HttpStatusCode.TooManyRequests) => false,
+            UnauthorizedAccessException => false,
             // The stop and the work limit are not an outage; the read's own time limit is.
             OperationCanceledException => !cancellationToken.IsCancellationRequested,
             _ => true,
@@ -540,6 +555,7 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
 
         var now = _timeProvider.GetUtcNow();
         var applied = 0;
+        var announce = new List<Outcome>();
         foreach (var outcome in _applying.OrderBy(outcome => outcome.Id))
         {
             if (!status.TryGetValue(outcome.Id, out var current))
@@ -567,6 +583,15 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
 
             if (outcome.Kind == OutcomeKind.StorageFailed)
             {
+                await using (var already = new NpgsqlCommand(AlreadyDoneSql, connection, transaction))
+                {
+                    already.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
+                    if (await already.ExecuteNonQueryAsync(cancellationToken) > 0)
+                    {
+                        continue;
+                    }
+                }
+
                 await using var refund = new NpgsqlCommand(RefundSql, connection, transaction);
                 refund.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
                 refund.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
@@ -575,6 +600,7 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
                 continue;
             }
 
+            var inserted = 0;
             foreach (var thumbnail in outcome.Thumbnails ?? [])
             {
                 await using var insert = new NpgsqlCommand(InsertSql, connection, transaction);
@@ -584,12 +610,28 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
                 insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ThumbnailSizes.Key(outcome.StorageKey, thumbnail.WidthKey) });
                 insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = thumbnail.Width });
                 insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = thumbnail.Height });
-                await insert.ExecuteNonQueryAsync(cancellationToken);
+                inserted += await insert.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            // Told only when rows were written now (a repeat writes none) and the file is attached at this moment: an unattached file has no message, and a file attached later finds the rows itself.
+            if (inserted > 0 && current == "attached")
+            {
+                announce.Add(outcome);
             }
 
             await using var done = new NpgsqlCommand(DoneSql, connection, transaction);
             done.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
             await done.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        if (announce.Count > 0)
+        {
+            await using var enqueue = new NpgsqlCommand(EnqueueReadySql, connection, transaction);
+            enqueue.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. announce.Select(_ => Guid.CreateVersion7(now))] });
+            enqueue.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. announce.Select(outcome => outcome.OrganizationId)] });
+            enqueue.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. announce.Select(outcome => outcome.Id)] });
+            enqueue.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
+            await enqueue.ExecuteNonQueryAsync(cancellationToken);
         }
 
         return applied;
