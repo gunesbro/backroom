@@ -14,4 +14,20 @@ internal static class FileKindNames
         FileKind.Other => "other",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown file kind."),
     };
+
+    /// <summary>The kind a filter names (exactly the lower-case names, nothing else); false for any other text.</summary>
+    public static bool TryParse(string? value, out FileKind kind)
+    {
+        foreach (var candidate in Enum.GetValues<FileKind>())
+        {
+            if (string.Equals(value, Of(candidate), StringComparison.Ordinal))
+            {
+                kind = candidate;
+                return true;
+            }
+        }
+
+        kind = default;
+        return false;
+    }
 }

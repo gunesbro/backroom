@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Routing;
 using Backroom.BuildingBlocks.Application.Accounts;
 using Backroom.BuildingBlocks.Presentation.Errors;
 using Backroom.BuildingBlocks.Presentation.Organizations;
+using Backroom.Modules.Files.Application.Tabs;
 using Backroom.Modules.Files.Application.Uploads;
 using Backroom.Modules.Permissions.Contracts;
 
@@ -34,6 +35,8 @@ public static class FilesEndpoints
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/files/{fileId:guid}/download", DownloadAsync).InOrganization();
         // The uploader, or a moderator for an attached file of a public channel (the service decides); refused and unknown both answer 404.
         endpoints.MapDelete("/api/v1/orgs/{orgId:guid}/files/{fileId:guid}", DeleteAsync).InOrganization();
+        // The conversation's Files tab (behind Features:Attachments): read access as for history, newest first, keyset-paged.
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/conversations/{conversationId:guid}/files", ListConversationFilesAsync).InOrganization();
 
         return endpoints;
     }
@@ -55,6 +58,14 @@ public static class FilesEndpoints
 
     private static async Task<IResult> DeleteAsync(Guid fileId, ICurrentAccount account, FileService files, CancellationToken cancellationToken) =>
         (await files.DeleteAsync(account.AccountId, fileId, cancellationToken)).ToHttpResult();
+
+    private static async Task<IResult> ListConversationFilesAsync(
+        Guid conversationId, string? kind, string? sharedBy, string? before, int? limit, ICurrentAccount account, ConversationFileService tab, CancellationToken cancellationToken)
+    {
+        var result = await tab.ListAsync(account.AccountId, conversationId, kind, sharedBy, before, limit, cancellationToken);
+        return result.ToHttpResult(page => TypedResults.Ok(new FileTabResponse(
+            [.. page.Items.Select(item => new FileTabItemResponse(item.FileId, item.Name, item.Size, item.Kind, item.HasThumbnail, item.SharedBy, item.MessageId, item.CreatedAt))], page.Next)));
+    }
 
     private static async Task<IResult> DownloadAsync(Guid fileId, HttpRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken)
     {

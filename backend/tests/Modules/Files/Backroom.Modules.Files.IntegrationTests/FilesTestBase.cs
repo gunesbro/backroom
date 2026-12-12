@@ -59,6 +59,8 @@ public abstract class FilesTestBase(PostgresDatabase database, KeycloakRealm key
 
     protected IServiceProvider Services => _cell.Services;
 
+    protected PostgresDatabase Database => database;
+
     protected SeaweedFsServer Storage => storage;
 
     protected string ScannerHost => scanner.Host;
