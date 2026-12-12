@@ -21,6 +21,7 @@ import {
   $getSelection,
   $isRangeSelection,
   CLEAR_HISTORY_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
   COMMAND_PRIORITY_HIGH,
   FORMAT_TEXT_COMMAND,
   INSERT_LINE_BREAK_COMMAND,
@@ -243,9 +244,14 @@ export function RichField({
     setBlocks: (blocks) => {
       const editor = editorRef.current;
       if (!editor) return;
-      editor.update(() => {
-        $writeBlocks(blocks);
-      });
+      // The DOM selection stays where it is: writing the content must not move the focus into the editor (the person
+      // may be typing in another field); the caller focuses the field when it should.
+      editor.update(
+        () => {
+          $writeBlocks(blocks);
+        },
+        { tag: SKIP_DOM_SELECTION_TAG },
+      );
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
     },
     focus: (options) => {

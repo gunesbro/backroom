@@ -309,6 +309,25 @@ describe('Composer long text', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
   });
 
+  it('PutBackButton_PointerClickRightAfterItAppeared_IsIgnoredButAKeyboardClickWorks', async () => {
+    const api = fakeFiles();
+    renderComposer(api);
+    type(longText());
+    // The offer itself settles first: a pointer click (detail 1) later is meant.
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    fireEvent.click(await screen.findByRole('button', { name: 'Attach as .txt file' }), { detail: 1 });
+    const undo = await screen.findByRole('button', { name: 'Put the text back' });
+    // The second click of a double click lands on the new button.
+    fireEvent.click(undo, { detail: 2 });
+    expect(field().value).toBe('');
+    expect(screen.getByRole('button', { name: 'Put the text back' })).toBeInTheDocument();
+    // A keyboard or assistive technology click has no click count.
+    fireEvent.click(undo, { detail: 0 });
+    await waitFor(() => {
+      expect(field().value.length).toBeGreaterThan(LIMIT);
+    });
+  });
+
   it('SendAsFile_AfterUndo_CanBeDoneAgain', async () => {
     const api = fakeFiles();
     renderComposer(api);

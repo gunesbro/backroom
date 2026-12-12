@@ -338,10 +338,12 @@ export function Composer({
   const sendAsFile = () => {
     if (settingAside.current) return;
     const content = latestContent.current;
+    // The name comes from the visible text (no markers, no link addresses); the file keeps the richer text.
     const file = longTextFile(
       rich ? blocksToFileText(content.blocks) : text,
       locale,
       ta('longTextDefaultName'),
+      text,
     );
     const [key] = uploads.add([file]);
     // Refused (no room left): the text stays where it is, the tray says why.

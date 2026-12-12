@@ -191,6 +191,50 @@ describe('blocksToFileText', () => {
   });
 });
 
+describe('blocksToFileText, links and code', () => {
+  const para = (...runs: ReturnType<typeof run>[]): Block => ({ type: 'paragraph', children: runs });
+  const link = { type: 'link' as const, href: 'https://example.test/docs' };
+
+  it('FileText_PartlyFormattedLink_WritesTheAddressOnceAfterTheLastPart', () => {
+    expect(
+      blocksToFileText([
+        para(run('read the '), run('docs ', link), run('page', link, { type: 'bold' }), run(' now')),
+      ]),
+    ).toBe('read the docs page (https://example.test/docs) now');
+  });
+
+  it('FileText_TwoNeighbouringLinksWithDifferentAddresses_AreWrittenApart', () => {
+    expect(
+      blocksToFileText([para(run('a', link), run('b', { type: 'link', href: 'https://example.test/b' }))]),
+    ).toBe('a (https://example.test/docs)b (https://example.test/b)');
+  });
+
+  it('FileText_TrailingSlash_IsIgnoredOnlyForAnAddressWithoutAPath', () => {
+    expect(
+      blocksToFileText([para(run('https://example.test', { type: 'link', href: 'https://example.test/' }))]),
+    ).toBe('https://example.test');
+    expect(
+      blocksToFileText([
+        para(run('https://example.test/docs', { type: 'link', href: 'https://example.test/docs/' })),
+      ]),
+    ).toBe('https://example.test/docs (https://example.test/docs/)');
+  });
+
+  it('FileText_InlineCodeWithBackticks_UsesALongerFenceAndMergesNeighbours', () => {
+    expect(blocksToFileText([para(run('a'), run('b', { type: 'code' }), run('c', { type: 'code' }))])).toBe(
+      'a`bc`',
+    );
+    expect(blocksToFileText([para(run('x``y', { type: 'code' }))])).toBe('```x``y```');
+    expect(blocksToFileText([para(run('`z', { type: 'code' }))])).toBe('`` `z ``');
+  });
+
+  it('FileText_CodeBlockWithFences_UsesALongerFence', () => {
+    expect(blocksToFileText([{ type: 'code_block', children: [run('```js\nx\n```')] }])).toBe(
+      '````\n```js\nx\n```\n````',
+    );
+  });
+});
+
 describe('hasLostStyles', () => {
   it('HasLostStyles_PlainLinksListsAndCode_IsFalse', () => {
     expect(

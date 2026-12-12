@@ -93,22 +93,81 @@ function cut(text: string, locale: Locale): string {
   return result.trim();
 }
 
-/** The file, UTF-8, ready for the upload. */
-export function longTextFile(text: string, locale: Locale, fallback: string): File {
-  return new File([text], longTextFileName(text, locale, fallback), { type: 'text/plain' });
+/** The file, UTF-8, ready for the upload. The name comes from `nameSource` (the visible text), not from the file's text. */
+export function longTextFile(
+  text: string,
+  locale: Locale,
+  fallback: string,
+  nameSource: string = text,
+): File {
+  return new File([text], longTextFileName(nameSource, locale, fallback), { type: 'text/plain' });
 }
 
-/** The text of one run: inline code in backticks, a link as `text (address)` or only the address when the text is it. */
-function runText(run: TextNode): string {
-  const marks = run.marks ?? [];
-  const link = marks.find((mark) => mark.type === 'link');
-  const shown = marks.some((mark) => mark.type === 'code') ? `\`${run.text}\`` : run.text;
-  if (!link) return shown;
-  const bare = (value: string) => value.replace(/^mailto:/iu, '').replace(/\/$/u, '');
-  return bare(run.text) === bare(link.href) ? shown : `${shown} (${link.href})`;
+const linkOf = (run: TextNode): string | undefined => {
+  const mark = run.marks?.find((candidate) => candidate.type === 'link');
+  return mark?.type === 'link' ? mark.href : undefined;
+};
+const isCode = (run: TextNode): boolean => run.marks?.some((mark) => mark.type === 'code') === true;
+
+/** The longest run of backticks in a text: a fence must be longer than that. */
+const longestBackticks = (text: string): number =>
+  Math.max(0, ...(text.match(/`+/gu) ?? []).map((ticks) => ticks.length));
+
+/** Inline code with a fence longer than any backtick inside, padded when the code starts or ends with one. */
+function inlineCode(text: string): string {
+  const fence = '`'.repeat(longestBackticks(text) + 1);
+  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-const runsText = (runs: readonly TextNode[]) => runs.map(runText).join('');
+/** Whether the text of a link is its address (a `mailto:` address without the scheme; a bare site without the slash). */
+function sameAddress(text: string, href: string): boolean {
+  if (text === href) return true;
+  if (/^mailto:/iu.test(href)) return text === href.slice('mailto:'.length);
+  // The address of a site alone ends in "/" once normalized; an address with a path keeps its slash.
+  return /^[a-z][a-z\d+.-]*:\/\/[^/?#]+\/$/iu.test(href) && text === href.slice(0, -1);
+}
+
+/** Neighbouring code runs become one piece of inline code. */
+function withCode(runs: readonly TextNode[]): string {
+  let out = '';
+  for (let index = 0; index < runs.length;) {
+    const run = runs[index];
+    if (!run) break;
+    if (!isCode(run)) {
+      out += run.text;
+      index += 1;
+      continue;
+    }
+    let code = '';
+    while (index < runs.length && runs[index] && isCode(runs[index] as TextNode)) {
+      code += (runs[index] as TextNode).text;
+      index += 1;
+    }
+    out += inlineCode(code);
+  }
+  return out;
+}
+
+/** Neighbouring runs of one link are written together, with the address once after the last (unless the text is it). */
+function runsText(runs: readonly TextNode[]): string {
+  let out = '';
+  for (let start = 0; start < runs.length;) {
+    const first = runs[start];
+    if (!first) break;
+    const href = linkOf(first);
+    let end = start + 1;
+    while (end < runs.length && runs[end] && linkOf(runs[end] as TextNode) === href) end += 1;
+    const group = runs.slice(start, end);
+    const shown = withCode(group);
+    out +=
+      href === undefined || sameAddress(group.map((run) => run.text).join(''), href)
+        ? shown
+        : `${shown} (${href})`;
+    start = end;
+  }
+  return out;
+}
 
 /**
  * The text of the file for a long rich text message. Unlike the server's plain text of the blocks (which only counts
@@ -125,9 +184,12 @@ export function blocksToFileText(blocks: readonly Block[]): string {
       case 'quote':
         for (const line of runsText(block.children).split('\n')) lines.push(`> ${line}`);
         break;
-      case 'code_block':
-        lines.push('```', block.children.map((run) => run.text).join(''), '```');
+      case 'code_block': {
+        const code = block.children.map((run) => run.text).join('');
+        const fence = '`'.repeat(Math.max(3, longestBackticks(code) + 1));
+        lines.push(fence, code, fence);
         break;
+      }
       case 'bulleted_list':
         for (const item of block.children) lines.push(`- ${runsText(item.children)}`);
         break;

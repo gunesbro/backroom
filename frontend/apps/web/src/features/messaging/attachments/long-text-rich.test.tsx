@@ -145,6 +145,31 @@ describe('Rich composer long text', () => {
     expect(screen.queryByText(/are not kept/)).toBeNull();
   });
 
+  it('SendAsFile_NameComesFromTheVisibleText_NotFromMarkersOrLinkAddresses', async () => {
+    const { write, api } = await setup();
+    write([
+      {
+        type: 'paragraph',
+        children: [
+          {
+            type: 'text',
+            text: 'Read',
+            marks: [{ type: 'link', href: 'https://example.test/?token=SECRET' }],
+          },
+          { type: 'text', text: ' this first' },
+        ],
+      },
+      list('item'),
+      para(big),
+    ]);
+    fireEvent.click(await offer());
+    await waitFor(() => {
+      expect(api.start).toHaveBeenCalled();
+    });
+    const [, input] = api.start.mock.calls[0] as unknown as [string, { name: string }];
+    expect(input.name).toBe('Read this first item.txt');
+  });
+
   it('Offer_WithPlainParagraphs_DoesNotMentionFormatting', async () => {
     const { write } = await setup();
     write([para(`${big}z`)]);
