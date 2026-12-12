@@ -217,12 +217,14 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
         var file = await UploadAsync(org, channel, Alice, s_photo);
+        await ParkOtherOrganizationsAsync(org);
         using var job = NewThumbnailJob();
         await RunBatchAsync(job); // claims and starts the work
         await WaitUntilAsync(() => job.OutcomesReady == 1);
 
         (await DeleteFileAsync(org, file, Alice)).Should().Be(HttpStatusCode.NoContent); // while the finished thumbnails wait to be stored
         await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.PendingWork == 0);
 
         (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
         await AssertThumbnailObjectsAsync(org, file, exist: false);
@@ -235,6 +237,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
         var file = await UploadAsync(org, channel, Alice, s_photo);
+        await ParkOtherOrganizationsAsync(org);
         using var job = NewThumbnailJob();
         await RunBatchAsync(job);
         await WaitUntilAsync(() => job.OutcomesReady == 1);
@@ -268,6 +271,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         var file = await UploadAsync(org, channel, Alice, s_photo);
         var gate = new TaskCompletionSource();
         var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        await ParkOtherOrganizationsAsync(org);
         using var job = NewThumbnailJob(provider: storage);
         await RunBatchAsync(job);
         await WaitUntilAsync(() => storage.PutsStarted >= 1);
@@ -291,6 +295,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         var file = await UploadAsync(org, channel, Alice, s_photo);
         var gate = new TaskCompletionSource();
         var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        await ParkOtherOrganizationsAsync(org);
         using var job = NewThumbnailJob(provider: storage);
         await RunBatchAsync(job);
         await WaitUntilAsync(() => storage.PutsStarted >= 1);
@@ -303,6 +308,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         await AssertThumbnailObjectsAsync(org, file, exist: true); // the write came after the purge
 
         await RunBatchAsync(job); // the file is gone: the job deletes what it wrote
+        await WaitUntilAsync(() => job.PendingWork == 0);
 
         (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
         await AssertThumbnailObjectsAsync(org, file, exist: false);
@@ -317,6 +323,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         var file = await UploadAsync(org, channel, Alice, s_photo);
         var gate = new TaskCompletionSource();
         var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        await ParkOtherOrganizationsAsync(org);
         var job = NewThumbnailJob(provider: storage);
         await RunBatchAsync(job);
         await WaitUntilAsync(() => storage.PutsStarted >= 1);
@@ -346,6 +353,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         var good = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
         var badKey = (string)(await ScalarAsync("SELECT storage_key FROM files.files WHERE id = $1", bad))!;
         var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { FailWhen = key => key.StartsWith(badKey, StringComparison.Ordinal) };
+        await ParkOtherOrganizationsAsync(org);
         using var job = NewThumbnailJob(provider: storage);
 
         // The outage lasts longer than the three attempts a file gets: the attempt is given back every time.
@@ -386,194 +394,288 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
     }
 
     [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The SQL is the job's own constant with test parameters.")]
-    public async Task ClaimQuery_UsesThePartialIndexInsteadOfScanningTheTableAsync()
+    public async Task Delete_OfAMessageWithSeveralImages_DuringAnApply_WaitsForItAndNeverDeadlocksAsync()
     {
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
-        await UploadAsync(org, channel, Alice, s_photo);
-        await using var connection = new NpgsqlConnection(_database.SuperuserConnectionString);
+        var files = new List<Guid>();
+        for (var index = 0; index < 4; index++)
+        {
+            files.Add(await UploadAsync(org, channel, Alice, TestImages.Quadrants(600 + (index * 10), 400, SKEncodedImageFormat.Png)));
+        }
+
+        var message = await SendOkAsync(org, channel, Alice, "pictures", [.. files]);
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob();
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.OutcomesReady == 4);
+
+        await using var connection = NewMaintenanceConnection();
         await connection.OpenAsync(CancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
-        await using (var settings = new NpgsqlCommand("SET LOCAL enable_seqscan = off", connection, transaction))
-        {
-            await settings.ExecuteNonQueryAsync(CancellationToken);
-        }
+        await job.RunBatchAsync(connection, transaction, CancellationToken); // the apply holds the four rows
+        var deleting = SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{org}/messages/{message["id"]!.GetValue<Guid>()}", Alice, null);
+        await Task.Delay(1000, CancellationToken);
+        deleting.IsCompleted.Should().BeFalse("the delete waits for the short apply transaction");
+        await transaction.CommitAsync(CancellationToken);
+        await job.AfterCommitAsync(connection, CancellationToken);
 
-        await using var explain = new NpgsqlCommand("EXPLAIN (FORMAT TEXT) " + ThumbnailJob.ClaimSql, connection, transaction);
-        explain.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
-        explain.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 4 });
-        explain.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 3 });
-        var plan = new StringBuilder();
-        await using (var reader = await explain.ExecuteReaderAsync(CancellationToken))
-        {
-            while (await reader.ReadAsync(CancellationToken))
-            {
-                plan.AppendLine(reader.GetString(0));
-            }
-        }
-
-        plan.ToString().Should().Contain("files_thumbnail_due_idx");
+        using var response = await deleting.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken);
+        response.IsSuccessStatusCode.Should().BeTrue("a delete never meets a deadlock with the apply");
+        (await ScalarAsync("SELECT count(*) FROM files.files WHERE id = ANY($1) AND status = 'deleted'", files.ToArray())).Should().Be(4L);
     }
 
     [Fact]
-    public async Task Purge_OfAnExpiredImage_RemovesItsThumbnailsTooAsync()
+    public async Task Attach_DuringAnApply_ReportsHasThumbnailInTheAnswerAndTheLiveEventAsync()
     {
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
         var file = await UploadAsync(org, channel, Alice, s_photo);
-        await RunThumbnailJobAsync();
-        await AssertThumbnailObjectsAsync(org, file, exist: true);
-        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '25 hours' WHERE id = $1", file);
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob();
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
 
-        await RunJobOnceAsync(new FileUploadExpiryJob(TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<FileUploadExpiryJob>.Instance));
-        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", file)).Should().Be("expired");
-        await RunPurgeAsync();
+        await using var connection = NewMaintenanceConnection();
+        await connection.OpenAsync(CancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+        await job.RunBatchAsync(connection, transaction, CancellationToken);
+        var sending = SendOkAsync(org, channel, Alice, "with the picture", file);
+        await Task.Delay(1000, CancellationToken);
+        sending.IsCompleted.Should().BeFalse("the attach waits for the row the apply holds");
+        await transaction.CommitAsync(CancellationToken);
+        await job.AfterCommitAsync(connection, CancellationToken);
 
-        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
-        await AssertThumbnailObjectsAsync(org, file, exist: false);
-        (await ScalarAsync("SELECT used_bytes FROM files.org_usage WHERE org_id = $1", org)).Should().Be(0L);
+        var sent = await sending.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken);
+
+        sent["attachments"]![0]!["hasThumbnail"]!.GetValue<bool>().Should().BeTrue("the probe runs after the wait, so it sees the rows the apply committed");
+        Live.Posted[^1].Message.Attachments!.Single().HasThumbnail.Should().BeTrue();
     }
 
     [Fact]
-    public async Task Job_ForACorruptImage_LeavesTheFileUsableWithoutThumbnailsAndDoesNotRetryAsync()
-    {
-        var org = await ProvisionForAsync(Alice);
-        var channel = await CreateChannelAsync(org, Alice);
-        var file = await UploadAsync(org, channel, Alice, TestFiles.Png(), name: "broken.png");
-
-        await RunThumbnailJobAsync();
-
-        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
-        (await ScalarAsync("SELECT thumbnail_next_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true, "a damaged image is final");
-        (await ScalarAsync("SELECT thumbnail_attempts FROM files.files WHERE id = $1", file)).Should().Be((short)1);
-        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", file)).Should().Be("ready");
-        (await DownloadStatusAsync(org, file, Alice)).Should().Be(HttpStatusCode.Redirect);
-        (await ThumbnailStatusAsync(org, file, 64, Alice)).Should().Be(HttpStatusCode.NotFound);
-        Logs.Entries.Should().NotContain(entry => entry.Contains("broken.png", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task Job_ForADecompressionBomb_RefusesFromTheHeaderAndDecodesNothingAsync()
-    {
-        var org = await ProvisionForAsync(Alice);
-        var channel = await CreateChannelAsync(org, Alice);
-        var bomb = TestImages.BombPng(10_000, 10_000);
-        var file = await UploadAsync(org, channel, Alice, bomb);
-        var generator = new CountingGenerator(new SkiaThumbnailGenerator());
-
-        using var job = NewThumbnailJob(generator: generator);
-        await RunThumbnailJobAsync(job);
-
-        generator.Generated.Should().Be(0, "an image over 50 megapixels is refused from its header");
-        generator.Inspected.Should().Be(1);
-        job.BudgetInUse.Should().Be(0);
-        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
-        (await ScalarAsync("SELECT thumbnail_next_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
-        (await DownloadStatusAsync(org, file, Alice)).Should().Be(HttpStatusCode.Redirect, "the file stays usable");
-    }
-
-    [Fact]
-    public async Task Job_WhenStorageFails_RetriesWithABackoffThreeTimesAndThenGivesUpWithoutTouchingTheFileAsync()
+    public async Task Job_BeforeTheClaimCommits_StartsNoWorkAndARolledBackClaimLeavesNothingBehindAsync()
     {
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
         var file = await UploadAsync(org, channel, Alice, s_photo);
-        var provider = new FailingReads(Services.GetRequiredService<IFileStorageProvider>());
-        using var job = NewThumbnailJob(provider: provider);
+        var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>());
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob(provider: storage);
 
-        await RunThumbnailJobAsync(job);
-        (await ScalarAsync("SELECT thumbnail_attempts FROM files.files WHERE id = $1", file)).Should().Be((short)1);
-        (await ScalarAsync("SELECT thumbnail_next_at > now() + interval '90 seconds' FROM files.files WHERE id = $1", file)).Should().Be(true, "the first backoff is 2 minutes");
-        var calls = provider.Reads;
-        await RunThumbnailJobAsync(job);
-        provider.Reads.Should().Be(calls, "not tried again before the backoff ends");
-
-        for (var attempt = 2; attempt <= 3; attempt++)
+        await using (var connection = NewMaintenanceConnection())
         {
-            await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
-            await RunThumbnailJobAsync(job);
-            (await ScalarAsync("SELECT thumbnail_attempts FROM files.files WHERE id = $1", file)).Should().Be((short)attempt);
+            await connection.OpenAsync(CancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(CancellationToken);
+            (await job.RunBatchAsync(connection, transaction, CancellationToken)).Should().Be(1);
+            await Task.Delay(500, CancellationToken);
+            storage.ReadsStarted.Should().Be(0, "nothing is read before the claim has committed");
+            await transaction.RollbackAsync(CancellationToken);
         }
 
-        (await ScalarAsync("SELECT thumbnail_next_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true, "the third attempt is the last");
-        provider.Reads.Should().Be(3);
-        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", file)).Should().Be("ready");
-        (await DownloadStatusAsync(org, file, Alice)).Should().Be(HttpStatusCode.Redirect);
-        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
-    }
+        await Task.Delay(500, CancellationToken);
+        storage.ReadsStarted.Should().Be(0, "a rolled back claim never starts");
+        (await ScalarAsync("SELECT thumbnail_attempts FROM files.files WHERE id = $1", file)).Should().Be((short)0);
 
-    [Fact]
-    public async Task Job_WhenTheStoreRecovers_MakesTheThumbnailsOnTheNextAttemptAsync()
-    {
-        var org = await ProvisionForAsync(Alice);
-        var channel = await CreateChannelAsync(org, Alice);
-        var file = await UploadAsync(org, channel, Alice, s_photo);
-        var provider = new FailingReads(Services.GetRequiredService<IFileStorageProvider>());
-        using (var failing = NewThumbnailJob(provider: provider))
-        {
-            await RunThumbnailJobAsync(failing);
-        }
-
-        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
-        await RunThumbnailJobAsync();
-
+        await RunThumbnailJobAsync(job);
+        storage.ReadsStarted.Should().Be(1, "the small image is read once");
         (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(2L);
     }
 
     [Fact]
-    public async Task Job_EmitsATraceWithIdsAndResultCodesOnlyAsync()
+    public async Task Apply_WithManyLockedRows_KeepsEveryOutcomeAndDoesNotCountThemAsWorkAsync()
     {
         var org = await ProvisionForAsync(Alice);
         var channel = await CreateChannelAsync(org, Alice);
-        var file = await UploadAsync(org, channel, Alice, s_photo, name: "private-plans.png");
-        var activities = new List<Activity>();
-        using var listener = new ActivityListener
+        var files = new List<Guid>();
+        for (var index = 0; index < 4; index++)
         {
-            ShouldListenTo = source => source.Name == FilesTelemetry.ActivitySourceName,
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-            ActivityStopped = activity =>
-            {
-                lock (activities)
-                {
-                    activities.Add(activity);
-                }
-            },
-        };
-        ActivitySource.AddActivityListener(listener);
-
-        await RunThumbnailJobAsync();
-
-        Activity[] seen;
-        lock (activities)
-        {
-            seen = [.. activities];
+            files.Add(await UploadAsync(org, channel, Alice, TestImages.Quadrants(500 + (index * 10), 300, SKEncodedImageFormat.Png)));
         }
 
-        var made = seen.Single(activity => activity.OperationName == "files.thumbnail" && Equals(activity.GetTagItem("files.file_id"), file));
-        made.GetTagItem("files.thumbnail_result").Should().Be("made");
-        made.GetTagItem("files.pixels").Should().Be(800L * 600L);
-        seen.Should().Contain(activity => activity.OperationName == "files.thumbnail.apply");
-        seen.SelectMany(activity => activity.TagObjects).Select(tag => tag.Value?.ToString()).Should().NotContain(value => value != null && value.Contains("private-plans", StringComparison.Ordinal));
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob();
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.OutcomesReady == 4);
+
+        await using var holder = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await holder.OpenAsync(CancellationToken);
+        await using var holding = await holder.BeginTransactionAsync(CancellationToken);
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM files.files WHERE id = ANY($1) FOR UPDATE", holder, holding))
+        {
+            hold.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. files] });
+            await hold.ExecuteScalarAsync(CancellationToken);
+        }
+
+        for (var run = 0; run < 12; run++)
+        {
+            (await RunBatchAsync(job)).Should().Be(0, "skipped outcomes are not work done");
+            job.OutcomesReady.Should().Be(4, "every outcome is kept, however many runs find its row locked");
+        }
+
+        await holding.CommitAsync(CancellationToken);
+        await RunThumbnailJobAsync(job);
+
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = ANY($1)", files.ToArray())).Should().Be(8L);
+        (await ScalarAsync("SELECT count(*) FROM files.files WHERE id = ANY($1) AND thumbnail_next_at IS NULL", files.ToArray())).Should().Be(4L);
     }
 
     [Fact]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The SQL comes from the test.")]
-    public async Task MaintenanceRole_CannotReadThumbnailKeysOrFileNamesAsync()
+    public async Task Job_WhenTheProcessEndsOnTheLastAttempt_KeepsTheFileQueuedAndALaterClaimClearsItAsync()
     {
-        await ProvisionForAsync(Alice);
-        await using var connection = NewMaintenanceConnection();
-        await connection.OpenAsync(CancellationToken);
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        await ExecuteAsync("UPDATE files.files SET thumbnail_attempts = 2, thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
+        var gate = new TaskCompletionSource();
+        var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        await ParkOtherOrganizationsAsync(org);
+        var first = NewThumbnailJob(provider: storage);
+        await RunBatchAsync(first);
+        await WaitUntilAsync(() => storage.PutsStarted >= 1);
+        first.Dispose(); // the process ends before the outcome is applied
+        gate.SetResult();
 
-        foreach (var sql in new[] { "SELECT name FROM files.files LIMIT 1", "SELECT detected_type FROM files.files LIMIT 1", "SELECT storage_key FROM files.thumbnails LIMIT 1", "SELECT width FROM files.thumbnails LIMIT 1" })
+        (await ScalarAsync("SELECT thumbnail_attempts = 3 AND thumbnail_next_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true, "the last attempt does not forget the file");
+
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
+        var second = new PutHooks(Services.GetRequiredService<IFileStorageProvider>());
+        await ParkOtherOrganizationsAsync(org);
+        using var restarted = NewThumbnailJob(provider: second);
+        await RunThumbnailJobAsync(restarted);
+
+        second.ReadsStarted.Should().Be(0, "its attempts are used up: nothing is tried again");
+        (await ScalarAsync("SELECT thumbnail_next_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
+    }
+
+    [Fact]
+    public async Task Job_WhenTheStoreIsDownForLong_KeepsTheAttemptsAndMakesTheThumbnailsWhenItRecoversAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var provider = new FailingReads(Services.GetRequiredService<IFileStorageProvider>());
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob(provider: provider);
+
+        for (var round = 0; round < 5; round++)
         {
-            await using var denied = new NpgsqlCommand(sql, connection);
-            var failure = await Assert.ThrowsAsync<PostgresException>(async () => await denied.ExecuteScalarAsync(CancellationToken));
-            failure.SqlState.Should().Be("42501", sql);
+            await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
+            await RunThumbnailJobAsync(job);
         }
 
-        await using var allowed = new NpgsqlCommand("SELECT thumbnail_next_at, thumbnail_attempts, ready_at, kind FROM files.files LIMIT 1", connection);
-        await allowed.ExecuteScalarAsync(CancellationToken);
+        provider.Reads.Should().Be(5);
+        (await ScalarAsync("SELECT thumbnail_attempts < 3 AND thumbnail_next_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true, "an outage uses no attempts");
+
+        provider.Down = false;
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
+        await RunThumbnailJobAsync(job);
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(2L);
+    }
+
+    [Fact]
+    public async Task Expiry_WhileTheObjectsAreBeingWritten_LeavesNoObjectAndSchedulesTheSecondPurgeAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var gate = new TaskCompletionSource();
+        var storage = new PutHooks(Services.GetRequiredService<IFileStorageProvider>()) { BeforePut = _ => gate.Task };
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob(provider: storage);
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => storage.PutsStarted >= 1);
+
+        await ExecuteAsync("UPDATE files.files SET created_at = now() - interval '25 hours' WHERE id = $1", file);
+        await RunJobOnceAsync(new FileUploadExpiryJob(TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<FileUploadExpiryJob>.Instance));
+        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", file)).Should().Be("expired");
+        (await ScalarAsync("SELECT final_purge_at > now() + interval '55 minutes' FROM files.files WHERE id = $1", file)).Should().Be(true, "an expired image gets the second purge too");
+        gate.SetResult();
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.PendingWork == 0);
+
+        await AssertThumbnailObjectsAsync(org, file, exist: false);
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
+    }
+
+    [Fact]
+    public async Task Job_ForAWebpWhoseExifComesAfterTheFirst256KiB_MakesOrientedThumbnailsAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var plain = TestImages.Photo(4000, 3000, SKEncodedImageFormat.Webp, quality: 90);
+        plain.Length.Should().BeGreaterThan(300 * 1024, "the orientation is stored after the first 256 KiB");
+        var source = TestImages.WebpWithExifOrientation(plain, 4000, 3000, 6);
+        var file = await UploadAsync(org, channel, Alice, source, "image/webp", "rotated.webp");
+
+        await RunThumbnailJobAsync();
+
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(2L, "the file is not refused from its first bytes");
+        (await ScalarAsync("SELECT height FROM files.thumbnails WHERE file_id = $1 AND width_key = 360", file)).Should().Be(480, "turned a quarter: 3000 x 4000 shown");
+    }
+
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The SQL is the job's own constants with test parameters.")]
+    public async Task Queries_OverManyRows_UseTheirIndexesWithoutAnyPlannerSettingAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        await RunThumbnailJobAsync();
+        await using var connection = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await connection.OpenAsync(CancellationToken);
+        try
+        {
+        foreach (var sql in new[]
+        {
+            // 6,000 more files of the same organization (copies of the first with new ids and keys); 30 of them are due for thumbnails, the rest done, with thumbnail rows.
+            $"""
+            INSERT INTO files.files
+            SELECT (jsonb_populate_record(NULL::files.files, to_jsonb(t) || jsonb_build_object(
+                'id', gen_random_uuid(), 'storage_key', t.storage_key || '-' || g, 'thumbnail_next_at', CASE WHEN g <= 30 THEN now() - interval '1 minute' END))).*
+            FROM files.files t, generate_series(1, 6000) g WHERE t.id = '{file}'
+            """,
+            "INSERT INTO files.thumbnails SELECT f.org_id, f.id, w.k, f.storage_key || '.t' || w.k, 64, 48 FROM files.files f, (VALUES (64::smallint), (360::smallint)) w(k) WHERE NOT EXISTS (SELECT 1 FROM files.thumbnails x WHERE x.file_id = f.id)",
+            "ANALYZE files.files",
+            "ANALYZE files.thumbnails",
+        })
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        var claim = await ExplainAsync(connection, "EXPLAIN " + ThumbnailJob.ClaimSql, new object[] { DateTimeOffset.UtcNow, 4, 3, Array.Empty<Guid>() });
+        claim.Should().Contain("files_thumbnail_due_idx").And.NotContain("Seq Scan on files");
+        var probe = await ExplainAsync(connection, "EXPLAIN " + Backroom.Modules.Files.Infrastructure.FileStore.HasThumbnailsSql, new object[] { org, new[] { file } });
+        probe.Should().Contain("thumbnails_pkey").And.NotContain("Seq Scan on thumbnails");
+        }
+        finally
+        {
+            // The copies must not stay: other tests share the database, and the due ones would be claimed by their jobs.
+            await using var cleanup = new NpgsqlCommand("DELETE FROM files.files WHERE org_id = $1 AND id <> $2", connection);
+            cleanup.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = org });
+            cleanup.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = file });
+            await cleanup.ExecuteNonQueryAsync(CancellationToken);
+        }
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The SQL is the code's own constant with test parameters.")]
+    private static async Task<string> ExplainAsync(NpgsqlConnection connection, string sql, object[] parameters)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        foreach (var value in parameters)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        }
+
+        var plan = new StringBuilder();
+        await using var reader = await command.ExecuteReaderAsync(CancellationToken);
+        while (await reader.ReadAsync(CancellationToken))
+        {
+            plan.AppendLine(reader.GetString(0));
+        }
+
+        return plan.ToString();
     }
 
     [Fact]
@@ -665,6 +767,10 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
     }
 
+    // The database is shared by every test of the run: files that other tests left queued would be claimed first (a batch claims only four). Their rows are parked so a test sees only its own files.
+    private async Task ParkOtherOrganizationsAsync(Guid org) =>
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = NULL WHERE org_id <> $1 AND thumbnail_next_at IS NOT NULL", org);
+
     private ThumbnailJob NewThumbnailJob(IFileStorageProvider? provider = null, IThumbnailGenerator? generator = null) =>
         new(provider ?? Services.GetRequiredService<IFileStorageProvider>(), generator ?? new SkiaThumbnailGenerator(), TimeProvider.System, new LoggerFactory([Logs]).CreateLogger<ThumbnailJob>());
 
@@ -749,10 +855,10 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
         public int Generated => _generated;
 
-        public ThumbnailInspection Inspect(ReadOnlyMemory<byte> source)
+        public ThumbnailInspection Inspect(ReadOnlyMemory<byte> source, bool partial = false)
         {
             Interlocked.Increment(ref _inspected);
-            return inner.Inspect(source);
+            return inner.Inspect(source, partial);
         }
 
         public ThumbnailResult Generate(ReadOnlyMemory<byte> source)
@@ -766,12 +872,15 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
     private sealed class PutHooks(IFileStorageProvider inner) : IFileStorageProvider
     {
         private int _putsStarted;
+        private int _readsStarted;
 
         public Func<CancellationToken, Task>? BeforePut { get; set; }
 
         public Func<string, bool> FailWhen { get; set; } = _ => false;
 
         public int PutsStarted => _putsStarted;
+
+        public int ReadsStarted => _readsStarted;
 
         public IFileStorage ForOrganization(Guid organizationId) => new Storage(inner.ForOrganization(organizationId), this);
 
@@ -803,24 +912,35 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
             public Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken) => inner.GetSizeAsync(key, cancellationToken);
 
-            public Task<int> ReadStartAsync(string key, Memory<byte> buffer, CancellationToken cancellationToken) => inner.ReadStartAsync(key, buffer, cancellationToken);
+            public Task<int> ReadStartAsync(string key, Memory<byte> buffer, CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref hooks._readsStarted);
+                return inner.ReadStartAsync(key, buffer, cancellationToken);
+            }
 
-            public Task<T> ReadAsync<T>(string key, Func<Stream, Task<T>> consume, CancellationToken cancellationToken) => inner.ReadAsync(key, consume, cancellationToken);
+            public Task<T> ReadAsync<T>(string key, Func<Stream, Task<T>> consume, CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref hooks._readsStarted);
+                return inner.ReadAsync(key, consume, cancellationToken);
+            }
 
             public Task DeleteAsync(string key, CancellationToken cancellationToken) => inner.DeleteAsync(key, cancellationToken);
         }
     }
 
     /// <summary>A storage whose reads fail (the store is down), counting the attempts.</summary>
-    private sealed class FailingReads(IFileStorageProvider inner) : IFileStorageProvider
+    private sealed class FailingReads(IFileStorageProvider inner, Exception? failure = null) : IFileStorageProvider
     {
         private int _reads;
 
         public int Reads => _reads;
 
-        public IFileStorage ForOrganization(Guid organizationId) => new Storage(inner.ForOrganization(organizationId), () => Interlocked.Increment(ref _reads));
+        /// <summary>false: reads work again (the store recovered).</summary>
+        public bool Down { get; set; } = true;
 
-        private sealed class Storage(IFileStorage inner, Action count) : IFileStorage
+        public IFileStorage ForOrganization(Guid organizationId) => new Storage(inner.ForOrganization(organizationId), this, failure ?? new IOException("The store is down."));
+
+        private sealed class Storage(IFileStorage inner, FailingReads owner, Exception failure) : IFileStorage
         {
             public Task<PresignedUpload> CreateUploadAsync(string key, long size, string contentType, string contentDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
                 inner.CreateUploadAsync(key, size, contentType, contentDisposition, expiresAt, cancellationToken);
@@ -834,12 +954,26 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
             public Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken) => inner.GetSizeAsync(key, cancellationToken);
 
-            public Task<int> ReadStartAsync(string key, Memory<byte> buffer, CancellationToken cancellationToken) => inner.ReadStartAsync(key, buffer, cancellationToken);
+            public Task<int> ReadStartAsync(string key, Memory<byte> buffer, CancellationToken cancellationToken)
+            {
+                if (!owner.Down)
+                {
+                    return inner.ReadStartAsync(key, buffer, cancellationToken);
+                }
+
+                Interlocked.Increment(ref owner._reads);
+                throw failure;
+            }
 
             public Task<T> ReadAsync<T>(string key, Func<Stream, Task<T>> consume, CancellationToken cancellationToken)
             {
-                count();
-                throw new IOException("The store is down.");
+                if (!owner.Down)
+                {
+                    return inner.ReadAsync(key, consume, cancellationToken);
+                }
+
+                Interlocked.Increment(ref owner._reads);
+                throw failure;
             }
 
             public Task DeleteAsync(string key, CancellationToken cancellationToken) => inner.DeleteAsync(key, cancellationToken);

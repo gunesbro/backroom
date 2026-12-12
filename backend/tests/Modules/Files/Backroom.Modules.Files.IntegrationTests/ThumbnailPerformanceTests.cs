@@ -55,23 +55,36 @@ public sealed class ThumbnailPerformanceTests
 
     [Theory]
     [InlineData("png-50mp")]
-    [InlineData("jpeg-progressive-50mp")]
+    [InlineData("png-interlaced-8bit")]
+    [InlineData("png-interlaced-16bit")]
+    [InlineData("jpeg-progressive")]
+    [InlineData("jpeg-one-scan-per-component")]
+    [InlineData("jpeg-baseline")]
     [InlineData("gif-49mp")]
     [InlineData("webp-lossless-20mp")]
+    [InlineData("webp-lossy-alpha")]
+    [InlineData("webp-lossy")]
     [InlineData("png-tall")]
     public async Task Generate_OfTheWorstImagesOfEachFormat_StaysWithinItsEstimatedMemoryAsync(string kind)
     {
         // The worst case the limits allow for each format, decoded for real. The job reserves the estimate from the budget, so a decode that needs more would break the memory bound.
         var source = kind switch
         {
-            "png-50mp" => TestImages.BombPng(10_000, 5_000),
-            "jpeg-progressive-50mp" => TestImages.AsProgressiveHeader(TestImages.Quadrants(8_000, 6_200, SKEncodedImageFormat.Jpeg)),
+            "png-50mp" => TestImages.ZeroPng(10_000, 5_000, 8, 6, false),
+            "png-interlaced-8bit" => TestImages.ZeroPng(8_000, 6_200, 8, 6, true),
+            "png-interlaced-16bit" => TestImages.ZeroPng(8_000, 6_200, 16, 6, true),
+            "jpeg-progressive" => TestImages.AsProgressiveHeader(TestImages.Quadrants(8_000, 6_200, SKEncodedImageFormat.Jpeg)),
+            "jpeg-one-scan-per-component" => TestImages.AsSingleComponentScan(TestImages.Quadrants(8_000, 6_200, SKEncodedImageFormat.Jpeg)),
+            "jpeg-baseline" => TestImages.Quadrants(8_000, 6_200, SKEncodedImageFormat.Jpeg),
             "gif-49mp" => TestImages.Gif(7_000, 7_000, 0, 1),
             "webp-lossless-20mp" => LosslessWebp(5_000, 4_000),
+            "webp-lossy-alpha" => TestImages.LossyWebpWithAlpha(8_000, 6_200),
+            "webp-lossy" => TestImages.Quadrants(8_000, 6_200, SKEncodedImageFormat.Webp),
             _ => TestImages.BombPng(360, 138_800),
         };
         var inspection = _generator.Inspect(source);
-        if (kind == "png-tall")
+        var refused = kind is "png-tall" or "png-interlaced-16bit";
+        if (refused)
         {
             inspection.Failure.Should().Be(ThumbnailFailure.TooLarge, "refused before anything is decoded");
         }
@@ -89,7 +102,7 @@ public sealed class ThumbnailPerformanceTests
 
         var extra = sampler.Peak - before;
         Report($"THUMBNAIL-MEMORY {kind} source={source.Length / 1024} KiB time={stopwatch.Elapsed.TotalMilliseconds:F0} ms peak-extra-working-set={extra / (1024 * 1024)} MiB estimate={inspection.DecodeBytes / (1024 * 1024)} MiB result={(result.Failure?.ToString() ?? "made")}");
-        if (kind != "png-tall")
+        if (!refused)
         {
             extra.Should().BeLessThan(inspection.DecodeBytes + (16L * 1024 * 1024), "the estimate the memory budget uses holds");
         }

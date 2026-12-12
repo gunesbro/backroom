@@ -167,6 +167,119 @@ internal static class TestImages
         return output.ToArray();
     }
 
+    /// <summary>
+    /// A PNG of zeros with the given bit depth, colour type and (Adam7) interlacing, as large as asked for in a few kilobytes: what a decoder must hold to read it depends on the format, not on the file's size.
+    /// </summary>
+    public static byte[] ZeroPng(int width, int height, int bitDepth, int colorType, bool interlaced)
+    {
+        using var output = new MemoryStream();
+        output.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        var header = new byte[13];
+        WriteBigEndian(header, 0, (uint)width);
+        WriteBigEndian(header, 4, (uint)height);
+        header[8] = (byte)bitDepth;
+        header[9] = (byte)colorType;
+        header[12] = (byte)(interlaced ? 1 : 0);
+        WriteChunk(output, "IHDR"u8, header);
+        var channels = colorType switch { 0 => 1, 2 => 3, 3 => 1, 4 => 2, _ => 4 };
+        var bitsPerPixel = channels * bitDepth;
+        using var raw = new MemoryStream();
+        using (var zlib = new ZLibStream(raw, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            int[][] passes = interlaced
+                ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]]
+                : [[0, 0, 1, 1]];
+            foreach (var pass in passes)
+            {
+                var passWidth = width > pass[0] ? (width - pass[0] + pass[2] - 1) / pass[2] : 0;
+                var passHeight = height > pass[1] ? (height - pass[1] + pass[3] - 1) / pass[3] : 0;
+                if (passWidth == 0 || passHeight == 0)
+                {
+                    continue;
+                }
+
+                var line = new byte[1 + (((passWidth * bitsPerPixel) + 7) / 8)];
+                for (var y = 0; y < passHeight; y++)
+                {
+                    zlib.Write(line);
+                }
+            }
+        }
+
+        WriteChunk(output, "IDAT"u8, raw.ToArray());
+        WriteChunk(output, "IEND"u8, []);
+        return output.ToArray();
+    }
+
+    /// <summary>The JPEG with its first scan carrying one component only (the other two follow in scans of their own): the decoder has to keep the coefficients of the whole image.</summary>
+    public static byte[] AsSingleComponentScan(byte[] baselineJpeg)
+    {
+        for (var index = 2; index + 5 < baselineJpeg.Length; index++)
+        {
+            if (baselineJpeg[index] == 0xFF && baselineJpeg[index + 1] == 0xDA)
+            {
+                var length = (baselineJpeg[index + 2] << 8) | baselineJpeg[index + 3];
+                var end = index + 2 + length;
+                using var output = new MemoryStream();
+                output.Write(baselineJpeg, 0, index);
+                output.Write([0xFF, 0xDA, 0x00, 0x08, 0x01, baselineJpeg[index + 5], baselineJpeg[index + 6], baselineJpeg[end - 3], baselineJpeg[end - 2], baselineJpeg[end - 1]]);
+                output.Write(baselineJpeg, end, baselineJpeg.Length - end);
+                return output.ToArray();
+            }
+        }
+
+        throw new InvalidOperationException("No scan header.");
+    }
+
+    /// <summary>A WebP with the extended header and an EXIF chunk after the image data (where WebP keeps it) that carries the orientation.</summary>
+    public static byte[] WebpWithExifOrientation(byte[] plainWebp, int width, int height, int orientation)
+    {
+        using var output = new MemoryStream();
+        var chunks = plainWebp.AsSpan(12); // the "VP8 " chunk of the simple file format
+        var exif = new byte[]
+        {
+            0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // little-endian TIFF header, first IFD at 8
+            0x01, 0x00, // one entry
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, (byte)orientation, 0x00, 0x00, 0x00, // Orientation, SHORT, one value
+            0x00, 0x00, 0x00, 0x00, // no next IFD
+        };
+        var vp8x = new byte[10];
+        vp8x[0] = 0x08; // the EXIF flag
+        vp8x[4] = (byte)((width - 1) & 0xFF);
+        vp8x[5] = (byte)(((width - 1) >> 8) & 0xFF);
+        vp8x[6] = (byte)(((width - 1) >> 16) & 0xFF);
+        vp8x[7] = (byte)((height - 1) & 0xFF);
+        vp8x[8] = (byte)(((height - 1) >> 8) & 0xFF);
+        vp8x[9] = (byte)(((height - 1) >> 16) & 0xFF);
+        var payload = 4 + 8 + vp8x.Length + chunks.Length + 8 + exif.Length;
+        output.Write("RIFF"u8);
+        output.Write(BitConverter.GetBytes(payload));
+        output.Write("WEBP"u8);
+        output.Write("VP8X"u8);
+        output.Write(BitConverter.GetBytes(vp8x.Length));
+        output.Write(vp8x);
+        output.Write(chunks);
+        output.Write("EXIF"u8);
+        output.Write(BitConverter.GetBytes(exif.Length));
+        output.Write(exif);
+        return output.ToArray();
+    }
+
+    /// <summary>A lossy WebP with an alpha channel (VP8X and ALPH chunks).</summary>
+    public static byte[] LossyWebpWithAlpha(int width, int height)
+    {
+        using var bitmap = new SKBitmap(width, height);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            using var paint = new SKPaint { Shader = SKShader.CreateLinearGradient(new SKPoint(0, 0), new SKPoint(width, height), [new SKColor(200, 30, 30, 255), new SKColor(30, 30, 200, 40)], SKShaderTileMode.Clamp) };
+            canvas.DrawRect(0, 0, width, height, paint);
+        }
+
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Webp, 80);
+        return data.ToArray();
+    }
+
     /// <summary>A JPEG whose frame header says "progressive" (SOF2) instead of "baseline": a decoder allocates what a progressive image needs before it reads a scan (which then fails).</summary>
     public static byte[] AsProgressiveHeader(byte[] baselineJpeg)
     {
