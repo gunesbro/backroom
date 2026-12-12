@@ -131,6 +131,9 @@ function findMessage(
   return undefined;
 }
 
+/** The cached copy of a message, if it is loaded (to learn what it was before a live change). */
+export const cachedMessage = findMessage;
+
 /**
  * Changes the quote of every cached reply to this message (a quote is a snapshot, so an edit or delete of the original
  * reaches it here). One pass over the loaded pages, which hold at most a few hundred messages; nothing changes (and
@@ -193,7 +196,7 @@ export function tombstoneOf(message: Message, versionSeq: number, deletedAt: str
  * The conversation whose cache an event of a message belongs to: a reply's event is announced to the thread's parent
  * (`conversationId`) and names the thread (`threadId`), whose messages are cached under the thread's own id.
  */
-const cacheOf = (event: { conversationId: string; threadId?: string | null | undefined }): string =>
+export const cacheOf = (event: { conversationId: string; threadId?: string | null | undefined }): string =>
   event.threadId ?? event.conversationId;
 
 /**

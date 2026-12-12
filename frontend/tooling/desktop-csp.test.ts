@@ -51,12 +51,14 @@ describe('desktop CSP', () => {
     expect(Object.fromEntries(spike)).toEqual(Object.fromEntries(expected));
   });
 
-  it('local-check CSP equals the base CSP plus the AppHost origins in connect-src', () => {
+  it('local-check CSP equals the base CSP plus the AppHost origins in connect-src and the object storage in img-src', () => {
     const base = readCsp('tauri.conf.json');
     const local = readCsp('tauri.local.conf.json');
 
     const expected = new Map(base);
     expected.set('connect-src', [...(base.get('connect-src') ?? []), ...APPHOST_ORIGINS]);
+    // Thumbnails are images straight from the development object storage (signed addresses of 60 seconds).
+    expected.set('img-src', [...(base.get('img-src') ?? []), 'http://localhost:8333']);
 
     expect(Object.fromEntries(local)).toEqual(Object.fromEntries(expected));
   });

@@ -19,7 +19,7 @@ describe('sizeParts', () => {
 describe('extensionLabel', () => {
   it.each([
     ['tasarim-v2.pdf', 'PDF'],
-    ['ikon-seti-v3.fig', 'FIG'],
+    ['icon-set-v3.bin', 'BIN'],
     ['archive.tar.gz', 'GZ'],
     ['README', ''],
     ['.gitignore', ''],
@@ -43,5 +43,19 @@ describe('uploadName', () => {
 
   it('NameLength_CountsCodePointsNotCodeUnits', () => {
     expect(nameLength('a\u{1F600}b')).toBe(3);
+  });
+});
+
+describe('sizeParts precise', () => {
+  it.each([
+    [14.2 * 1024 * 1024, 'en', '14.2'],
+    [14.2 * 1024 * 1024, 'tr', '14,2'],
+    [1.1 * 1024 * 1024, 'tr', '1,1'],
+  ] as const)('SizeParts_PreciseFor%sBytesIn%s_Is%s', (bytes, locale, value) => {
+    expect(sizeParts(bytes, locale, true)).toEqual({ key: 'sizeMb', value });
+  });
+
+  it('SizeParts_WithoutPrecise_StaysWholeFromTenMegabytes', () => {
+    expect(sizeParts(14.2 * 1024 * 1024, 'en').value).toBe('14');
   });
 });

@@ -22,12 +22,20 @@ function numberFormat(locale: Locale, digits: number): Intl.NumberFormat {
 }
 
 /** The unit and the formatted number of a size ("2,4" and MB in Turkish, "2.4" in English), always in the given locale. */
-export function sizeParts(bytes: number, locale: Locale): { key: SizeKey; value: string } {
+export function sizeParts(
+  bytes: number,
+  locale: Locale,
+  /** Megabytes always with one decimal ("14,2 MB" as the design shows a file list). */
+  precise = false,
+): { key: SizeKey; value: string } {
   if (bytes < KB) return { key: 'sizeBytes', value: numberFormat(locale, 0).format(bytes) };
   if (bytes < MB)
     return { key: 'sizeKb', value: numberFormat(locale, bytes < 10 * KB ? 1 : 0).format(bytes / KB) };
   if (bytes < GB)
-    return { key: 'sizeMb', value: numberFormat(locale, bytes < 10 * MB ? 1 : 0).format(bytes / MB) };
+    return {
+      key: 'sizeMb',
+      value: numberFormat(locale, precise || bytes < 10 * MB ? 1 : 0).format(bytes / MB),
+    };
   return { key: 'sizeGb', value: numberFormat(locale, 1).format(bytes / GB) };
 }
 

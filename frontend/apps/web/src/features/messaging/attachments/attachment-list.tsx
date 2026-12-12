@@ -7,7 +7,9 @@ import { attachmentMessages, type AttachmentKey } from './attachments-messages';
 import { useAttachments } from './attachments-context';
 import { sizeParts } from './format';
 import { forgetOrganizationUsage } from './quota-usage';
+import { downloadErrorKey } from './download-errors';
 import { KindTile } from './kind-tile';
+import { Thumbnail } from './thumbnail';
 import { startDownload } from './save-file';
 import type { Attachment } from './types';
 import './attachments.css';
@@ -18,14 +20,6 @@ const KIND_KEYS: Readonly<Record<string, AttachmentKey>> = {
   spreadsheet: 'kindSpreadsheet',
   archive: 'kindArchive',
 };
-
-function downloadErrorKey(error: unknown): AttachmentKey {
-  if (error instanceof ApiError) {
-    if (error.code === 'files.not_found') return 'downloadGone';
-    if (error.status === 409) return 'downloadScanning';
-  }
-  return 'downloadFailed';
-}
 
 /**
  * The files of a message (docs/design: Main, the file card): a tile with the extension, the name, the size and an
@@ -75,6 +69,9 @@ export function AttachmentList({
   }, [asking, files]);
 
   if (files.length === 0) return null;
+  // Only an image the server has a thumbnail for, and only where the file service can give the address.
+  const withPicture = (file: Attachment) =>
+    file.hasThumbnail && file.kind === 'image' && !sending && context?.api.thumbnailUrl !== undefined;
   const mine = context !== null && authorAccountId !== '' && authorAccountId === context.ownAccountId;
   const canChange = context !== null && !sending;
 
@@ -133,7 +130,19 @@ export function AttachmentList({
           const sizeText = t(size.key, { value: size.value });
           const kindText = t(KIND_KEYS[file.kind] ?? 'kindOther');
           return (
-            <li key={file.fileId} className="bm-file">
+            <li key={file.fileId} className={withPicture(file) ? 'bm-file bm-file--picture' : 'bm-file'}>
+              {withPicture(file) && context && (
+                <Thumbnail
+                  api={context.api}
+                  accountId={context.ownAccountId ?? ''}
+                  orgId={context.orgId}
+                  fileId={file.fileId}
+                  size={360}
+                  // The file's name is next to it: the picture adds nothing for a screen reader.
+                  label=""
+                  fallback={<KindTile name={file.name} kind={file.kind} />}
+                />
+              )}
               <KindTile name={file.name} kind={file.kind} />
               <span className="bm-file__text">
                 <b className="bm-file__name">{file.name}</b>

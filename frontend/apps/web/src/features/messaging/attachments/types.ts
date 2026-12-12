@@ -59,4 +59,14 @@ export type FilesApi = {
     signal?: AbortSignal,
   ) => Promise<{ url: string; expiresAt: string }>;
   remove: (orgId: string, fileId: string) => Promise<void>;
+  /**
+   * The 60-second signed address of the file's thumbnail (`GET .../thumbnails/{size}` with `Accept: application/json`; access is
+   * checked again), or undefined when it has none (404). Never the original. Used by the thumbnail cache only.
+   */
+  thumbnailUrl?: (
+    orgId: string,
+    fileId: string,
+    size: 64 | 360,
+    signal?: AbortSignal,
+  ) => Promise<{ url: string; expiresAt: string } | undefined>;
 };

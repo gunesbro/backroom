@@ -22,6 +22,8 @@ import {
   applyLiveMessage,
   applyMessageDeleted,
   applyMessageEdited,
+  cachedMessage,
+  cacheOf,
   applyPinChanged,
   applyReactionsChanged,
   applyThreadSummaryChanged,
@@ -43,6 +45,13 @@ import { clearBoundaryTimers, scheduleBoundarySync } from './plan-limits/boundar
 import { clearPollReads, notePollVersion } from './polls/poll-live';
 import { scheduledKey } from './scheduled/scheduled-queries';
 import { noteFileOutcome } from './attachments/file-events';
+import {
+  hasCachedTabs,
+  hasTabContent,
+  refreshAllConversationTabs,
+  refreshTabsOfEvent,
+  removeMessageFromTabs,
+} from './files-links/tab-lists';
 import { RealtimeContext } from './realtime-context';
 import type { Cell, MessagingApi } from './api';
 import type { MessageSync } from './sync/use-sync';
@@ -246,6 +255,28 @@ export function useLiveUpdates({
       catchUp(false);
     };
 
+    // A message left the Files and Links lists (deleted, or edited to have no file or link): its rows go at once. A
+    // message that is not loaded here cannot be judged, so the held lists read their first page again instead.
+    const forgetInTabs = (
+      orgId: string,
+      conversationId: string,
+      cacheId: string,
+      messageId: string,
+      unknown: boolean,
+    ) => {
+      let found = removeMessageFromTabs(queryClient, orgId, conversationId, messageId);
+      if (cacheId !== conversationId) {
+        found = removeMessageFromTabs(queryClient, orgId, cacheId, messageId) || found;
+      }
+      if (
+        unknown &&
+        !found &&
+        (hasCachedTabs(queryClient, orgId, conversationId) || hasCachedTabs(queryClient, orgId, cacheId))
+      ) {
+        refreshTabsOfEvent(queryClient, orgId, conversationId, cacheId);
+      }
+    };
+
     const posted = (
       eventOrg: string,
       channelId: string,
@@ -254,6 +285,10 @@ export function useLiveUpdates({
     ) => {
       const current = latest.current;
       if (eventOrg !== current.orgId) return;
+      // A message with files or links is a new row of the conversation's tabs (a reply's go with the thread's own).
+      if (hasTabContent(message, config.attachmentsEnabled, config.richTextEnabled)) {
+        refreshTabsOfEvent(queryClient, eventOrg, channelId, replyThread ?? channelId);
+      }
       if (replyThread !== undefined) {
         // A reply belongs to its thread's cache, with the thread's numbers: it touches neither the channel's messages,
         // its unread count nor its activity mark (a reference row, which does, comes as an event of its own).
@@ -320,7 +355,30 @@ export function useLiveUpdates({
         }
       }),
       gated('MessageEdited', (event) => {
-        if (event.orgId === latest.current.orgId) applyMessageEdited(queryClient, event);
+        if (event.orgId !== latest.current.orgId) return;
+        // What the message was before the edit decides whether the tabs can have changed: read before it is applied.
+        const before = cachedMessage(queryClient, event.orgId, cacheOf(event), event.messageId);
+        applyMessageEdited(queryClient, event);
+        const had = before
+          ? hasTabContent(before, config.attachmentsEnabled, config.richTextEnabled)
+          : undefined;
+        // The new list of files, or (absent: unchanged) the old one.
+        const has = hasTabContent(
+          {
+            blocks: event.blocks,
+            noteBlocks: event.noteBlocks,
+            forward: event.forward,
+            attachments: event.attachments ?? before?.attachments,
+          },
+          config.attachmentsEnabled,
+          config.richTextEnabled,
+        );
+        if (has) {
+          refreshTabsOfEvent(queryClient, event.orgId, event.conversationId, cacheOf(event));
+        } else if (had !== false) {
+          // It had rows (or may have had): they go, with no request.
+          forgetInTabs(event.orgId, event.conversationId, cacheOf(event), event.messageId, had === undefined);
+        }
       }),
       // The scan of an uploaded file finished (to the uploader only): the upload that waits for it goes on or stops.
       gated('FileReady', (event) => {
@@ -334,7 +392,14 @@ export function useLiveUpdates({
       }),
       gated('MessageDeleted', (event) => {
         if (event.orgId !== latest.current.orgId) return;
+        const before = cachedMessage(queryClient, event.orgId, cacheOf(event), event.messageId);
         applyMessageDeleted(queryClient, event);
+        const had = before
+          ? hasTabContent(before, config.attachmentsEnabled, config.richTextEnabled)
+          : undefined;
+        if (had !== false) {
+          forgetInTabs(event.orgId, event.conversationId, cacheOf(event), event.messageId, had === undefined);
+        }
         if (config.sidebarPrefsEnabled) scheduleAllDmsRefresh(queryClient, event.orgId, event.conversationId);
         latest.current.onMessageDeleted?.(event.messageId);
       }),
@@ -443,6 +508,7 @@ export function useLiveUpdates({
             catchUp(true);
           }
           refreshPins(queryClient, latest.current.orgId);
+          refreshAllConversationTabs(queryClient, latest.current.orgId);
           if (config.savedEnabled) refreshSavedLists(queryClient, latest.current.orgId);
         }
       }),
