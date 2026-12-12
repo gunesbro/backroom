@@ -416,3 +416,35 @@ public sealed class ConversationFilesFlagTests(PostgresDatabase database, Keyclo
         }
     }
 }
+
+/// <summary>With <c>Features:Files</c> on and <c>Features:Attachments</c> off, deleting a message still releases the files it carried (stored rows from an earlier run stay consistent).</summary>
+[Collection(CellCollection.Name)]
+public sealed class MessageDeleteWithAttachmentsOffTests(PostgresDatabase database, KeycloakRealm keycloak, SeaweedFsServer storage, ClamAvServer scanner)
+    : FilesTestBase(database, keycloak, storage, scanner)
+{
+    protected override IReadOnlyDictionary<string, string> CellConfiguration => new Dictionary<string, string> { ["Features:Files"] = "true", ["Features:MessageEdit"] = "true" };
+
+    [Fact]
+    public async Task DeleteMessage_WithTheAttachmentsFlagOff_StillReleasesItsAttachedFilesAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var account = await AccountAsync(Alice);
+        using var sent = await PostAsync($"/api/v1/orgs/{org}/conversations/{channel}/messages", Alice, new { clientMessageId = Guid.NewGuid(), text = "with a file" });
+        sent.EnsureSuccessStatusCode();
+        var message = (await ReadJsonAsync(sent))["id"]!.GetValue<Guid>();
+        var file = Guid.CreateVersion7();
+        await ExecuteAsync(
+            """
+            INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, detected_type, kind, storage_key, status, created_at, shared_at, ready_at, message_id, disposition_stored)
+            VALUES ($1, $2, $3, $4, 'a.png', 1000, 'image/png', 'image/png', 'image', $2 || '/' || $1, 'attached', now(), now(), now(), $5, true)
+            """,
+            file, org, account, channel, message);
+        await ExecuteAsync("INSERT INTO messaging.message_attachments (org_id, message_id, file_id, position) VALUES ($1, $2, $3, 1)", org, message, file);
+
+        using var deleted = await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{org}/messages/{message}", Alice, null);
+
+        deleted.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await ScalarAsync("SELECT status FROM files.files WHERE id = $1", file)).Should().Be("deleted", "the tombstone erased the attachment rows, so the file must not stay attached");
+    }
+}

@@ -17,6 +17,6 @@ internal sealed class UnavailableFileAttachments : IFileAttachments
     public Task<IReadOnlyList<FileAttachment>> DescribeAsync(Guid organizationId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken) =>
         throw new InvalidOperationException(Message);
 
-    public Task<int> ReleaseAsync(Guid organizationId, Guid messageId, DateTimeOffset at, CancellationToken cancellationToken) =>
-        throw new InvalidOperationException(Message);
+    // Without the Files module no message can carry a file, so a delete has nothing to release (it is called whatever the flag says).
+    public Task<int> ReleaseAsync(Guid organizationId, Guid messageId, DateTimeOffset at, CancellationToken cancellationToken) => Task.FromResult(0);
 }

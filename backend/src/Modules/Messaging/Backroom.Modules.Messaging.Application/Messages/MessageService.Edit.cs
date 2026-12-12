@@ -216,10 +216,9 @@ internal sealed partial class MessageService
 
         // The tombstone has erased the attachment rows; the files become deleted in the same transaction (their objects go by a job within the hour), so no
         // download works from the commit on (docs/contracts/phase-2.md, flow 6, step 6).
-        if (attachmentsFeature.Enabled)
-        {
-            await fileAttachments.ReleaseAsync(organizationId, messageId, now, cancellationToken);
-        }
+        // The files are released whenever the Files module is registered, whatever the flag says (its fallback releases nothing), so no file stays attached to a message
+        // that no longer carries it.
+        await fileAttachments.ReleaseAsync(organizationId, messageId, now, cancellationToken);
 
         await outbox.AddAsync(
             new MessageDeleted(ids.NewId(), organizationId, now, head.ConversationId, messageId, isAuthor ? null : accountId),

@@ -20,11 +20,24 @@ namespace Backroom.Modules.Files.IntegrationTests;
 /// </summary>
 [Collection(CellCollection.Name)]
 public sealed class ConversationFilesQueryTests(PostgresDatabase database, KeycloakRealm keycloak, SeaweedFsServer storage, ClamAvServer scanner)
-    : FilesTestBase(database, keycloak, storage, scanner)
+    : FilesTestBase(database, keycloak, storage, scanner), IAsyncLifetime
 {
     private const int Files = 60_000;
     private const int PageSize = 101;
     private const int Runs = 30;
+
+    private readonly List<Guid> _seededOrganizations = [];
+
+    /// <summary>The seeded files are not the other tests' business: batch jobs (upload expiry, purge) read every row of the shared database, so they are deleted when the test ends.</summary>
+    public new async ValueTask DisposeAsync()
+    {
+        if (_seededOrganizations.Count > 0)
+        {
+            await ExecuteAsync("DELETE FROM files.files WHERE org_id = ANY($1)", _seededOrganizations.ToArray());
+        }
+
+        await base.DisposeAsync();
+    }
 
     [Fact]
     public async Task Candidates_OnABusyConversation_WalkTheirOwnIndexAndStayBoundedAsync()
@@ -32,6 +45,7 @@ public sealed class ConversationFilesQueryTests(PostgresDatabase database, Keycl
         var organizationId = await ProvisionForAsync(Alice);
         var conversationId = await CreateChannelAsync(organizationId, Alice);
         var sharer = Guid.CreateVersion7();
+        _seededOrganizations.Add(organizationId);
         await SeedAsync(organizationId, conversationId, sharer);
         var report = new StringBuilder();
         var maxDate = DateTimeOffset.MaxValue;

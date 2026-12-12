@@ -17,11 +17,24 @@ namespace Backroom.Modules.Messaging.IntegrationTests;
 /// table sequentially and stay bounded by the page, and the timings are written to the test output and reported in the PR.
 /// </summary>
 [Collection(CellCollection.Name)]
-public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak)
+public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm keycloak) : MessagingTestBase(database, keycloak), IAsyncLifetime
 {
     private const int Messages = 60_000;
     private const int PageSize = 51;
     private const int Runs = 30;
+
+    private readonly List<Guid> _seededOrganizations = [];
+
+    /// <summary>The seeded messages (this organization's and the noise organizations') are not the other tests' business: other plan tests and jobs read every row of the shared database, so they are deleted when the test ends (links and attachments go with their messages).</summary>
+    public new async ValueTask DisposeAsync()
+    {
+        if (_seededOrganizations.Count > 0)
+        {
+            await ExecuteAsync("DELETE FROM messaging.messages WHERE org_id = ANY($1) OR text = 'noise'", _seededOrganizations.ToArray());
+        }
+
+        await base.DisposeAsync();
+    }
 
     [Fact]
     public async Task Links_OnABusyConversation_WalkTheIndexAndStayBoundedAsync()
@@ -29,6 +42,7 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
         var organizationId = await ProvisionForAsync(Alice);
         var conversationId = await CreateChannelAsync(organizationId, Alice, "busy");
         var author = await AccountAsync(Alice);
+        _seededOrganizations.Add(organizationId);
         await SeedAsync(organizationId, conversationId, author);
         var report = new StringBuilder();
         var visibleFromSeq = 54_000L;
@@ -89,6 +103,7 @@ public sealed class LinkTabQueryTests(PostgresDatabase database, KeycloakRealm k
         var organizationId = await ProvisionForAsync(Alice);
         var conversationId = await CreateChannelAsync(organizationId, Alice, "busy");
         var author = await AccountAsync(Alice);
+        _seededOrganizations.Add(organizationId);
         await SeedAsync(organizationId, conversationId, author);
         // Every third message of the busy conversation carries two files; a batch is the newest 100 file ids and one id nobody carries.
         await ExecuteAsync(
