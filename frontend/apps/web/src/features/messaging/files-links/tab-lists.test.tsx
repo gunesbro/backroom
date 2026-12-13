@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   filesTabKey,
   hasLinkMark,
+  filesOrder,
+  type Lists,
+  linksOrder,
   mergeFirstPageInto,
   linksTabKey,
   refreshAllConversationTabs,
@@ -427,10 +430,10 @@ describe('The merge keeps the freshly read page as the truth for its range', () 
   });
 
   it('Merge_OfRandomPostsEditsDeletesAndPageLoads_AlwaysEqualsTheServersOrderWithoutDuplicates', () => {
-    type Item = { id: string; createdAt: string };
-    const idOf = (item: unknown) => (item as Item).id;
+    // Several rows share a message's time, as files and links do; the server pages by a keyset on (time, id).
+    type Item = { id: string; fileId: string; createdAt: string; messageId: string };
     const SIZE = 4;
-    for (let seed = 1; seed <= 200; seed++) {
+    for (let seed = 1; seed <= 300; seed++) {
       // A small fixed-seed generator: the same runs every time.
       let state = seed * 2654435761;
       const random = (limit: number) => {
@@ -439,41 +442,62 @@ describe('The merge keeps the freshly read page as the truth for its range', () 
       };
       let clock = 1000;
       let counter = 0;
-      const make = (): Item => ({ id: `i${String(counter++)}`, createdAt: timeOf(-clock++) });
-      // The server's list, newest first.
-      let server: Item[] = Array.from({ length: 6 + random(10) }, make).reverse();
+      const row = (createdAt: string, messageId: string): Item => {
+        const id = `i${String(counter++).padStart(5, '0')}`;
+        return { id, fileId: id, createdAt, messageId };
+      };
+      const message = (): Item[] => {
+        const createdAt = timeOf(-clock);
+        const messageId = `m${String(clock++)}`;
+        return Array.from({ length: 1 + random(3) }, () => row(createdAt, messageId));
+      };
+      const sorted = (items: Item[]) => [...items].sort((a, b) => filesOrder.order(a, b));
+      let server = sorted(Array.from({ length: 4 + random(8) }, message).flat());
+      const cursorOf = (item: Item) => `${item.createdAt}|${item.id}`;
       const read = (cursor: string | undefined) => {
-        const older = cursor === undefined ? server : server.filter((item) => item.createdAt < cursor);
+        const [at, id] = (cursor ?? '').split('|');
+        const older =
+          cursor === undefined
+            ? server
+            : server.filter((item) => filesOrder.order({ createdAt: at, fileId: id }, item) < 0);
         const items = older.slice(0, SIZE);
-        const more = older.length > SIZE;
-        return { items, next: more ? (items[items.length - 1]?.createdAt ?? null) : null };
+        const last = items[items.length - 1];
+        return { items, next: older.length > SIZE && last ? cursorOf(last) : null };
       };
-      let held: { pages: { items: unknown[]; next: string | null }[]; pageParams: (string | undefined)[] } = {
-        pages: [read(undefined)],
-        pageParams: [undefined],
-      };
-      const flat = () => held.pages.flatMap((page) => page.items.map(idOf));
+      const readFiles = read;
+      let held: Lists = { pages: [readFiles(undefined)], pageParams: [undefined] };
+      const flat = () => held.pages.flatMap((page) => page.items.map(filesOrder.idOf));
+      let mayShrink = false;
+      let added = 0;
       const merge = (step: number) => {
-        held = mergeFirstPageInto(held, read(undefined), idOf);
+        const before = flat().length;
+        held = mergeFirstPageInto(held, readFiles(undefined), filesOrder);
         const ids = flat();
-        expect(new Set(ids).size, `seed ${String(seed)} step ${String(step)} duplicates`).toBe(ids.length);
-        expect(ids, `seed ${String(seed)} step ${String(step)} order`).toEqual(
-          server.slice(0, ids.length).map((item) => item.id),
-        );
+        const where = `seed ${String(seed)} step ${String(step)}`;
+        expect(new Set(ids).size, `${where} duplicates`).toBe(ids.length);
+        expect(ids, `${where} order`).toEqual(server.slice(0, ids.length).map((item) => item.id));
+        // Nothing was deleted and the page still reaches a row that was held: the list keeps its depth.
+        if (!mayShrink && added < SIZE) expect(ids.length, `${where} shrank`).toBeGreaterThanOrEqual(before);
+        mayShrink = false;
+        added = 0;
       };
       for (let step = 0; step < 40; step++) {
         const op = random(6);
         if (op === 0) {
-          server = [make(), ...server];
+          const posted = message();
+          added += posted.length;
+          server = sorted([...posted, ...server]);
         } else if (op === 1 && server.length > 0) {
-          // An edit that replaces a row of the first page in place (the same time, another row).
-          const at = random(Math.min(SIZE, server.length));
-          const old = server[at];
-          if (old) {
-            server = server.map((item, index) =>
-              index === at ? { ...old, id: `i${String(counter++)}` } : item,
-            );
-            // The edit is followed by its refresh before the first page can move on.
+          // An edit of a message on the first page: a file goes or comes, then its refresh follows at once.
+          const target = server[random(Math.min(SIZE, server.length))];
+          if (target) {
+            if (random(2) === 0) {
+              server = sorted([...server, row(target.createdAt, target.messageId)]);
+              added++;
+            } else {
+              server = server.filter((item) => item !== target);
+              mayShrink = true;
+            }
             merge(step);
           }
         } else if (op === 2 && server.length > 0) {
@@ -484,14 +508,15 @@ describe('The merge keeps the freshly read page as the truth for its range', () 
             ...held,
             pages: held.pages.map((page) => ({
               ...page,
-              items: page.items.filter((item) => idOf(item) !== gone?.id),
+              items: page.items.filter((item) => filesOrder.idOf(item) !== gone?.id),
             })),
           };
+          mayShrink = true;
         } else if (op === 3) {
           const next = held.pages.at(-1)?.next;
           if (next) {
             held = {
-              pages: [...held.pages, read(next)],
+              pages: [...held.pages, readFiles(next)],
               pageParams: [...held.pageParams, next],
             };
           }
@@ -500,6 +525,38 @@ describe('The merge keeps the freshly read page as the truth for its range', () 
         }
       }
     }
+  });
+
+  it('Merge_OfLinksWhenThePageEndsInsideAMessage_KeepsTheListAndItsDepth', () => {
+    const link = (messageId: string, position: number, n: number) => ({
+      messageId,
+      url: `https://a.example/${messageId}/${String(position)}`,
+      host: 'a.example',
+      sharedBy: 'a',
+      createdAt: timeOf(n),
+    });
+    const all = [
+      link('m5', 0, 5),
+      link('m5', 1, 5),
+      link('m4', 0, 4),
+      link('m4', 1, 4),
+      link('m4', 2, 4),
+      link('m3', 0, 3),
+      link('m2', 0, 2),
+    ];
+    const held: Lists = {
+      pages: [
+        { items: all.slice(0, 3), next: 'x' },
+        { items: all.slice(3), next: null },
+      ],
+      pageParams: [undefined, 'x'],
+    };
+
+    // The page ends after the first link of m4 and nothing changed: the whole list is kept.
+    const merged = mergeFirstPageInto(held, { items: all.slice(0, 3), next: 'x' }, linksOrder);
+
+    expect(merged.pages.flatMap((page) => page.items)).toEqual(all);
+    expect(merged.pageParams).toEqual([undefined, 'x']);
   });
 });
 

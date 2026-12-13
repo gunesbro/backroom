@@ -46,7 +46,6 @@ import { clearPollReads, notePollVersion } from './polls/poll-live';
 import { scheduledKey } from './scheduled/scheduled-queries';
 import { noteFileOutcome } from './attachments/file-events';
 import {
-  dropTabLists,
   hasCachedTabs,
   hasTabContent,
   refreshAllConversationTabs,
@@ -466,8 +465,6 @@ export function useLiveUpdates({
       }),
       gated('HistoryBoundaryChanged', (event) => {
         if (!config.planLimitsEnabled || event.orgId !== latest.current.orgId) return;
-        // Files and links past the new boundary must not stay listed: the open lists are read afresh.
-        dropTabLists(queryClient, event.orgId);
         // Only a signal: the sync runs after a random wait of 0 to 30 seconds and carries the new boundaries.
         scheduleBoundarySync(queryClient, event.orgId, () => latest.current.sync);
       }),

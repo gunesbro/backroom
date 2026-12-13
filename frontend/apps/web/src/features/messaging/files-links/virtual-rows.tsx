@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Button, Spinner, Status } from '@backroom/ui';
@@ -50,6 +50,24 @@ export function VirtualRows<T>({
   });
   const virtualItems = virtualizer.getVirtualItems();
   const lastIndex = virtualItems.at(-1)?.index ?? -1;
+  // The first row in view stays where it is when rows come in above it (a merge of new rows at the top): the position
+  // is remembered after each draw and, when the same row has moved to another index, the scroll position follows it.
+  const anchor = useRef<{ key: string; index: number; offset: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const before = anchor.current;
+    if (before && scroller.scrollTop > 0) {
+      const index = items.findIndex((item) => rowKey(item) === before.key);
+      const moved = index >= 0 && index !== before.index ? virtualizer.measurementsCache[index] : undefined;
+      if (moved) scroller.scrollTop = moved.start + before.offset;
+    }
+    const top = scroller.scrollTop;
+    const first = virtualizer.getVirtualItems().find((virtual) => virtual.end > top);
+    const item = first ? items[first.index] : undefined;
+    anchor.current =
+      first && item ? { key: rowKey(item), index: first.index, offset: top - first.start } : undefined;
+  });
   const { paused, continueReading } = useFollowPages(query, items.length, lastIndex);
   // A failed refresh keeps the list and offers to read it again; a failed next page offers that page.
   const failedNext = query.isFetchNextPageError;

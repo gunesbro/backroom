@@ -36,7 +36,7 @@ const NEVER_REFETCH = {
   refetchOnReconnect: false,
 } as const;
 
-type Reader = { read: (signal: AbortSignal) => Promise<TabPage<unknown>>; idOf: (item: unknown) => string };
+type Reader = RowOrder & { read: (signal: AbortSignal) => Promise<TabPage<unknown>> };
 /** How a mounted list reads its first page on its own (for the merge), by the list's key. */
 const readers = new Map<string, Reader>();
 const hashOf = (queryKey: readonly unknown[]) => JSON.stringify(queryKey);
@@ -76,7 +76,7 @@ export function useConversationFiles(
               signal,
             )
           : Promise.reject(new Error('no tabs')),
-      idOf: fileId,
+      ...filesOrder,
     }),
     [tabs, orgId, conversationId, filter.kind, filter.sharedBy],
   );
@@ -109,7 +109,7 @@ export function useConversationLinks(
         tabs
           ? tabs.listLinks(orgId, conversationId, undefined, signal)
           : Promise.reject(new Error('no tabs')),
-      idOf: (item) => linkId(item as ConversationLink),
+      ...linksOrder,
     }),
     [tabs, orgId, conversationId],
   );
@@ -168,7 +168,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Several changes in a moment are one read. */
 const REFRESH_DELAY_MS = 1000;
 
-type Lists = InfiniteData<TabPage<unknown>, string | undefined>;
+export type Lists = InfiniteData<TabPage<unknown>, string | undefined>;
 const isTabKey = (queryKey: readonly unknown[]) => queryKey[4] === 'files' || queryKey[4] === 'links';
 const scopeOf = (orgId: string, conversationId: string) => ['orgs', orgId, 'conversations', conversationId];
 
@@ -214,41 +214,89 @@ function whenIdle(queryClient: QueryClient, queryKey: readonly unknown[]): Promi
 }
 
 type Page = TabPage<unknown>;
-const createdAtOf = (item: unknown) => (item as { createdAt: string }).createdAt;
+
+/** What the merge needs to know about the rows of a list: who a row is and where two rows stand in the list's order. */
+export type RowOrder = {
+  idOf: (item: unknown) => string;
+  /** Negative when `a` comes before `b` in the list (newer), positive when after, 0 when their order is not known. */
+  order: (a: unknown, b: unknown) => number;
+};
+
+/** Time of a row; an unreadable one falls back to comparing the text, so the order is still total. */
+function compareTimes(a: string, b: string): number {
+  const left = Date.parse(a);
+  const right = Date.parse(b);
+  if (Number.isNaN(left) || Number.isNaN(right)) return a === b ? 0 : a > b ? 1 : -1;
+  return left - right;
+}
+/** Newest first by (time, key), the key breaking a tie the way the server does (descending). */
+const newestFirst = (a: { createdAt: string }, b: { createdAt: string }, keyA: string, keyB: string) =>
+  compareTimes(b.createdAt, a.createdAt) || (keyA === keyB ? 0 : keyA < keyB ? 1 : -1);
+
+export const filesOrder: RowOrder = {
+  idOf: fileId,
+  order: (a, b) => newestFirst(a as ConversationFile, b as ConversationFile, fileId(a), fileId(b)),
+};
+// A message's links share its time and are in the order they appear in it, which the rows do not say: two links of one
+// message are "not known" (0), and the held order stands for them.
+export const linksOrder: RowOrder = {
+  idOf: (item) => linkId(item as ConversationLink),
+  order: (a, b) =>
+    newestFirst(
+      a as ConversationLink,
+      b as ConversationLink,
+      (a as ConversationLink).messageId,
+      (b as ConversationLink).messageId,
+    ),
+};
 
 /**
- * The freshly read first page is the truth for its range: every held item from the top down to the page's last item
- * (by the list's order, newest first) is replaced by the page's items, and only the held items after it are kept. A
- * page that has nothing in common with what is held, with held items behind it and more behind itself, leaves an
- * unknown gap, so the list starts over from that page.
+ * The freshly read first page is the truth for its range: the held items from the top down to the page's last item
+ * are replaced by the page's items and only the held items after it are kept (de-duplicated by row key). When the
+ * page's last item is held, what follows it in the held list is the tail; when it is not (it is new, or was changed),
+ * the tail is the held items that sort after it by the full key. A page with nothing in common with what is held and
+ * held items behind it leaves an unknown gap, so the list starts over from that page. The held pages keep their own
+ * cursors; the page's items go in front of the first one.
  */
-export function mergeFirstPageInto(
-  data: Lists | undefined,
-  page: Page,
-  idOf: (item: unknown) => string,
-): Lists {
+export function mergeFirstPageInto(data: Lists | undefined, page: Page, rows: RowOrder): Lists {
   const fresh: Lists = { pages: [page], pageParams: [undefined] };
   const last = page.items.at(-1);
-  if (!data || !last || page.next === null) return fresh;
+  const [first] = data?.pages ?? [];
+  if (!data || !first || !last || page.next === null) return fresh;
+  const { idOf, order } = rows;
   const inPage = new Set(page.items.map(idOf));
-  const edge = createdAtOf(last);
-  // A held item the page does not have: newer than the page's last item it is gone (dropped), older it is kept. One
-  // with the same time cannot be told from the rest of its message's rows, so the list starts over from the page.
-  const absent = data.pages.map((held) => held.items.filter((item) => !inPage.has(idOf(item))));
-  if (absent.some((items) => items.some((item) => createdAtOf(item) === edge))) return fresh;
-  const tail = absent.map((items) => items.filter((item) => createdAtOf(item) < edge));
-  if (tail.every((items) => items.length === 0)) return fresh;
-  const overlaps = data.pages.some((held) => held.items.some((item) => inPage.has(idOf(item))));
-  if (!overlaps) return fresh;
-  const pages = [page];
-  const pageParams: (string | undefined)[] = [undefined];
+  const lastId = idOf(last);
+  let foundPage = -1;
+  let foundAt = -1;
   data.pages.forEach((held, index) => {
-    const items = tail[index] ?? [];
-    if (items.length === 0 && index < data.pages.length - 1) return;
-    pages.push({ ...held, items });
-    pageParams.push(index === 0 ? 'merged' : (data.pageParams[index] ?? 'merged'));
+    const at = held.items.findIndex((item) => idOf(item) === lastId);
+    if (at >= 0 && foundPage < 0) {
+      foundPage = index;
+      foundAt = at;
+    }
   });
-  return { pages, pageParams };
+  let tail: unknown[][];
+  if (foundPage >= 0) {
+    tail = data.pages.map((held, index) =>
+      held.items.filter(
+        (item, at) => (index > foundPage || (index === foundPage && at > foundAt)) && !inPage.has(idOf(item)),
+      ),
+    );
+  } else {
+    const absent = data.pages.map((held) => held.items.filter((item) => !inPage.has(idOf(item))));
+    // A held row whose place against the page's last row is not known cannot be placed: start over.
+    if (absent.some((items) => items.some((item) => order(item, last) === 0))) return fresh;
+    tail = absent.map((items) => items.filter((item) => order(item, last) > 0));
+    const overlaps = data.pages.some((held) => held.items.some((item) => inPage.has(idOf(item))));
+    if (!overlaps) return fresh;
+  }
+  if (tail.every((items) => items.length === 0)) return fresh;
+  const pages = data.pages.map((held, index) =>
+    index === 0
+      ? { ...held, items: [...page.items, ...(tail[0] ?? [])] }
+      : { ...held, items: tail[index] ?? [] },
+  );
+  return { pages, pageParams: data.pageParams };
 }
 
 /**
@@ -266,7 +314,7 @@ async function mergeFirstPage(queryClient: QueryClient, queryKey: readonly unkno
     if (controller.signal.aborted) return;
     setFailed(hash, false);
     queryClient.setQueryData<Lists>(queryKey, (data) =>
-      data ? mergeFirstPageInto(data, page, reader.idOf) : data,
+      data ? mergeFirstPageInto(data, page, reader) : data,
     );
   } catch {
     if (!controller.signal.aborted) setFailed(hash, true);
@@ -399,6 +447,28 @@ export function dropTabLists(
     setFailed(hash, false);
     if (query.getObserversCount() > 0 && !remove) {
       void queryClient.resetQueries({ queryKey: query.queryKey, exact: true });
+    } else {
+      queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+    }
+  }
+}
+
+/**
+ * The plan's boundary moved: what it hides must not stay listed. A list a screen shows is read again page by page as
+ * far as it is held (the rows stay where they are while the pages come in, and the rows past the boundary are gone
+ * from the new answer); the lists nobody shows are thrown away.
+ */
+export function refreshTabListsAfterBoundary(queryClient: QueryClient, orgId: string): void {
+  for (const query of queryClient.getQueryCache().findAll({
+    queryKey: ['orgs', orgId, 'conversations'],
+    predicate: ({ queryKey }) => isTabKey(queryKey),
+  })) {
+    const hash = hashOf(query.queryKey);
+    merges.get(hash)?.abort();
+    merges.delete(hash);
+    setFailed(hash, false);
+    if (query.getObserversCount() > 0) {
+      void queryClient.refetchQueries({ queryKey: query.queryKey, exact: true });
     } else {
       queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
     }

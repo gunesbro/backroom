@@ -1161,8 +1161,10 @@ describe('Reading deep into a list and coming back', () => {
       expect(listFiles).toHaveBeenCalledTimes(calls + 1);
     });
     expect(listFiles).toHaveBeenLastCalledWith('org-1', 'c-general', {}, undefined, expect.anything());
-    // Position kept: nothing was read twice, the reader is where they were, and the new file is at the top.
-    expect(scroller?.scrollTop).toBe(before);
+    // Position kept: nothing was read twice, the row the reader was looking at has not moved on the screen (the
+    // scroll position follows it by the height of the one new row), and the new file is at the top.
+    expect(scroller?.scrollTop).toBeGreaterThan(before ?? 0);
+    expect((scroller?.scrollTop ?? 0) - (before ?? 0)).toBeLessThanOrEqual(60);
     scrollToTop(container);
     expect(await within(panel).findByText('brand-new.bin')).toBeInTheDocument();
   });
@@ -1330,7 +1332,19 @@ describe('Lists that must not stay old', () => {
     const panel = await openFiles();
     await within(panel).findByText('icon-set-v3.bin');
 
+    // Like the message sync, the read waits a random 0 to 30 seconds after the event.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     emit('HistoryBoundaryChanged', { orgId: 'org-1' });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_100);
+    });
+    vi.useRealTimers();
+    random.mockRestore();
 
     await waitFor(() => {
       expect(within(panel).queryByText('icon-set-v3.bin')).toBeNull();
