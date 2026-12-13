@@ -645,7 +645,10 @@ describe('Sidebar and live changes', () => {
         expect(await store.getMessages(scope, 'c-plans')).toBeUndefined();
       });
       const { readList } = await import('./sync/cache');
-      expect((await readList(store, scope))?.conversations.map(({ id }) => id)).not.toContain('c-plans');
+      // The purge deletes the messages first and updates the list entry afterwards.
+      await waitFor(async () => {
+        expect((await readList(store, scope))?.conversations.map(({ id }) => id)).not.toContain('c-plans');
+      });
     } finally {
       flags.sync = false;
       await closeCaches();
