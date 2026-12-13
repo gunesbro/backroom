@@ -128,7 +128,7 @@ public sealed class UploadBrakeTests(PostgresDatabase database, KeycloakRealm ke
         return (organizationId, channelId, await AccountAsync(Alice));
     }
 
-    private async Task<Result<Backroom.Modules.Files.Application.Uploads.StartedUpload>> StartThroughServiceAsync(Guid organizationId, Guid channelId, Guid accountId, long size)
+    private async Task<Backroom.Modules.Files.Application.Uploads.StartOutcome> StartThroughServiceAsync(Guid organizationId, Guid channelId, Guid accountId, long size)
     {
         await using var scope = Services.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<OrganizationContext>().Enter(organizationId);
