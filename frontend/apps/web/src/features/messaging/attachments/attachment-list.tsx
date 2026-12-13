@@ -6,6 +6,7 @@ import { removeAttachmentFromCache } from '../live-cache';
 import { attachmentMessages, type AttachmentKey } from './attachments-messages';
 import { useAttachments } from './attachments-context';
 import { sizeParts } from './format';
+import { forgetOrganizationUsage } from './quota-usage';
 import { KindTile } from './kind-tile';
 import { startDownload } from './save-file';
 import type { Attachment } from './types';
@@ -110,6 +111,7 @@ export function AttachmentList({
     setProblem(undefined);
     try {
       await context.api.remove(context.orgId, file.fileId);
+      forgetOrganizationUsage(context.orgId);
       dropFromMessage(file);
     } catch (error) {
       // Already gone: the same as deleted.
