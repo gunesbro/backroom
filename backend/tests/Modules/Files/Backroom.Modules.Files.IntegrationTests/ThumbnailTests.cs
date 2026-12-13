@@ -1141,14 +1141,16 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         await RunThumbnailJobAsync();
         var ready = (await ReadyEventsAsync(org)).Single(e => e.FileId == kept);
 
-        // The ready handler has read the list (both files) when the delete of the other file is announced completely.
-        _pause.Arm();
+        // The ready handler has read the list that it sends (the announcer's own read: the second, after the handler's filter read) and stands still. The delete of the other file is announced meanwhile:
+        // with the list read after the conversation's lock, the delete waits for that lock and comes second; with the list read before the lock it would complete now and the old list would go out later.
+        _pause.Arm(skip: 1);
         var announcing = RunReadyHandlerAsync(org, ready);
         await _pause.WaitUntilPausedAsync();
         (await DeleteFileAsync(org, dropped, Alice)).Should().Be(HttpStatusCode.NoContent);
-        await RunDeleteHandlerAsync(org, dropped, messageId);
+        var deleting = RunDeleteHandlerAsync(org, dropped, messageId);
+        await Task.WhenAny(deleting, Task.Delay(TimeSpan.FromSeconds(3), CancellationToken));
         _pause.Release();
-        await announcing.WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
+        await Task.WhenAll(announcing, deleting).WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
 
         var latest = Live.Edited.Where(payload => payload.MessageId == messageId).MaxBy(payload => payload.VersionSeq)!;
         latest.Attachments!.Select(file => file.FileId).Should().Equal([kept], "the newest version carries the newest list");
@@ -1170,15 +1172,17 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         await RunThumbnailJobAsync();
         var readyFirst = (await ReadyEventsAsync(org)).Single();
 
-        // The first handler has read a list in which only the first thumbnail exists; the second thumbnail appears and is announced completely.
-        _pause.Arm();
+        // The first handler has read the list that it sends (only the first thumbnail exists; the announcer's own read, the second) and stands still. The second thumbnail appears and is announced meanwhile:
+        // after the conversation's lock it comes second, with the list read before the lock it would complete now and the older list would go out later.
+        _pause.Arm(skip: 1);
         var announcing = RunReadyHandlerAsync(org, readyFirst);
         await _pause.WaitUntilPausedAsync();
         await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", second);
         await RunThumbnailJobAsync();
-        await RunReadyHandlerAsync(org, (await ReadyEventsAsync(org)).Single(e => e.FileId == second));
+        var announcingSecond = RunReadyHandlerAsync(org, (await ReadyEventsAsync(org)).Single(e => e.FileId == second));
+        await Task.WhenAny(announcingSecond, Task.Delay(TimeSpan.FromSeconds(3), CancellationToken));
         _pause.Release();
-        await announcing.WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
+        await Task.WhenAll(announcing, announcingSecond).WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
 
         var latest = Live.Edited.Where(payload => payload.MessageId == messageId).MaxBy(payload => payload.VersionSeq)!;
         latest.Attachments!.Select(file => file.HasThumbnail).Should().Equal(true, true);
@@ -1204,14 +1208,17 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
             _pause)));
     }
 
-    /// <summary>Holds the first read of file descriptions after <see cref="Arm"/> once it has its answer: a handler that has read its list stands still until <see cref="Release"/>.</summary>
+    /// <summary>Holds one read of file descriptions after <see cref="Arm"/> (the first, or the one after <c>skip</c> others) once it has its answer: a handler that has read its list stands still until <see cref="Release"/>.</summary>
     private sealed class DescribePause
     {
         private TaskCompletionSource? _paused;
         private TaskCompletionSource? _release;
 
-        public void Arm()
+        private int _skip;
+
+        public void Arm(int skip = 0)
         {
+            _skip = skip;
             _paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -1222,6 +1229,11 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
         public async Task AfterDescribeAsync()
         {
+            if (_paused is null || Interlocked.Decrement(ref _skip) >= 0)
+            {
+                return;
+            }
+
             var paused = Interlocked.Exchange(ref _paused, null);
             if (paused is null)
             {

@@ -434,7 +434,7 @@ internal sealed partial class ThumbnailJob : IMaintenanceJob, IMaintenanceBacklo
         return await StoreAsync(claim, thumbnails, activity, cancellationToken);
     }
 
-    // Writes the objects; no lock is held and no transaction is open. A failed write is reported, never thrown, so the batch of the other files goes on.
+    // Writes the objects; no lock is held and no transaction is open. A write that fails like an outage (see IsOutage) is reported as an outcome so the batch of the other files goes on; any other failure surfaces and uses the attempt of this file only.
     private async Task<Outcome?> StoreAsync(Claim claim, IReadOnlyList<GeneratedThumbnail> thumbnails, Activity? activity, CancellationToken cancellationToken)
     {
         var storage = _storageProvider.ForOrganization(claim.OrganizationId);
