@@ -10,7 +10,8 @@ namespace Backroom.Modules.Files.Infrastructure.Cleanup;
 /// A batch claims files whose object is still stored (<c>files_purge_idx</c>, <c>FOR UPDATE SKIP LOCKED</c>), deletes their objects through <see cref="IFileStorage"/>
 /// (at most <see cref="Concurrency"/> at a time) and then sets <c>object_deleted_at</c> of those that succeeded, in the runner's transaction: a failed delete
 /// is retried after a backoff (<c>purge_attempts</c>, <c>purge_next_at</c>), so no row says an object is gone while it is not (deleting a missing object is not an error). A file whose
-/// upload URL may still be valid (<see cref="UploadUrlGrace"/> after its creation) waits, so a late <c>PUT</c> cannot leave an object behind. Runs every
+/// upload URL may still be valid (<see cref="UploadUrlGrace"/> after its creation) waits for the first delete. A late <c>PUT</c> (a slow transfer that started while the URL was valid) can still finish after it, so a file that never completed (expired or deleted while pending: <c>final_purge_at</c>, 24 hours after creation)
+/// gets a second delete then, and only that one sets <c>object_deleted_at</c> (<c>first_purged_at</c> records the first; <c>files_late_purge_idx</c>). The deploy phase caps the duration of an upload at the storage proxy, which bounds the transfer well inside those 24 hours. Runs every
 /// <see cref="IntervalValue"/>, well inside the hour. The maintenance role reads ids, the status, the times and the storage key (never a name or type) and updates
 /// <c>object_deleted_at</c>. Logs carry counts only. Thumbnails (step 25) add their objects to the same claim.
 /// </summary>
@@ -33,13 +34,31 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
     private const string ClaimSql = """
         SELECT org_id, id, storage_key
         FROM files.files
-        WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND deleted_at <= $1 AND created_at <= $2 AND (purge_next_at IS NULL OR purge_next_at <= $1)
+        WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NULL AND deleted_at <= $1 AND created_at <= $2 AND (purge_next_at IS NULL OR purge_next_at <= $1)
         ORDER BY deleted_at
         LIMIT $3
         FOR UPDATE SKIP LOCKED
         """;
 
-    private const string MarkSql = "UPDATE files.files SET object_deleted_at = $2 WHERE id = ANY($1)";
+    // The second delete of a file that never completed is due at final_purge_at (24 hours after creation, set when the file left the pending state).
+    // $1: now, $2: limit.
+    private const string LateClaimSql = """
+        SELECT org_id, id, storage_key
+        FROM files.files
+        WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL AND final_purge_at <= $1 AND (purge_next_at IS NULL OR purge_next_at <= $1)
+        ORDER BY final_purge_at
+        LIMIT $2
+        FOR UPDATE SKIP LOCKED
+        """;
+
+    // After a successful delete: a file with a late purge only records the first one, every other file (and a late one after its second delete) is done.
+    private const string MarkSql = """
+        UPDATE files.files
+        SET first_purged_at = CASE WHEN final_purge_at IS NOT NULL AND first_purged_at IS NULL THEN $2 ELSE first_purged_at END,
+            object_deleted_at = CASE WHEN final_purge_at IS NULL OR first_purged_at IS NOT NULL THEN $2 END,
+            purge_attempts = 0, purge_next_at = NULL
+        WHERE id = ANY($1)
+        """;
 
     // A file whose object cannot be deleted waits (5 minutes doubling per attempt, at most 6 hours) so it never heads every batch.
     private const string FailSql = """
@@ -51,10 +70,15 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
 
     // $1: now, $2: created_at cutoff, $3: the bound.
     private const string BacklogSql = """
-        SELECT count(*)::integer, min(deleted_at)
-        FROM (SELECT deleted_at FROM files.files
-              WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND deleted_at <= $1 AND created_at <= $2 AND (purge_next_at IS NULL OR purge_next_at <= $1)
-              ORDER BY deleted_at LIMIT $3) due
+        SELECT least(count(*), $3)::integer, min(due_at)
+        FROM (
+            (SELECT deleted_at AS due_at FROM files.files
+             WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NULL AND deleted_at <= $1 AND created_at <= $2 AND (purge_next_at IS NULL OR purge_next_at <= $1)
+             ORDER BY deleted_at LIMIT $3)
+            UNION ALL
+            (SELECT final_purge_at AS due_at FROM files.files
+             WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL AND final_purge_at <= $1 AND (purge_next_at IS NULL OR purge_next_at <= $1)
+             ORDER BY final_purge_at LIMIT $3)) due
         """;
 
     public string Name => JobName;
@@ -77,6 +101,18 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
             while (await reader.ReadAsync(cancellationToken))
             {
                 claimed.Add((reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2)));
+            }
+        }
+
+        if (claimed.Count < batchSize)
+        {
+            await using var late = new NpgsqlCommand(LateClaimSql, connection, transaction);
+            late.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
+            late.Parameters.Add(new NpgsqlParameter<int> { TypedValue = batchSize - claimed.Count });
+            await using var lateReader = await late.ExecuteReaderAsync(cancellationToken);
+            while (await lateReader.ReadAsync(cancellationToken))
+            {
+                claimed.Add((lateReader.GetGuid(0), lateReader.GetGuid(1), lateReader.GetString(2)));
             }
         }
 

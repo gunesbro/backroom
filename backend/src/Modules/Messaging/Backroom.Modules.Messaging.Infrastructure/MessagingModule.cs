@@ -110,7 +110,7 @@ public static class MessagingModule
         services.TryAddScoped<IReadStateStore, ReadStateStore>();
         services.TryAddScoped<IMessageFileAccess, MessageFileAccess>();
         services.TryAddScoped<IMessagePreviews, MessagePreviews>();
-        services.TryAddScoped<IPersonalDataSource, PersonalDataSource>();
+        services.TryAddScoped<Backroom.Modules.Messaging.Contracts.IPersonalDataSource, PersonalDataSource>();
         services.TryAddScoped<AfterCommitLiveEvents>();
         services.TryAddScoped<MembershipService>();
         services.TryAddScoped<ChannelService>();

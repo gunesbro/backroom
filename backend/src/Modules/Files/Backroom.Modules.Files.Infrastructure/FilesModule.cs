@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
@@ -10,6 +11,7 @@ using Backroom.Modules.Files.Application.Scanning;
 using Backroom.Modules.Files.Application.Storage;
 using Backroom.Modules.Files.Application.Uploads;
 using Backroom.Modules.Files.Contracts;
+using Backroom.Modules.Organization.Contracts;
 using Backroom.Modules.Files.Infrastructure.Cleanup;
 using Backroom.Modules.Files.Infrastructure.Scanning;
 using Backroom.Modules.Files.Infrastructure.Storage;
@@ -19,8 +21,10 @@ namespace Backroom.Modules.Files.Infrastructure;
 public static class FilesModule
 {
     /// <summary>The module's organization-scoped schema, for the migrator.</summary>
-    public static IServiceCollection AddFilesDatabase(this IServiceCollection services) =>
-        services.AddModuleDbContext<FilesDbContext>(FilesDbContext.Schema, organizationScoped: true);
+    public static IServiceCollection AddFilesDatabase(this IServiceCollection services)
+    {
+        return services.AddModuleDbContext<FilesDbContext>(FilesDbContext.Schema, organizationScoped: true);
+    }
 
     /// <summary>
     /// Uploads, completion and signed downloads over the cell's S3-compatible storage. Needs the database session and
@@ -31,6 +35,7 @@ public static class FilesModule
     public static OptionsBuilder<S3StorageOptions> AddFiles(this IServiceCollection services)
     {
         services.AddFilesDatabase();
+        services.AddFileQuota();
         services.AddOutbox();
         services.Configure<OutboxRelayOptions>(options =>
         {
@@ -63,6 +68,7 @@ public static class FilesModule
     public static OptionsBuilder<S3StorageOptions> AddFileScanning(this IServiceCollection services)
     {
         services.AddFilesDatabase();
+        services.AddFileQuota();
         // Messaging's consumer in the worker reads the files a message carries (Phase 2 step 22).
         services.TryAddScoped<IFileStore, FileStore>();
         services.Replace(ServiceDescriptor.Scoped<IFileAttachments, FileAttachments>());
@@ -83,6 +89,21 @@ public static class FilesModule
             }
         });
         return storage;
+    }
+
+    /// <summary>
+    /// The file quota's accounting (docs/contracts/phase-2.md, flow 12): the counters, the usage Organization shows, the row created when an organization is
+    /// provisioned and the personal data source. Needs the database session and the organization context, so never in the migrate role (the hosts call it in the app and worker roles, whether or not Features:Files is on, so an organization provisioned by the worker gets its quota row). The quota itself is enforced only with <c>Features:PlanLimits</c>; the counters are kept either way.
+    /// </summary>
+    public static IServiceCollection AddFileQuota(this IServiceCollection services)
+    {
+        services.TryAddScoped<IFileQuotaStore, FileQuotaStore>();
+        services.TryAddSingleton(provider => new FilesPlanLimitsFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[FilesPlanLimitsFeature.Flag], out var enabled) && enabled));
+        services.TryAddScoped<FileQuotaPolicy>();
+        services.Replace(ServiceDescriptor.Scoped<IOrganizationFileUsage, FileUsageReader>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IOrganizationProvisionedHook, FileUsageProvisioning>());
+        services.TryAddScoped<IPersonalDataSource, PersonalDataSource>();
+        return services;
     }
 
     private static OptionsBuilder<S3StorageOptions> AddFileStorage(this IServiceCollection services)

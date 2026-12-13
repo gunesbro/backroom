@@ -38,6 +38,8 @@ internal static class CellModules
     public static IHostApplicationBuilder AddCellModules(this IHostApplicationBuilder builder, CellRole role)
     {
         builder.Services.AddCellDatabases();
+        // The file quota's counters in every serving role, with or without Features:Files; the migrate role has no session or organization context for them.
+        builder.Services.AddFileQuota();
         builder.Services.AddPermissions();
         builder.Services.AddOrganization();
         // Live events: the publisher, the Valkey connection and the SignalR backplane, in every role (Messaging publishes
