@@ -18,7 +18,10 @@ internal interface IFileStore
     /// </summary>
     Task<IReadOnlyList<FileAttachment>> AttachAsync(Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken);
 
-    /// <summary>The attached files among the ids, with what a message shows of them; thumbnails come with step 25.</summary>
+    /// <summary>The storage key of the thumbnail of the given width (64 or 360), or <see langword="null"/> if the file has none.</summary>
+    Task<string?> FindThumbnailKeyAsync(Guid organizationId, Guid fileId, int width, CancellationToken cancellationToken);
+
+    /// <summary>The attached files among the ids, with what a message shows of them (<c>HasThumbnail</c> once the worker made the thumbnails).</summary>
     Task<IReadOnlyList<FileAttachment>> DescribeAsync(Guid organizationId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken);
 
     /// <summary>Marks the message's attached files deleted; returns how many.</summary>

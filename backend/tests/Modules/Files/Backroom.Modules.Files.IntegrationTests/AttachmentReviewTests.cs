@@ -181,8 +181,8 @@ public sealed class AttachmentReviewTests(PostgresDatabase database, KeycloakRea
 
         await RunJobAsync(job);
 
-        (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", good)).Should().Be(true);
-        (await ScalarAsync("SELECT object_deleted_at IS NULL FROM files.files WHERE id = $1", bad)).Should().Be(true);
+        (await ScalarAsync("SELECT first_purged_at IS NOT NULL FROM files.files WHERE id = $1", good)).Should().Be(true, "its first delete is recorded; the second is due after 24 hours");
+        (await ScalarAsync("SELECT first_purged_at IS NULL AND object_deleted_at IS NULL FROM files.files WHERE id = $1", bad)).Should().Be(true);
         (await ScalarAsync("SELECT purge_attempts FROM files.files WHERE id = $1", bad)).Should().Be((short)1);
         (await ScalarAsync("SELECT purge_next_at > now() FROM files.files WHERE id = $1", bad)).Should().Be(true);
         var calls = provider.Calls;
@@ -236,6 +236,10 @@ public sealed class AttachmentReviewTests(PostgresDatabase database, KeycloakRea
 
             public Task<Uri> CreateDownloadUrlAsync(string key, string contentType, bool overrideDisposition, DateTimeOffset expiresAt, CancellationToken cancellationToken) =>
                 inner.CreateDownloadUrlAsync(key, contentType, overrideDisposition, expiresAt, cancellationToken);
+
+            public Task<Uri> CreateThumbnailUrlAsync(string key, DateTimeOffset expiresAt, CancellationToken cancellationToken) => inner.CreateThumbnailUrlAsync(key, expiresAt, cancellationToken);
+
+            public Task PutAsync(string key, ReadOnlyMemory<byte> content, string contentType, CancellationToken cancellationToken) => inner.PutAsync(key, content, contentType, cancellationToken);
 
             public Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken) => inner.GetSizeAsync(key, cancellationToken);
 

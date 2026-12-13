@@ -6,7 +6,7 @@ describe('uploadFailure', () => {
   it.each([
     [413, 'files.too_large', 'tooLarge', true],
     [400, 'files.name_invalid', 'nameInvalid', true],
-    [409, 'files.quota_exceeded', 'quotaExceeded', true],
+    [409, 'files.quota_exceeded', 'quotaExceeded', false],
     [404, 'files.not_found', 'rejected', true],
     [409, 'files.type_mismatch', 'typeMismatch', true],
     [409, 'files.scan_pending', 'stillChecking', false],

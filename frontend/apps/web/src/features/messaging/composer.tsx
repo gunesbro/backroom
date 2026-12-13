@@ -28,6 +28,7 @@ import {
 } from './rich-text/blocks';
 import type { RichFieldHandle, RichValue } from './rich-text/rich-field';
 import type { ComposerPolls } from './polls/poll-menu';
+import { QuotaLine } from './attachments/quota-line';
 import { attachmentMessages } from './attachments/attachments-messages';
 import type { Attachment } from './attachments/types';
 import { useAttachmentUploads, type ComposerAttachments } from './attachments/use-attachment-uploads';
@@ -540,6 +541,7 @@ export function Composer({
           <p id={hintId} className="bm-composer__hint">
             {t('composerHint')}
           </p>
+          {attachments && config.planLimitsEnabled && <QuotaLine orgId={attachments.orgId} />}
         </div>
         {schedule && (
           <ScheduleMenu

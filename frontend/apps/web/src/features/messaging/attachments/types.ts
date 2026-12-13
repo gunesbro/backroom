@@ -20,6 +20,8 @@ export type StartedUpload = {
   method: string;
   headers: Record<string, string>;
   expiresAt: string;
+  /** Only when the organization has a file quota: what counts toward it, this upload included. */
+  usage?: { usedBytes: number; quotaBytes: number };
 };
 
 /** `scanning` until the malware scan answers; `ready` files can be attached. */

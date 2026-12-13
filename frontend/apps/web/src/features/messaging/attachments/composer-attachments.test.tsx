@@ -13,6 +13,9 @@ function required<T>(value: T | null | undefined): T {
   return value;
 }
 
+/** A failure is shown in the row and told again in the polite status, so its text is found more than once. */
+const findFirstText = async (text: string | RegExp) => required((await screen.findAllByText(text))[0]);
+
 const started = (fileId: string): StartedUpload => ({
   fileId,
   uploadUrl: 'https://store.example.test/bucket/key?sig=1',
@@ -250,7 +253,7 @@ describe('Composer attachments', () => {
       await vi.advanceTimersByTimeAsync(10 * 60_000);
     });
 
-    expect(await screen.findByText(/security check is taking longer than usual/)).toBeInTheDocument();
+    expect(await findFirstText(/security check is taking longer than usual/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     // Slow: one read per 30 seconds, not one per second.
     expect(complete.mock.calls.length).toBeLessThanOrEqual(21);
@@ -266,7 +269,7 @@ describe('Composer attachments', () => {
       noteFileOutcome('file-1', 'rejected');
     });
 
-    expect(await screen.findByText(/This file was blocked by the security check\./)).toBeInTheDocument();
+    expect(await findFirstText(/This file was blocked by the security check\./)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
     // Nothing to try again: the answer would be the same.
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
@@ -288,7 +291,7 @@ describe('Composer attachments', () => {
       await vi.advanceTimersByTimeAsync(30_100);
     });
 
-    expect(await screen.findByText(/This file was blocked by the security check\./)).toBeInTheDocument();
+    expect(await findFirstText(/This file was blocked by the security check\./)).toBeInTheDocument();
   });
 
   it('Upload_WhenRateLimited_SaysHowLongToWaitAndOffersToTryAgain', async () => {
@@ -301,7 +304,7 @@ describe('Composer attachments', () => {
 
     choose(container, textFile());
 
-    expect(await screen.findByText(/Too many uploads\. Try again in 30 seconds\./)).toBeInTheDocument();
+    expect(await findFirstText(/Too many uploads\. Try again in 30 seconds\./)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => {
       expect(screen.getByText(/Ready/)).toBeInTheDocument();
@@ -319,7 +322,7 @@ describe('Composer attachments', () => {
 
     choose(container, textFile());
 
-    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(await findFirstText(text)).toBeInTheDocument();
     expect(sendButton()).toBeDisabled();
   });
 

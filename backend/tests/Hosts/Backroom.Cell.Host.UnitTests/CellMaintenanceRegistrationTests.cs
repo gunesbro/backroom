@@ -27,6 +27,22 @@ public sealed class CellMaintenanceRegistrationTests
         jobs.Single(job => job.Name == "messaging.poll-close").BatchSize.Should().Be(200);
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void AddCellModules_ForTheWorker_RegistersTheThumbnailJobOnlyWithFilesAndAttachments(bool files, bool attachments, bool registered)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration["MaintenanceJobs:ConnectionString"] = "Host=db;Username=backroom_maintenance";
+        builder.Configuration["Features:Files"] = files ? "true" : "false";
+        builder.Configuration["Features:Attachments"] = attachments ? "true" : "false";
+
+        builder.AddCellModules(CellRole.Worker);
+
+        builder.Services.Any(descriptor => descriptor.ServiceType == typeof(IMaintenanceJob) && descriptor.ImplementationType?.Name == "ThumbnailJob").Should().Be(registered);
+    }
+
     [Fact]
     public void AddCellModules_ForTheApiRole_RegistersNoRunnerAndNoJobs()
     {

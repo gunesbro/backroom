@@ -1,8 +1,11 @@
 import { useId } from 'react';
 import { Icon } from '@backroom/ui';
+import type { Locale } from '@backroom/i18n';
 import { useLocale, useTranslate } from '@/shared/locale';
+import type { UploadFailure } from './upload-errors';
 import { attachmentMessages, type AttachmentKey } from './attachments-messages';
 import { sizeParts } from './format';
+import { usageParts } from './quota-usage';
 import { KindTile } from './kind-tile';
 import type { AddNotice, AttachmentUploads, UploadItem } from './use-attachment-uploads';
 import './attachments.css';
@@ -28,7 +31,9 @@ export function AttachmentTray({
   const status = uploads.notice
     ? noticeText(uploads.notice, t)
     : announcement
-      ? t(announcement.ready ? 'announceReady' : 'announceFailed', { name: announcement.name })
+      ? announcement.ready
+        ? t('announceReady', { name: announcement.name })
+        : `${t('announceFailed', { name: announcement.name })} ${announcement.failure ? failureText(announcement.failure, announcement.name, t, locale) : ''}`.trim()
       : '';
   return (
     <section className="bm-tray" aria-labelledby={labelId}>
@@ -49,6 +54,15 @@ export function AttachmentTray({
       )}
     </section>
   );
+}
+
+/** The text of a failed upload (the row's and the polite status's alike). */
+function failureText(failure: UploadFailure, name: string, t: Translate, locale: Locale): string {
+  return t(failure.key, {
+    seconds: failure.seconds ?? 0,
+    name,
+    ...(failure.usage ? usageParts(failure.usage, locale) : {}),
+  });
 }
 
 type Translate = (key: AttachmentKey, values?: Readonly<Record<string, string | number>>) => string;
@@ -77,7 +91,7 @@ function TrayRow({
   const working = item.status === 'uploading' || item.status === 'checking';
   const statusText =
     item.status === 'failed' && item.failure
-      ? t(item.failure.key, { seconds: item.failure.seconds ?? 0, name: item.name })
+      ? failureText(item.failure, item.name, t, locale)
       : t(
           item.status === 'uploading'
             ? 'statusUploading'

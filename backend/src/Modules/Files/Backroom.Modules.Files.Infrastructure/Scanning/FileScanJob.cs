@@ -57,7 +57,8 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         RETURNING f.id, f.org_id, f.storage_key, f.size, f.scan_attempts
         """;
 
-    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2 WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, kind";
+    // A clean image is due for its thumbnails at once (Phase 2 step 25: files.thumbnails job, thumbnail_next_at).
+    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2, thumbnail_next_at = CASE WHEN kind = 'image' THEN $2 END WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, kind";
 
     private const string ReadyKeptSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status IN ('ready', 'attached')";
 
@@ -66,7 +67,15 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
     // often the outcome is applied.
     private const string RejectClaimSql = "SELECT id, org_id, uploader_account_id, size FROM files.files WHERE id = ANY($1) AND status = 'scanning' ORDER BY id FOR UPDATE";
 
-    private const string RejectSql = "UPDATE files.files SET status = 'rejected' WHERE id = ANY($1)";
+    // The object was deleted before this update. A late PUT through the upload URL (valid 15 minutes, a slow transfer outlives it) could bring it back, so a file rejected within 24 hours
+    // of its creation is deleted a second time then (final_purge_at; the purge job records that one as object_deleted_at, flow 6, step 6). $2: now.
+    private const string RejectSql = """
+        UPDATE files.files
+        SET status = 'rejected',
+            final_purge_at = CASE WHEN $2 < created_at + interval '24 hours' THEN created_at + interval '24 hours' END,
+            first_purged_at = CASE WHEN $2 < created_at + interval '24 hours' THEN $2 END
+        WHERE id = ANY($1)
+        """;
 
     private const string RejectedSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status = 'rejected'";
 
@@ -150,7 +159,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
                 await ApplyAsync(connection, transaction, outcome, now, rejected, ready, cancellationToken);
             }
 
-            await RejectAsync(connection, transaction, applied.Where(outcome => outcome.Kind == OutcomeKind.Rejected).ToList(), rejected, cancellationToken);
+            await RejectAsync(connection, transaction, applied.Where(outcome => outcome.Kind == OutcomeKind.Rejected).ToList(), rejected, now, cancellationToken);
         }
         catch
         {
@@ -358,7 +367,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         }
     }
 
-    private async Task RejectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<Outcome> outcomes, List<FileRejectedPayload> rejected, CancellationToken cancellationToken)
+    private async Task RejectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<Outcome> outcomes, List<FileRejectedPayload> rejected, DateTimeOffset now, CancellationToken cancellationToken)
     {
         if (outcomes.Count == 0)
         {
@@ -385,6 +394,7 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         await using (var reject = new NpgsqlCommand(RejectSql, connection, transaction))
         {
             reject.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. locked.Select(file => file.Id)] });
+            reject.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
             await reject.ExecuteNonQueryAsync(cancellationToken);
         }
 

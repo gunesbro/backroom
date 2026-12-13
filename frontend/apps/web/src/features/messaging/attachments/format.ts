@@ -51,3 +51,20 @@ export function uploadName(name: string): string {
 export function nameLength(name: string): number {
   return Array.from(name).length;
 }
+
+/**
+ * Like `sizeParts`, but the number is cut down instead of rounded, so a used amount never reads as more than it is
+ * (4.96 GB is "4.9", not a "5" that looks full).
+ */
+export function sizePartsDown(bytes: number, locale: Locale): { key: SizeKey; value: string } {
+  const { key } = sizeParts(bytes, locale);
+  const unit = key === 'sizeBytes' ? 1 : key === 'sizeKb' ? KB : key === 'sizeMb' ? MB : GB;
+  const digits =
+    key === 'sizeGb' || (key === 'sizeKb' && bytes < 10 * KB) || (key === 'sizeMb' && bytes < 10 * MB)
+      ? 1
+      : 0;
+  const scale = 10 ** digits;
+  // The small epsilon keeps a value such as 4.9 GB, whose division lands just under 49, from losing a tenth.
+  const cut = Math.floor((bytes / unit) * scale + 1e-6) / scale;
+  return { key, value: numberFormat(locale, digits).format(cut) };
+}

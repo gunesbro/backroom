@@ -1,4 +1,5 @@
 import { ApiError } from '@/shared/http';
+import { parseQuotaUsage, type QuotaUsage } from './quota-usage';
 
 /** How a failed upload is told: the key of the text and its values. Never a server text, never a file name from the server. */
 export type UploadFailure = {
@@ -7,6 +8,8 @@ export type UploadFailure = {
     | 'nameInvalid'
     | 'rateLimited'
     | 'quotaExceeded'
+    | 'quotaExceededUsage'
+    | 'expired'
     | 'rejected'
     | 'typeMismatch'
     | 'forbidden'
@@ -14,6 +17,8 @@ export type UploadFailure = {
     | 'stillChecking'
     | 'uploadFailed';
   seconds?: number;
+  /** What the refusal for a full quota said about the usage. */
+  usage?: QuotaUsage;
   /** A try again would give the same answer. */
   final: boolean;
 };
@@ -35,8 +40,13 @@ export function uploadFailure(error: unknown): UploadFailure {
         seconds: Math.min(Math.max(error.retryAfterSeconds ?? 60, 1), MAX_SHOWN_SECONDS),
         final: false,
       };
-    case 'files.quota_exceeded':
-      return { key: 'quotaExceeded', final: true };
+    case 'files.quota_exceeded': {
+      // Not final: space can be freed, and trying again starts a new upload.
+      const usage = parseQuotaUsage(error.extensions);
+      return usage
+        ? { key: 'quotaExceededUsage', usage, final: false }
+        : { key: 'quotaExceeded', final: false };
+    }
     case 'files.rejected':
       return { key: 'rejected', final: true };
     case 'files.type_mismatch':

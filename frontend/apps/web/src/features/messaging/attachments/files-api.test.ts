@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/shared/http';
 import { createFilesApi, isUploadUrlAllowed } from './files-api';
+import { uploadFailure } from './upload-errors';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -59,6 +60,40 @@ class FakeXhr {
     this.onabort?.();
   }
 }
+
+describe('createFilesApi start', () => {
+  it('Start_WhenTheServerAnswers409WithTheUsage_FailsWithTheUsageForTheTray', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              type: 'about:blank',
+              title: 'Quota',
+              status: 409,
+              code: 'files.quota_exceeded',
+              usedBytes: 5_000_000_000,
+              quotaBytes: 5_368_709_120,
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+          ),
+        ),
+      ),
+    );
+
+    const error = await createFilesApi(org, token, false)
+      .start('org-1', { conversationId: 'c', name: 'a.txt', size: 5, contentType: 'text/plain' })
+      .catch((caught: unknown) => caught);
+
+    expect(uploadFailure(error)).toEqual({
+      key: 'quotaExceededUsage',
+      usage: { usedBytes: 5_000_000_000, quotaBytes: 5_368_709_120 },
+      final: false,
+    });
+    vi.unstubAllGlobals();
+  });
+});
 
 describe('createFilesApi put', () => {
   const upload = {

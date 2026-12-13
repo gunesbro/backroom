@@ -4,6 +4,7 @@ using Backroom.BuildingBlocks.Presentation.Cors;
 using Backroom.Modules.ControlPlaneConnector.Infrastructure.Epoch;
 using Backroom.Modules.Files.Presentation;
 using Backroom.Modules.Notifications.Presentation;
+using Backroom.Modules.Messaging.Infrastructure;
 using Backroom.Modules.Messaging.Presentation;
 using Backroom.Modules.Organization.Presentation;
 using Backroom.Modules.Permissions.Presentation;
@@ -81,6 +82,11 @@ internal static class CellApp
             if (app.Configuration.GetValue<bool>(FilesEndpoints.FilesFlag))
             {
                 app.MapFilesEndpoints();
+                // Thumbnails (Phase 2 step 25) are shown with attachments, so they share that flag.
+                if (app.Configuration.GetValue<bool>(MessagingModule.AttachmentsFlag))
+                {
+                    app.MapFileThumbnailEndpoints();
+                }
             }
 
             if (app.Configuration.GetValue<bool>(NotificationsEndpoints.Flag))

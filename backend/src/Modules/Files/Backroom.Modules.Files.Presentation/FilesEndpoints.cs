@@ -41,6 +41,18 @@ public static class FilesEndpoints
         return endpoints;
     }
 
+    /// <summary>
+    /// <c>GET .../files/{fileId}/thumbnails/{size}</c> (size 64 or 360; docs/contracts/phase-2.md, flow 6, step 5), behind <c>Features:Attachments</c> like the thumbnails themselves (the host decides). The same
+    /// access check as the download on every request and the same answers (<c>302</c>, or <c>200 { url, expiresAt }</c> for <c>Accept: application/json</c>); the URL shows an inline <c>image/webp</c>. An unknown size, a
+    /// file that is not available to the caller and a file without that thumbnail all answer <c>404 files.not_found</c>.
+    /// </summary>
+    public static IEndpointRouteBuilder MapFileThumbnailEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        endpoints.MapGet("/api/v1/orgs/{orgId:guid}/files/{fileId:guid}/thumbnails/{size:int}", ThumbnailAsync).InOrganization();
+        return endpoints;
+    }
+
     private static async Task<IResult> StartUploadAsync(StartUploadRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken)
     {
         var outcome = await files.StartAsync(account.AccountId, request.ConversationId, request.Name, request.Size, request.ContentType, cancellationToken);
@@ -88,9 +100,14 @@ public static class FilesEndpoints
             [.. page.Items.Select(item => new FileTabItemResponse(item.FileId, item.Name, item.Size, item.Kind, item.HasThumbnail, item.SharedBy, item.MessageId, item.CreatedAt, item.ThreadId, item.RootMessageId))], page.Next)));
     }
 
-    private static async Task<IResult> DownloadAsync(Guid fileId, HttpRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken)
+    private static async Task<IResult> DownloadAsync(Guid fileId, HttpRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken) =>
+        Signed(await files.DownloadAsync(account.AccountId, fileId, cancellationToken), request);
+
+    private static async Task<IResult> ThumbnailAsync(Guid fileId, int size, HttpRequest request, ICurrentAccount account, FileService files, CancellationToken cancellationToken) =>
+        Signed(await files.ThumbnailAsync(account.AccountId, fileId, size, cancellationToken), request);
+
+    private static IResult Signed(Backroom.BuildingBlocks.Domain.Errors.Result<FileDownload> result, HttpRequest request)
     {
-        var result = await files.DownloadAsync(account.AccountId, fileId, cancellationToken);
         // A client that asks for JSON fetches the object itself (a browser script cannot follow a cross-origin redirect to the store); everyone else is redirected.
         var json = request.GetTypedHeaders().Accept.Any(type => type.MediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) && type.Quality is null or > 0);
         return result.ToHttpResult(download => json ? new SignedUrlJson(download.Url, download.ExpiresAt) : new SignedUrlRedirect(download.Url));
