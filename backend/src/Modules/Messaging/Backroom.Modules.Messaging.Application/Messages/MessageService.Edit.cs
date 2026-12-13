@@ -129,7 +129,7 @@ internal sealed partial class MessageService
 
         if (parsed.Links.Count > 0)
         {
-            await messages.AddLinksAsync(organizationId, head.ConversationId, messageId, parsed.Links, now, cancellationToken);
+            await messages.AddLinksAsync(organizationId, head.ConversationId, messageId, parsed.Links, edited.CreatedAt, cancellationToken);
         }
 
         var added = readers.Where(reader => !before.Contains(reader)).ToArray();
@@ -235,10 +235,9 @@ internal sealed partial class MessageService
         // download works from the commit on (docs/contracts/phase-2.md, flow 6, step 6). This is the last step that takes a lock: it holds the organization's
         // file counter row until the commit, and every conversation lock (the channel's too, for a reply shown there) is taken before it, so no other path
         // that holds a conversation lock waits for the counter (flow 12, "Server details (step 24)").
-        if (attachmentsFeature.Enabled)
-        {
-            await fileAttachments.ReleaseAsync(organizationId, messageId, now, cancellationToken);
-        }
+        // The files are released whenever the Files module is registered, whatever the flag says (its fallback releases nothing), so no file stays attached to a
+        // message that no longer carries it.
+        await fileAttachments.ReleaseAsync(organizationId, messageId, now, cancellationToken);
 
         LogDeleted(logger, messageId, head.ConversationId, organizationId, accountId);
         return Result.Success;

@@ -1247,8 +1247,8 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
     private sealed class PausingFileAttachments(IFileAttachments inner, DescribePause pause) : IFileAttachments
     {
-        public Task<IReadOnlyList<FileAttachment>?> AttachAsync(Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken) =>
-            inner.AttachAsync(organizationId, uploaderAccountId, conversationIds, messageId, fileIds, cancellationToken);
+        public Task<IReadOnlyList<FileAttachment>?> AttachAsync(Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken) =>
+            inner.AttachAsync(organizationId, uploaderAccountId, conversationIds, messageId, sharedAt, fileIds, cancellationToken);
 
         public async Task<IReadOnlyList<FileAttachment>> DescribeAsync(Guid organizationId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
         {

@@ -99,7 +99,7 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
     // One conditional statement: only ready files of the uploader, uploaded to the message's conversation (or its thread's parent). A concurrent attach
     // of the same file by another message waits on the row lock and then no longer finds it ready, so a file is attached at most once.
     private const string AttachSql = """
-        UPDATE files.files f SET status = 'attached', message_id = $4
+        UPDATE files.files f SET status = 'attached', message_id = $4, shared_at = $6
         WHERE f.org_id = $1 AND f.id = ANY($5) AND f.uploader_account_id = $2 AND f.conversation_id = ANY($3) AND f.status = 'ready'
         RETURNING f.id, f.name, f.size, f.kind
         """;
@@ -142,7 +142,7 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
         """;
 
     public async Task<IReadOnlyList<FileAttachment>> AttachAsync(
-        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
+        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(AttachSql, session.Connection, session.Transaction);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
@@ -150,6 +150,7 @@ internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Lo
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. conversationIds] });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. fileIds] });
+        command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = sharedAt });
         var attached = new List<FileAttachment>(fileIds.Count);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

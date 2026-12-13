@@ -275,7 +275,7 @@ internal sealed partial class MessageService(
         }
 
         // The files, in the same transaction and under the same row lock: a refusal rolls the whole request back (the message, its number, everything).
-        var (attachRefusal, attachedFiles) = await AttachAsync(organizationId, authorAccountId, [conversationId], message.Id, fileIds, cancellationToken);
+        var (attachRefusal, attachedFiles) = await AttachAsync(organizationId, authorAccountId, [conversationId], message.Id, message.CreatedAt, fileIds, cancellationToken);
         if (attachRefusal is not null)
         {
             return attachRefusal;

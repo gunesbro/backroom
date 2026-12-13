@@ -13,14 +13,14 @@ public interface IFileAttachments
     /// <summary>
     /// Attaches the files to the message: all of them must be ready, unattached files uploaded by <paramref name="uploaderAccountId"/>
     /// to one of <paramref name="conversationIds"/> (the message's conversation and, for a thread reply, its parent). One conditional
-    /// statement, so a concurrent attach of the same file by another message makes this one fail. Returns the attached files (in the order of
+    /// statement, so a concurrent attach of the same file by another message makes this one fail. <paramref name="sharedAt"/> is the message's creation time: the Files tab lists and pages by it, so it stops exactly where the plan's history boundary does. Returns the attached files (in the order of
     /// <paramref name="fileIds"/>), or <see langword="null"/> and
     /// changes nothing when one of the files is not such a file (unknown, someone else's, pending, scanning, rejected, already attached
     /// or deleted); the caller answers <c>400 messaging.attachment_invalid</c> without saying which. <paramref name="fileIds"/> has
     /// distinct ids, at most <see cref="MaxPerMessage"/>.
     /// </summary>
     Task<IReadOnlyList<FileAttachment>?> AttachAsync(
-        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken);
+        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken);
 
     /// <summary>
     /// The files among <paramref name="fileIds"/> that are still attached (a deleted file is left out), in one statement, at most 1,000 ids.
