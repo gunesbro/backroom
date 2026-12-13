@@ -13,6 +13,7 @@ import {
   type PinPages,
 } from './queries';
 import { lastSeenSeq, rememberSeq } from './seq-memory';
+import { dropTabLists } from './files-links/tab-lists';
 import { forgetConversationThreads, threadRootKey } from './threads-list';
 import type {
   ConversationUpdated,
@@ -821,6 +822,7 @@ export function forgetConversation(queryClient: QueryClient, orgId: string, conv
       };
     },
   );
+  dropTabLists(queryClient, orgId, conversationId, true);
   const queryKey = conversationScopeKey(orgId, conversationId);
   void queryClient.cancelQueries({ queryKey });
   queryClient.removeQueries({ queryKey });

@@ -38,7 +38,7 @@ vi.mock('./rich-text/message-blocks', async (importOriginal) => {
   return { ...original, MessageBody };
 });
 
-const flags = vi.hoisted(() => ({ threads: true, readState: false, actions: false }));
+const flags = vi.hoisted(() => ({ threads: true, readState: false, actions: false, attachments: false }));
 
 vi.mock('@/config', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/config')>();
@@ -60,6 +60,9 @@ vi.mock('@/config', async (importOriginal) => {
       },
       get readStateEnabled() {
         return flags.readState;
+      },
+      get attachmentsEnabled() {
+        return flags.attachments;
       },
     },
   };
@@ -321,6 +324,7 @@ beforeEach(() => {
   flags.threads = true;
   flags.readState = false;
   flags.actions = false;
+  flags.attachments = false;
   FakeIntersectionObserver.instances = [];
 });
 
@@ -953,6 +957,34 @@ describe('Thread read state', () => {
       },
       { timeout: 3000 },
     );
+  });
+});
+
+describe('Thread read state while another tab shows', () => {
+  it('Viewing_TheRepliesWhileTheFilesTabShows_ReportsNothing', async () => {
+    flags.readState = true;
+    flags.attachments = true;
+    const tabs = {
+      listFiles: () => Promise.resolve({ items: [], next: null }),
+      listLinks: () => Promise.resolve({ items: [], next: null }),
+    };
+    const api = fakeApi({ tabs }, channelMessages(), threadReplies(), true);
+    renderWorkspace(api);
+    const log = await openLog();
+    const panel = await openThread(log);
+    const observer = FakeIntersectionObserver.instances.find(
+      (instance) => instance.options.root === threadLog(panel),
+    );
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Files' }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    observer?.show(1, 2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    vi.useRealTimers();
+
+    expect(api.putReadState).not.toHaveBeenCalledWith(ORG, THREAD, expect.anything());
   });
 });
 

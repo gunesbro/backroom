@@ -5,6 +5,7 @@ import {
   type QueryClient,
   type UseInfiniteQueryResult,
 } from '@tanstack/react-query';
+import { onSignOut } from '@/shared/sign-out-hooks';
 import type { MessagingApi } from '../api';
 import type { ConversationFile, ConversationLink, FileFilter, TabPage } from './types';
 
@@ -43,6 +44,7 @@ const hashOf = (queryKey: readonly unknown[]) => JSON.stringify(queryKey);
 function useFirstPageReader(queryKey: readonly unknown[], reader: Reader) {
   const hash = hashOf(queryKey);
   useEffect(() => {
+    stopSignOutHook ??= onSignOut(resetTabListState);
     readers.set(hash, reader);
     return () => {
       if (readers.get(hash) === reader) readers.delete(hash);
@@ -211,10 +213,47 @@ function whenIdle(queryClient: QueryClient, queryKey: readonly unknown[]): Promi
   });
 }
 
+type Page = TabPage<unknown>;
+const createdAtOf = (item: unknown) => (item as { createdAt: string }).createdAt;
+
 /**
- * Reads the first page of one open list on its own and merges the items it does not hold yet in front of the held
- * pages: the reader scrolled deep into the list stays where they are, and one request is enough. A page with nothing
- * in common with what is held and more behind it means an unknown gap, so the list starts over from that page.
+ * The freshly read first page is the truth for its range: every held item from the top down to the page's last item
+ * (by the list's order, newest first) is replaced by the page's items, and only the held items after it are kept. A
+ * page that has nothing in common with what is held, with held items behind it and more behind itself, leaves an
+ * unknown gap, so the list starts over from that page.
+ */
+export function mergeFirstPageInto(
+  data: Lists | undefined,
+  page: Page,
+  idOf: (item: unknown) => string,
+): Lists {
+  const fresh: Lists = { pages: [page], pageParams: [undefined] };
+  const last = page.items.at(-1);
+  if (!data || !last || page.next === null) return fresh;
+  const inPage = new Set(page.items.map(idOf));
+  const edge = createdAtOf(last);
+  // A held item the page does not have: newer than the page's last item it is gone (dropped), older it is kept. One
+  // with the same time cannot be told from the rest of its message's rows, so the list starts over from the page.
+  const absent = data.pages.map((held) => held.items.filter((item) => !inPage.has(idOf(item))));
+  if (absent.some((items) => items.some((item) => createdAtOf(item) === edge))) return fresh;
+  const tail = absent.map((items) => items.filter((item) => createdAtOf(item) < edge));
+  if (tail.every((items) => items.length === 0)) return fresh;
+  const overlaps = data.pages.some((held) => held.items.some((item) => inPage.has(idOf(item))));
+  if (!overlaps) return fresh;
+  const pages = [page];
+  const pageParams: (string | undefined)[] = [undefined];
+  data.pages.forEach((held, index) => {
+    const items = tail[index] ?? [];
+    if (items.length === 0 && index < data.pages.length - 1) return;
+    pages.push({ ...held, items });
+    pageParams.push(index === 0 ? 'merged' : (data.pageParams[index] ?? 'merged'));
+  });
+  return { pages, pageParams };
+}
+
+/**
+ * Reads the first page of one open list on its own and merges it into the held pages (see `mergeFirstPageInto`): the
+ * reader scrolled deep into the list stays where they are, and one request is enough.
  */
 async function mergeFirstPage(queryClient: QueryClient, queryKey: readonly unknown[], reader: Reader) {
   const hash = hashOf(queryKey);
@@ -226,19 +265,9 @@ async function mergeFirstPage(queryClient: QueryClient, queryKey: readonly unkno
     const page = await reader.read(controller.signal);
     if (controller.signal.aborted) return;
     setFailed(hash, false);
-    queryClient.setQueryData<Lists>(queryKey, (data) => {
-      if (!data) return data;
-      const held = new Set(data.pages.flatMap((held) => held.items.map(reader.idOf)));
-      const added = page.items.filter((item) => !held.has(reader.idOf(item)));
-      if (added.length === 0) return data;
-      const overlaps = added.length < page.items.length;
-      if (held.size > 0 && !overlaps && page.next !== null) {
-        return { pages: [page], pageParams: [undefined] };
-      }
-      const [first, ...rest] = data.pages;
-      if (!first) return { pages: [page], pageParams: [undefined] };
-      return { ...data, pages: [{ ...first, items: [...added, ...first.items] }, ...rest] };
-    });
+    queryClient.setQueryData<Lists>(queryKey, (data) =>
+      data ? mergeFirstPageInto(data, page, reader.idOf) : data,
+    );
   } catch {
     if (!controller.signal.aborted) setFailed(hash, true);
   } finally {
@@ -259,6 +288,7 @@ function refreshFirstPages(queryClient: QueryClient, orgId: string, conversation
     const reader = readers.get(hashOf(query.queryKey));
     if (query.getObserversCount() === 0 || !reader) {
       queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+      setFailed(hashOf(query.queryKey), false);
     } else {
       void mergeFirstPage(queryClient, query.queryKey, reader);
     }
@@ -314,8 +344,13 @@ export function removeMessageFromTabs(
         page.items.some((item) => (item as { messageId: string }).messageId === messageId),
       ),
     );
+  // What a removal stops is read again afterwards: a first load that was cancelled and a merge that was aborted.
+  const restart: { queryKey: readonly unknown[]; load: boolean }[] = [];
   for (const query of queryClient.getQueryCache().findAll(filter)) {
     const hash = hashOf(query.queryKey);
+    const merging = merges.has(hash);
+    const loading = query.state.data === undefined && query.state.fetchStatus === 'fetching';
+    if (merging || loading) restart.push({ queryKey: query.queryKey, load: loading });
     merges.get(hash)?.abort();
     merges.delete(hash);
   }
@@ -328,8 +363,57 @@ export function removeMessageFromTabs(
       });
       return pages.some((page, index) => page !== data.pages[index]) ? { ...data, pages } : data;
     });
+    for (const { queryKey, load } of restart) {
+      if (load) {
+        void queryClient.refetchQueries({ queryKey, exact: true, type: 'active' });
+        continue;
+      }
+      const reader = readers.get(hashOf(queryKey));
+      if (reader && queryClient.getQueryData(queryKey) !== undefined)
+        void mergeFirstPage(queryClient, queryKey, reader);
+    }
   });
   return found;
+}
+
+/**
+ * The held lists are no longer to be trusted: the ones of the conversation (or, without one, of the whole organization)
+ * are thrown away, together with their reads and their "refresh failed" marks. A list a screen shows is read afresh
+ * (a list over the plan's history boundary must not stay listed); the others are read when their tab is opened.
+ */
+export function dropTabLists(
+  queryClient: QueryClient,
+  orgId: string,
+  conversationId?: string,
+  remove = false,
+): void {
+  const filter = {
+    queryKey:
+      conversationId === undefined ? ['orgs', orgId, 'conversations'] : scopeOf(orgId, conversationId),
+    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => isTabKey(queryKey),
+  };
+  for (const query of queryClient.getQueryCache().findAll(filter)) {
+    const hash = hashOf(query.queryKey);
+    merges.get(hash)?.abort();
+    merges.delete(hash);
+    setFailed(hash, false);
+    if (query.getObserversCount() > 0 && !remove) {
+      void queryClient.resetQueries({ queryKey: query.queryKey, exact: true });
+    } else {
+      queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
+    }
+  }
+}
+
+let stopSignOutHook: (() => void) | undefined;
+/** Forgets what the module keeps beside the query cache: waiting refreshes, running merges, failure marks (sign-out, tests). */
+export function resetTabListState(): void {
+  for (const timer of timers.values()) clearTimeout(timer);
+  timers.clear();
+  for (const controller of merges.values()) controller.abort();
+  merges.clear();
+  failed.clear();
+  for (const listener of failedListeners) listener();
 }
 
 /** True when a list of the conversation is held (open or not). */

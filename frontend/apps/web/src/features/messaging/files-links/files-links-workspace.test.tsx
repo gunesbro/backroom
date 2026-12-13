@@ -8,6 +8,7 @@ import { AuthProvider } from '@/features/auth';
 import { ApiError } from '@/shared/http';
 import { LocaleProvider } from '@/shared/locale-provider';
 import { fakeAuthClient, noSyncApi } from '@/testing/fakes';
+import { resetTabListState } from './tab-lists';
 import { MessagingApiContext, type Channel, type Message, type MessagingApi } from '../api';
 import { clearThumbnailUrls } from '../attachments/thumbnail-cache';
 import type { Attachment, FilesApi } from '../attachments/types';
@@ -18,7 +19,7 @@ import { forgetSeqs } from '../seq-memory';
 import { Workspace } from '../workspace';
 import type { ConversationFile, ConversationLink, TabPage } from './types';
 
-const flags = vi.hoisted(() => ({ attachments: true, richText: true, pins: false }));
+const flags = vi.hoisted(() => ({ attachments: true, richText: true, pins: false, planLimits: false }));
 const saved = vi.hoisted(() => ({ calls: [] as { name: string; url: string }[] }));
 
 vi.mock('@/config', async (importOriginal) => {
@@ -36,6 +37,9 @@ vi.mock('@/config', async (importOriginal) => {
       },
       get messagePinsEnabled() {
         return flags.pins;
+      },
+      get planLimitsEnabled() {
+        return flags.planLimits;
       },
     },
   };
@@ -260,12 +264,14 @@ beforeEach(() => {
   flags.attachments = true;
   flags.richText = true;
   flags.pins = false;
+  flags.planLimits = false;
   saved.calls.length = 0;
   clearThumbnailUrls();
 });
 
 afterEach(() => {
   cleanup();
+  resetTabListState();
   vi.useRealTimers();
 });
 
@@ -325,6 +331,8 @@ const pageOf = (page: number, size = 50) =>
       fileId: `f${String(n)}`,
       name: `file-${String(n)}.bin`,
       messageId: `m${String(n)}`,
+      // Newest first, one second apart: a list is ordered by time.
+      createdAt: new Date(Date.UTC(2026, 9, 21, 10) - n * 1000).toISOString(),
     };
   });
 /** Scrolls so that the last row of what is loaded is in view (as a person does), not beyond it. */
@@ -1308,5 +1316,132 @@ describe('The thread panel across tabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
 
     expect(screen.getByRole('button', { name: 'Close thread' })).toBe(close);
+  });
+});
+
+describe('Lists that must not stay old', () => {
+  it('HistoryBoundaryChanged_ReadsTheOpenListsAgainSoFilesPastTheLimitAreNotListed', async () => {
+    flags.planLimits = true;
+    const listFiles = vi
+      .fn()
+      .mockResolvedValueOnce({ items: [ARCHIVE, SHEET], next: null })
+      .mockResolvedValueOnce({ items: [SHEET], next: null });
+    renderWorkspace(fakeApi({ listFiles }));
+    const panel = await openFiles();
+    await within(panel).findByText('icon-set-v3.bin');
+
+    emit('HistoryBoundaryChanged', { orgId: 'org-1' });
+
+    await waitFor(() => {
+      expect(within(panel).queryByText('icon-set-v3.bin')).toBeNull();
+    });
+    expect(listFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it('ReturnFromSleep_ReadsTheOpenListsAgain_AndAShortAwayDoesNot', async () => {
+    const listFiles = vi.fn(() => Promise.resolve({ items: [ARCHIVE], next: null }));
+    renderWorkspace(fakeApi({ listFiles }));
+    const panel = await openFiles();
+    await within(panel).findByText('icon-set-v3.bin');
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    const away = async (ms: number) => {
+      const start = Date.now();
+      visibility.mockReturnValue('hidden');
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      vi.useFakeTimers({ toFake: ['Date'], now: start + ms });
+      visibility.mockReturnValue('visible');
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      vi.useRealTimers();
+      await passDebounce();
+    };
+
+    await away(5_000);
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    await away(40_000);
+
+    await waitFor(() => {
+      expect(listFiles).toHaveBeenCalledTimes(2);
+    });
+    visibility.mockRestore();
+  });
+
+  it('PreviewedChannel_LeftAndOpenedAgain_ReadsItsFilesAgain', async () => {
+    const ROOM: Channel = { id: 'c-room', name: 'room', createdAt: GENERAL.createdAt };
+    const listFiles = vi.fn(() => Promise.resolve({ items: [ARCHIVE], next: null }));
+    const base = fakeApi({ listFiles });
+    const api = {
+      ...base,
+      browseChannels: () => Promise.resolve({ channels: [GENERAL, ROOM], next: null }),
+      getConversation: (org: string, id: string) =>
+        id === ROOM.id
+          ? Promise.resolve({
+              id,
+              kind: 'public_channel' as const,
+              name: ROOM.name,
+              description: null,
+              createdAt: ROOM.createdAt,
+              archivedAt: null,
+              memberCount: 2,
+              ownerAccountId: null,
+              role: null,
+            })
+          : base.getConversation(org, id),
+    } as unknown as MessagingApi;
+    renderWorkspace(api);
+    const preview = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Browse channels' }));
+      const browse = await screen.findByRole('dialog', { name: 'Browse channels' });
+      fireEvent.click(await within(browse).findByRole('button', { name: 'Open room' }));
+      const panel = await openFiles();
+      await within(panel).findByText('icon-set-v3.bin');
+    };
+    await preview();
+    const first = listFiles.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'general' }));
+    await screen.findByRole('heading', { level: 2, name: 'general' });
+    await preview();
+
+    expect(listFiles.mock.calls.length).toBeGreaterThan(first);
+  });
+});
+
+describe('The sharer list in a small window', () => {
+  it('Popover_InA500By500Window_StaysInsideTheWindow', async () => {
+    const size = { width: window.innerWidth, height: window.innerHeight };
+    Object.assign(window, { innerWidth: 500, innerHeight: 500 });
+    const rect = vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 420,
+      right: 520,
+      top: 440,
+      bottom: 470,
+      width: 100,
+      height: 30,
+      x: 420,
+      y: 440,
+      toJSON: () => ({}),
+    });
+    try {
+      renderWorkspace(fakeApi({ listFiles: vi.fn(() => Promise.resolve({ items: [ARCHIVE], next: null })) }));
+      const panel = await openFiles();
+      await within(panel).findByText('icon-set-v3.bin');
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Shared by' }));
+      const group = await screen.findByRole('group', { name: 'People who can share in this conversation' });
+
+      const left = parseFloat(group.style.insetInlineStart);
+      const top = parseFloat(group.style.insetBlockStart);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(left + parseFloat(group.style.width)).toBeLessThanOrEqual(500);
+      expect(top).toBeLessThan(500);
+      expect(group.style.maxHeight).toContain('px');
+    } finally {
+      rect.mockRestore();
+      Object.assign(window, { innerWidth: size.width, innerHeight: size.height });
+    }
   });
 });

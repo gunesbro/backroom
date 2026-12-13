@@ -118,6 +118,7 @@ import { useMessageSync } from './sync/use-sync';
 import { useNotifyTyping } from './use-typing';
 import { ConversationTabs } from './files-links/conversation-tabs';
 import { TabError } from './files-links/tab-error';
+import { dropTabLists } from './files-links/tab-lists';
 import { panelId, tabId, type MainTab } from './files-links/tab-ids';
 import type { GoToTarget } from './files-links/files-links-content';
 import './messaging.css';
@@ -1025,6 +1026,19 @@ function ChannelView({
   const archived = info ? info.archivedAt !== null : false;
   // A public channel read without having joined it: no composer, a bar to join instead.
   const previewing = !joined && info !== undefined && info.role === null && info.kind === 'public_channel';
+  // A previewed channel gets no live events, so its Files and Links lists would be old when it is opened again
+  // within the cache time: they are dropped when the person leaves it (joining keeps them, the events follow then).
+  const previewingNow = useRef(false);
+  useEffect(() => {
+    previewingNow.current = previewing;
+  }, [previewing]);
+  const previewQueries = useQueryClient();
+  useEffect(() => {
+    const conversationId = channel.id;
+    return () => {
+      if (previewingNow.current) dropTabLists(previewQueries, orgId, conversationId);
+    };
+  }, [previewQueries, orgId, channel.id]);
   // Until the detail says whether the person has joined, a channel outside the list shows neither composer nor bar.
   const stateKnown = joined || info !== undefined;
   // Set when the person joins from the bar: the composer that replaces it takes the keyboard focus.
@@ -2208,7 +2222,7 @@ function ChannelView({
                 ownAccountId={ownAccountId}
                 ownName={user.name}
                 locale={locale}
-                readOn={readOn}
+                readOn={readOn && !away}
                 canReply={
                   composerShown &&
                   !(

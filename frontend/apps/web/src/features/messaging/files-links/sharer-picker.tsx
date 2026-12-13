@@ -1,4 +1,13 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from 'react';
 import { Avatar, Icon, Spinner, Status } from '@backroom/ui';
 import { useLocale, useTranslate } from '@/shared/locale';
 import { messages } from '../messages';
@@ -43,6 +52,31 @@ export function SharerPicker({
     onOpenChange(open);
   }, [open, onOpenChange]);
   const root = useRef<HTMLDivElement>(null);
+  // The list is fixed to the window (no ancestor can cut it) and kept inside it: under the chip, moved in from the
+  // edges, and no taller than the room below.
+  const [place, setPlace] = useState<CSSProperties | undefined>();
+  useLayoutEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const chip = button.current?.getBoundingClientRect();
+      if (!chip) return;
+      const margin = 8;
+      const width = Math.min(260, window.innerWidth - 2 * margin);
+      const left = Math.max(margin, Math.min(chip.left, window.innerWidth - width - margin));
+      const top = Math.min(chip.bottom + 4, window.innerHeight - 96);
+      setPlace({
+        insetBlockStart: top,
+        insetInlineStart: left,
+        width,
+        maxHeight: `min(24rem, ${String(Math.max(96, window.innerHeight - top - margin))}px)`,
+      });
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => {
+      window.removeEventListener('resize', fit);
+    };
+  }, [open]);
   useEffect(() => {
     if (open) field.current?.focus({ preventScroll: true });
   }, [open]);
@@ -107,7 +141,13 @@ export function SharerPicker({
         <Icon name="chevronDown" size={12} />
       </button>
       {open && (
-        <div id={popoverId} role="group" aria-label={t('sharedByPeople')} className="bm-tabs__popover">
+        <div
+          id={popoverId}
+          role="group"
+          aria-label={t('sharedByPeople')}
+          className="bm-tabs__popover"
+          style={place}
+        >
           <input
             ref={field}
             type="search"
