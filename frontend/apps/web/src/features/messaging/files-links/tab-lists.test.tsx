@@ -12,6 +12,7 @@ import {
   linksTabKey,
   refreshAllConversationTabs,
   refreshConversationTabs,
+  refreshTabListsAfterBoundary,
   removeMessageFromTabs,
   useConversationFiles,
   useConversationLinks,
@@ -527,13 +528,46 @@ describe('The merge keeps the freshly read page as the truth for its range', () 
     }
   });
 
+  it('Merge_OfLinksWhenTheLastRowIsNotHeldAndItsMessageIs_StartsOverBecauseTheOrderIsUnknown', () => {
+    const link = (messageId: string, name: string, n: number) => ({
+      messageId,
+      url: `https://a.example/${messageId}/${name}`,
+      host: 'a.example',
+      sharedBy: 'a',
+      createdAt: timeOf(10 - n),
+    });
+    const held: Lists = {
+      pages: [
+        {
+          items: [
+            link('m5', 'a', 5),
+            link('m4', 'a', 4),
+            link('m4', 'b', 4),
+            link('m4', 'c', 4),
+            link('m3', 'a', 3),
+          ],
+          next: null,
+        },
+      ],
+      pageParams: [undefined],
+    };
+    // The page's last link is new and sits in a message of which two links are held: where it stands against them
+    // is not known, so the held rows behind it cannot be placed.
+    const page = { items: [link('m5', 'a', 5), link('m4', 'a', 4), link('m4', 'x', 4)], next: 'more' };
+
+    const merged = mergeFirstPageInto(held, page, linksOrder);
+
+    expect(merged.pages).toEqual([page]);
+    expect(merged.pageParams).toEqual([undefined]);
+  });
+
   it('Merge_OfLinksWhenThePageEndsInsideAMessage_KeepsTheListAndItsDepth', () => {
     const link = (messageId: string, position: number, n: number) => ({
       messageId,
       url: `https://a.example/${messageId}/${String(position)}`,
       host: 'a.example',
       sharedBy: 'a',
-      createdAt: timeOf(n),
+      createdAt: timeOf(10 - n),
     });
     const all = [
       link('m5', 0, 5),
@@ -561,6 +595,41 @@ describe('The merge keeps the freshly read page as the truth for its range', () 
 });
 
 describe('A removal while a read is on its way', () => {
+  it('Remove_DuringTheBoundaryRefresh_ReadsTheListAgainSoRowsPastTheBoundaryGo', async () => {
+    let calls = 0;
+    const listFiles = vi.fn(() => {
+      calls++;
+      if (calls === 1) return Promise.resolve({ items: [file('f1'), file('f2'), file('f3')], next: null });
+      if (calls === 2) return new Promise<never>(() => undefined);
+      return Promise.resolve({ items: [file('f1')], next: null });
+    });
+    const api = { tabs: { listFiles, listLinks: vi.fn() } } as unknown as MessagingApi;
+    const queryClient = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(() => useConversationFiles(api, 'o', 'c1', {}, true), { wrapper });
+    await waitFor(() => {
+      expect(idsOf(view.result.current.data)).toHaveLength(3);
+    });
+    act(() => {
+      refreshTabListsAfterBoundary(queryClient, 'o');
+    });
+    await waitFor(() => {
+      expect(listFiles).toHaveBeenCalledTimes(2);
+    });
+
+    // A message is deleted while that read is on its way: the read is stopped and made again.
+    act(() => {
+      removeMessageFromTabs(queryClient, 'o', 'c1', 'm-f2');
+    });
+
+    await waitFor(() => {
+      expect(idsOf(view.result.current.data)).toEqual(['f1']);
+    });
+    expect(listFiles).toHaveBeenCalledTimes(3);
+  });
+
   it('Remove_DuringTheFirstLoad_ReadsTheListAgainSoTheTabIsNotBlank', async () => {
     let rows = [file('f1'), file('f2')];
     let calls = 0;

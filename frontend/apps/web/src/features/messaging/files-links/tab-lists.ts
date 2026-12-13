@@ -397,7 +397,10 @@ export function removeMessageFromTabs(
   for (const query of queryClient.getQueryCache().findAll(filter)) {
     const hash = hashOf(query.queryKey);
     const merging = merges.has(hash);
-    const loading = query.state.data === undefined && query.state.fetchStatus === 'fetching';
+    // A read of the whole list (the first load, or the boundary's page-by-page refresh) is started again; a read of
+    // one more page is not, the view asks for it again when it needs it.
+    const fetchMore = (query.state.fetchMeta as { fetchMore?: unknown } | null)?.fetchMore;
+    const loading = query.state.fetchStatus === 'fetching' && fetchMore === undefined;
     if (merging || loading) restart.push({ queryKey: query.queryKey, load: loading });
     merges.get(hash)?.abort();
     merges.delete(hash);
