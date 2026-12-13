@@ -41,7 +41,15 @@ internal sealed partial class FileUploadExpiryJob(TimeProvider timeProvider, ILo
         """;
 
     // $1: ids (locked by this transaction), $2: now.
-    private const string ExpireSql = "UPDATE files.files SET status = 'expired', deleted_at = $2, reserved_bytes = 0, final_purge_at = CASE WHEN status = 'pending' THEN created_at + interval '24 hours' END WHERE id = ANY($1)";
+    // A never completed upload is purged a second time 24 hours after its creation; so is an expired ready image that may still be given thumbnail objects by a worker's write that
+    // is in flight (one hour after it expired; the same rule as FileStore.LatePurgeSql, with the columns this role may read).
+    private const string ExpireSql = """
+        UPDATE files.files f SET status = 'expired', deleted_at = $2, reserved_bytes = 0,
+            final_purge_at = CASE
+                WHEN f.status = 'pending' THEN f.created_at + interval '24 hours'
+                WHEN f.kind = 'image' AND f.ready_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM files.thumbnails t WHERE t.file_id = f.id) THEN $2 + interval '1 hour' END
+        WHERE f.id = ANY($1)
+        """;
 
     // $1: pending cutoff, $2: ready cutoff, $3: the bound.
     private const string BacklogSql = """

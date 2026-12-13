@@ -9,12 +9,14 @@ using Backroom.Modules.Files.Application.Access;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.Modules.Files.Application.Scanning;
 using Backroom.Modules.Files.Application.Storage;
+using Backroom.Modules.Files.Application.Thumbnails;
 using Backroom.Modules.Files.Application.Uploads;
 using Backroom.Modules.Files.Contracts;
 using Backroom.Modules.Organization.Contracts;
 using Backroom.Modules.Files.Infrastructure.Cleanup;
 using Backroom.Modules.Files.Infrastructure.Scanning;
 using Backroom.Modules.Files.Infrastructure.Storage;
+using Backroom.Modules.Files.Infrastructure.Thumbnails;
 
 namespace Backroom.Modules.Files.Infrastructure;
 
@@ -89,6 +91,18 @@ public static class FilesModule
             }
         });
         return storage;
+    }
+
+    /// <summary>
+    /// The thumbnails of image files (Phase 2 step 25), for the worker role, behind <c>Features:Attachments</c> (the host decides): the thumbnail job (maintenance role, docs/adr/0010) and its decoder.
+    /// Needs <see cref="AddFileScanning"/> (storage and the maintenance runner). The migrate role never gets it: it needs neither storage nor a decoder.
+    /// </summary>
+    public static IServiceCollection AddFileThumbnails(this IServiceCollection services)
+    {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IThumbnailGenerator, SkiaThumbnailGenerator>();
+        services.AddMaintenanceJob<ThumbnailJob>();
+        return services;
     }
 
     /// <summary>

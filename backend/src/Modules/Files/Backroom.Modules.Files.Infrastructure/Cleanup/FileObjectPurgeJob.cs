@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.Modules.Files.Application.Storage;
+using Backroom.Modules.Files.Application.Thumbnails;
 
 namespace Backroom.Modules.Files.Infrastructure.Cleanup;
 
@@ -13,7 +14,7 @@ namespace Backroom.Modules.Files.Infrastructure.Cleanup;
 /// upload URL may still be valid (<see cref="UploadUrlGrace"/> after its creation) waits for the first delete. A late <c>PUT</c> (a slow transfer that started while the URL was valid) can still finish after it, so a file that never completed (expired or deleted while pending: <c>final_purge_at</c>, 24 hours after creation)
 /// gets a second delete then, and only that one sets <c>object_deleted_at</c> (<c>first_purged_at</c> records the first; <c>files_late_purge_idx</c>). The deploy phase caps the duration of an upload at the storage proxy, which bounds the transfer well inside those 24 hours. Runs every
 /// <see cref="IntervalValue"/>, well inside the hour. The maintenance role reads ids, the status, the times and the storage key (never a name or type) and updates
-/// <c>object_deleted_at</c>. Logs carry counts only. Thumbnails (step 25) add their objects to the same claim.
+/// <c>object_deleted_at</c>. Logs carry counts only. Thumbnails (step 25): the objects of the thumbnails of a file that was ever ready (an image with <c>ready_at</c>) are deleted with it and their rows are removed in the same transaction as the mark; a rejected file that left within 24 hours of its creation gets its second delete too.
 /// </summary>
 internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storageProvider, TimeProvider timeProvider, ILogger<FileObjectPurgeJob> logger, int batchSize = FileObjectPurgeJob.DefaultBatchSize)
     : IMaintenanceJob, IMaintenanceBacklog
@@ -32,7 +33,7 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
 
     // $1: now, $2: created_at cutoff, $3: limit.
     private const string ClaimSql = """
-        SELECT org_id, id, storage_key
+        SELECT org_id, id, storage_key, (kind = 'image' AND ready_at IS NOT NULL)
         FROM files.files
         WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NULL AND deleted_at <= $1 AND created_at <= $2 AND (purge_next_at IS NULL OR purge_next_at <= $1)
         ORDER BY deleted_at
@@ -43,9 +44,9 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
     // The second delete of a file that never completed is due at final_purge_at (24 hours after creation, set when the file left the pending state).
     // $1: now, $2: limit.
     private const string LateClaimSql = """
-        SELECT org_id, id, storage_key
+        SELECT org_id, id, storage_key, (kind = 'image' AND ready_at IS NOT NULL)
         FROM files.files
-        WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL AND final_purge_at <= $1 AND (purge_next_at IS NULL OR purge_next_at <= $1)
+        WHERE status IN ('deleted', 'expired', 'rejected') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL AND final_purge_at <= $1 AND (purge_next_at IS NULL OR purge_next_at <= $1)
         ORDER BY final_purge_at
         LIMIT $2
         FOR UPDATE SKIP LOCKED
@@ -59,6 +60,8 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
             purge_attempts = 0, purge_next_at = NULL
         WHERE id = ANY($1)
         """;
+
+    private const string DeleteThumbnailsSql = "DELETE FROM files.thumbnails WHERE file_id = ANY($1)";
 
     // A file whose object cannot be deleted waits (5 minutes doubling per attempt, at most 6 hours) so it never heads every batch.
     private const string FailSql = """
@@ -77,7 +80,7 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
              ORDER BY deleted_at LIMIT $3)
             UNION ALL
             (SELECT final_purge_at AS due_at FROM files.files
-             WHERE status IN ('deleted', 'expired') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL AND final_purge_at <= $1 AND (purge_next_at IS NULL OR purge_next_at <= $1)
+             WHERE status IN ('deleted', 'expired', 'rejected') AND object_deleted_at IS NULL AND first_purged_at IS NOT NULL AND final_purge_at <= $1 AND (purge_next_at IS NULL OR purge_next_at <= $1)
              ORDER BY final_purge_at LIMIT $3)) due
         """;
 
@@ -91,7 +94,7 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
     {
         ArgumentNullException.ThrowIfNull(connection);
         var now = timeProvider.GetUtcNow();
-        var claimed = new List<(Guid OrgId, Guid Id, string Key)>();
+        var claimed = new List<(Guid OrgId, Guid Id, string Key, bool Thumbnails)>();
         await using (var claim = new NpgsqlCommand(ClaimSql, connection, transaction))
         {
             claim.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
@@ -100,7 +103,7 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
             await using var reader = await claim.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                claimed.Add((reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2)));
+                claimed.Add((reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetBoolean(3)));
             }
         }
 
@@ -112,7 +115,7 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
             await using var lateReader = await late.ExecuteReaderAsync(cancellationToken);
             while (await lateReader.ReadAsync(cancellationToken))
             {
-                claimed.Add((lateReader.GetGuid(0), lateReader.GetGuid(1), lateReader.GetString(2)));
+                claimed.Add((lateReader.GetGuid(0), lateReader.GetGuid(1), lateReader.GetString(2), lateReader.GetBoolean(3)));
             }
         }
 
@@ -130,7 +133,17 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
             {
                 try
                 {
-                    await storageProvider.ForOrganization(file.OrgId).DeleteAsync(file.Key, token);
+                    var storage = storageProvider.ForOrganization(file.OrgId);
+                    // The thumbnails of a file that was ever ready go with it. Their keys come from the file's, so a thumbnail written after its row (or whose row was lost) goes too; deleting a missing object is not an error.
+                    if (file.Thumbnails)
+                    {
+                        foreach (var width in ThumbnailSizes.All)
+                        {
+                            await storage.DeleteAsync(ThumbnailSizes.Key(file.Key, width), token);
+                        }
+                    }
+
+                    await storage.DeleteAsync(file.Key, token);
                     removed.Add(file.Id);
                 }
 #pragma warning disable CA1031 // One object that cannot be deleted must not stop the others; it is retried later with a backoff.
@@ -148,6 +161,10 @@ internal sealed partial class FileObjectPurgeJob(IFileStorageProvider storagePro
             mark.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. removed] });
             mark.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
             await mark.ExecuteNonQueryAsync(cancellationToken);
+            // The rows of the thumbnails whose objects are gone (a file's rows are written only while it is ready or attached, so none appear later).
+            await using var rows = new NpgsqlCommand(DeleteThumbnailsSql, connection, transaction);
+            rows.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. removed] });
+            await rows.ExecuteNonQueryAsync(cancellationToken);
         }
 
         if (!failed.IsEmpty)

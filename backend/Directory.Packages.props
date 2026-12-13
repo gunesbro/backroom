@@ -68,6 +68,12 @@
     <PackageVersion Include="AWSSDK.S3" Version="4.1.3" />
   </ItemGroup>
 
+  <!-- Image thumbnails (Files module infrastructure only; architecture test ImageDecodingUsageTests). Linux uses the build without system library dependencies (no fontconfig). -->
+  <ItemGroup>
+    <PackageVersion Include="SkiaSharp" Version="4.159.0" />
+    <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
+  </ItemGroup>
+
   <!-- Email (Email module infrastructure only; architecture test SmtpUsageTests) -->
   <ItemGroup>
     <PackageVersion Include="MailKit" Version="5.0.0" />
