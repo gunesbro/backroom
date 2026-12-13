@@ -99,3 +99,22 @@ test('Tabs_SwitchingAwayAndBack_KeepsTheScrollPositionAndTheDraft', async ({ pag
   expect(await feed.evaluate((element) => element.scrollTop)).toBe(700);
   await expect(page.getByLabel('Write a message')).toHaveValue('half a thought');
 });
+
+test.describe('In a 500 by 500 window', () => {
+  test.use({ viewport: { width: 500, height: 500 } });
+
+  test('SharerList_Opened_StaysInsideTheWindow', async ({ page }) => {
+    await page.goto('/e2e/files-links.html');
+    await page.getByRole('tab', { name: 'Files' }).click();
+    await page.getByRole('button', { name: /^Shared by/ }).click();
+    const list = page.getByRole('group', { name: 'People who can share in this conversation' });
+    await expect(list).toBeVisible();
+
+    const box = await list.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box?.x).toBeGreaterThanOrEqual(0);
+    expect(box?.y).toBeGreaterThanOrEqual(0);
+    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(500);
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(500);
+  });
+});
