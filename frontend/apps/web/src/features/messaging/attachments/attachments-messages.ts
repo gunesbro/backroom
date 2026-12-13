@@ -30,6 +30,9 @@ export type AttachmentKey =
   | 'nameInvalid'
   | 'rateLimited'
   | 'quotaExceeded'
+  | 'quotaExceededUsage'
+  | 'quotaLine'
+  | 'expired'
   | 'rejected'
   | 'typeMismatch'
   | 'forbidden'
@@ -82,6 +85,9 @@ export const attachmentMessages: Messages<AttachmentKey> = {
     nameInvalid: 'This file name cannot be used. Rename the file and try again.',
     rateLimited: 'Too many uploads. Try again in {seconds} seconds.',
     quotaExceeded: 'There is no storage space left for this organization.',
+    quotaExceededUsage: 'There is not enough storage space left: {used} of {quota} is used.',
+    quotaLine: '{used} of {quota} used',
+    expired: 'The upload took too long and was cancelled. Try again.',
     rejected: 'This file was blocked by the security check.',
     typeMismatch: 'The file does not match its type.',
     forbidden: 'You cannot upload files here.',
@@ -134,6 +140,9 @@ export const attachmentMessages: Messages<AttachmentKey> = {
     nameInvalid: 'Bu dosya adı kullanılamıyor. Dosyayı yeniden adlandırıp tekrar dene.',
     rateLimited: 'Çok fazla yükleme yaptın. {seconds} saniye sonra tekrar dene.',
     quotaExceeded: 'Bu kuruluşun depolama alanı doldu.',
+    quotaExceededUsage: "Depolama alanı yetmiyor: {quota}'{quotaSuffix} {used}'{usedSuffix} kullanılıyor.",
+    quotaLine: "{quota}'{quotaSuffix} {used}'{usedSuffix} kullanılıyor",
+    expired: 'Yükleme çok uzun sürdü ve iptal edildi. Tekrar dene.',
     rejected: 'Bu dosya güvenlik kontrolünde engellendi.',
     typeMismatch: 'Dosya, türüyle uyuşmuyor.',
     forbidden: 'Burada dosya yükleyemezsin.',
