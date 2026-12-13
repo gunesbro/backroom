@@ -9,7 +9,11 @@ namespace Backroom.Modules.Organization.Application.Provisioning;
 /// the caller's unit of work (docs/contracts/phase-1.md, flow 2, step 3). Idempotent by organization id. The
 /// control plane validated the values; they are bounded here again because they cross the link.
 /// </summary>
-internal sealed class OrganizationProvisioning(IOrganizationStore organizations, IPermissionsProvisioning permissions, TimeProvider timeProvider)
+internal sealed class OrganizationProvisioning(
+    IOrganizationStore organizations,
+    IPermissionsProvisioning permissions,
+    IEnumerable<IOrganizationProvisionedHook> hooks,
+    TimeProvider timeProvider)
     : IOrganizationProvisioning
 {
     public static readonly Error Invalid =
@@ -36,6 +40,11 @@ internal sealed class OrganizationProvisioning(IOrganizationStore organizations,
         await organizations.AddOwnerAsync(organization, now, cancellationToken);
         await permissions.InitializeOrganizationAsync(organization.Id, cancellationToken);
         await permissions.AssignRoleAsync(organization.Id, organization.OwnerAccountId, SystemRoles.Owner, cancellationToken);
+        foreach (var hook in hooks)
+        {
+            await hook.OnProvisionedAsync(organization.Id, cancellationToken);
+        }
+
         return Result.Success;
     }
 

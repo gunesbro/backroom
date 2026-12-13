@@ -6,11 +6,11 @@ using Backroom.Modules.Files.Contracts;
 namespace Backroom.Modules.Files.Infrastructure;
 
 /// <summary>Files; row-level security limits every statement to the entered organization, and each query also names it.</summary>
-internal sealed class FileStore(DatabaseSession session) : IFileStore
+internal sealed class FileStore(DatabaseSession session, Microsoft.Extensions.Logging.ILogger<FileStore> logger) : IFileStore
 {
     private const string AddSql = """
-        INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, kind, storage_key, status, created_at, disposition_stored)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, true)
+        INSERT INTO files.files (id, org_id, uploader_account_id, conversation_id, name, size, declared_type, kind, storage_key, status, created_at, disposition_stored, reserved_bytes)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10, true, $6)
         """;
 
     private const string FindSql = """
@@ -19,9 +19,12 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         WHERE org_id = $1 AND id = $2
         """;
 
+    // Only the update that finds the file pending moves it on and returns its size, so a retry or a concurrent completion changes the counters once. The
+    // bytes then move from reserved to used (QuotaCounters, flow 12, "File quota"). A pending file has reserved_bytes = size (files_reserved_check).
     private const string MarkScanningSql = """
-        UPDATE files.files SET status = 'scanning', detected_type = $3, kind = $4
+        UPDATE files.files SET status = 'scanning', detected_type = $3, kind = $4, reserved_bytes = 0
         WHERE org_id = $1 AND id = $2 AND status = 'pending'
+        RETURNING size
         """;
 
     public async Task AddAsync(NewFile file, CancellationToken cancellationToken)
@@ -75,7 +78,19 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = fileId });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = detectedType });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = FileKindNames.Of(kind) });
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        long size;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return false;
+            }
+
+            size = reader.GetInt64(0);
+        }
+
+        await QuotaCounters.ApplyAsync(session.Connection, session.Transaction, [new QuotaDelta(organizationId, size, -size)], "complete", logger, cancellationToken);
+        return true;
     }
 
     // One conditional statement: only ready files of the uploader, uploaded to the message's conversation (or its thread's parent). A concurrent attach
@@ -93,15 +108,21 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         WHERE org_id = $1 AND id = ANY($2) AND status = 'attached'
         """;
 
+    // The files of a deleted message (only attached files are counted as used; the update finds each once): their sizes leave the used bytes afterwards.
     private const string ReleaseSql = """
-        UPDATE files.files SET status = 'deleted', deleted_at = $3
+        UPDATE files.files SET status = 'deleted', deleted_at = $3, reserved_bytes = 0
         WHERE org_id = $1 AND message_id = $2 AND status = 'attached'
+        RETURNING size
         """;
 
+    // The inner select locks the row, the update finds the file once; what it held (reserved bytes of a pending upload, used bytes of any other counted
+    // state) is freed afterwards.
     private const string MarkDeletedSql = """
-        UPDATE files.files SET status = 'deleted', deleted_at = $3
-        WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'scanning', 'ready', 'attached')
-        RETURNING message_id
+        UPDATE files.files f SET status = 'deleted', deleted_at = $3, reserved_bytes = 0,
+            final_purge_at = CASE WHEN old.status = 'pending' THEN f.created_at + interval '24 hours' END
+        FROM (SELECT id, status, size FROM files.files WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'scanning', 'ready', 'attached') FOR UPDATE) old
+        WHERE f.org_id = $1 AND f.id = old.id
+        RETURNING f.message_id, old.status, old.size
         """;
 
     public async Task<IReadOnlyList<FileAttachment>> AttachAsync(
@@ -144,7 +165,19 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = messageId });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = at });
-        return await command.ExecuteNonQueryAsync(cancellationToken);
+        long bytes = 0;
+        var released = 0;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                released++;
+                bytes += reader.GetInt64(0);
+            }
+        }
+
+        await QuotaCounters.ApplyAsync(session.Connection, session.Transaction, [new QuotaDelta(organizationId, -bytes, 0)], "message-delete", logger, cancellationToken);
+        return released;
     }
 
     public async Task<MarkedDeleted> MarkDeletedAsync(Guid organizationId, Guid fileId, DateTimeOffset at, CancellationToken cancellationToken)
@@ -153,13 +186,25 @@ internal sealed class FileStore(DatabaseSession session) : IFileStore
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = fileId });
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = at });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
+        Guid? messageId;
+        string was;
+        long size;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            return new MarkedDeleted(false, null);
+            if (!await reader.ReadAsync(cancellationToken))
+            {
+                return new MarkedDeleted(false, null);
+            }
+
+            messageId = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetGuid(0);
+            was = reader.GetString(1);
+            size = reader.GetInt64(2);
         }
 
-        return new MarkedDeleted(true, await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetGuid(0));
+        // A pending upload held a reservation, every other state held used bytes.
+        var delta = string.Equals(was, "pending", StringComparison.Ordinal) ? new QuotaDelta(organizationId, 0, -size) : new QuotaDelta(organizationId, -size, 0);
+        await QuotaCounters.ApplyAsync(session.Connection, session.Transaction, [delta], "delete", logger, cancellationToken);
+        return new MarkedDeleted(true, messageId);
     }
 
     private static FileKind ParseKind(string value) => value switch
