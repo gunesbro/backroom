@@ -109,6 +109,9 @@ public static class MessagingModule
         services.TryAddSingleton<PollChangeCoalescer>();
         services.TryAddScoped<IReadStateStore, ReadStateStore>();
         services.TryAddScoped<IMessageFileAccess, MessageFileAccess>();
+        services.TryAddScoped<IConversationTabStore, ConversationTabStore>();
+        services.TryAddScoped<IConversationFileVisibility, ConversationFileVisibility>();
+        services.TryAddScoped<LinkTabService>();
         services.TryAddScoped<IMessagePreviews, MessagePreviews>();
         services.TryAddScoped<Backroom.Modules.Messaging.Contracts.IPersonalDataSource, PersonalDataSource>();
         services.TryAddScoped<AfterCommitLiveEvents>();

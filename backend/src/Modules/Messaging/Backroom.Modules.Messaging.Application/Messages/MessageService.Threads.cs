@@ -173,7 +173,7 @@ internal sealed partial class MessageService
         }
 
         // A file of a reply was uploaded to the thread or to its parent conversation; either is this reply's conversation.
-        var (attachRefusal, attachedFiles) = await AttachAsync(organizationId, authorAccountId, [threadId, conversationId], reply.Id, fileIds, cancellationToken);
+        var (attachRefusal, attachedFiles) = await AttachAsync(organizationId, authorAccountId, [threadId, conversationId], reply.Id, reply.CreatedAt, fileIds, cancellationToken);
         if (attachRefusal is not null)
         {
             return attachRefusal;

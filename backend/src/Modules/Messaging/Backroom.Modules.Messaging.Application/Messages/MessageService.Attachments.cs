@@ -62,14 +62,14 @@ internal sealed partial class MessageService
     /// requested the answer is an empty list (null while the flag is off, so reads keep their earlier shape).
     /// </summary>
     private async Task<(Error? Refusal, IReadOnlyList<FileAttachment>? Files)> AttachAsync(
-        Guid organizationId, Guid authorAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, IReadOnlyList<Guid> fileIds, CancellationToken cancellationToken)
+        Guid organizationId, Guid authorAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyList<Guid> fileIds, CancellationToken cancellationToken)
     {
         if (fileIds.Count == 0)
         {
             return (null, attachmentsFeature.Enabled ? [] : null);
         }
 
-        var attached = await fileAttachments.AttachAsync(organizationId, authorAccountId, conversationIds, messageId, fileIds, cancellationToken);
+        var attached = await fileAttachments.AttachAsync(organizationId, authorAccountId, conversationIds, messageId, sharedAt, fileIds, cancellationToken);
         if (attached is null)
         {
             return (AttachmentInvalid.WithReason("attachments.files"), null);

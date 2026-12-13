@@ -8,6 +8,7 @@ using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Files.Application.Access;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.Modules.Files.Application.Scanning;
+using Backroom.Modules.Files.Application.Tabs;
 using Backroom.Modules.Files.Application.Storage;
 using Backroom.Modules.Files.Application.Thumbnails;
 using Backroom.Modules.Files.Application.Uploads;
@@ -57,6 +58,10 @@ public static class FilesModule
         services.TryAddScoped<IUploadLimitStore, UploadLimitStore>();
         services.TryAddScoped<UploadBrakes>();
         services.TryAddScoped<FileService>();
+        // The conversation Files tab (Phase 2 step 25), behind Features:Attachments (read once, like the other flags).
+        services.TryAddSingleton(provider => new ConversationFilesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ConversationFilesFeature.Flag], out var enabled) && enabled));
+        services.TryAddScoped<IConversationFileStore, ConversationFileStore>();
+        services.TryAddScoped<ConversationFileService>();
         // Messaging registers a fallback that refuses (the flag is off); with files on this one replaces it, whichever module registered first.
         services.Replace(ServiceDescriptor.Scoped<IFileAttachments, FileAttachments>());
         return storage;
