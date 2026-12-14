@@ -3,15 +3,20 @@ using System.Net;
 using System.Text;
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using SkiaSharp;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
+using Backroom.BuildingBlocks.Application.Messaging;
+using Backroom.BuildingBlocks.Infrastructure.Messaging;
 using Backroom.Modules.Files.Application.Storage;
 using Backroom.Modules.Files.Application.Thumbnails;
 using Backroom.Modules.Files.Application.Uploads;
+using Backroom.Modules.Files.Contracts;
 using Backroom.Modules.Files.Infrastructure.Cleanup;
 using Backroom.Modules.Files.Infrastructure.Thumbnails;
+using Backroom.Modules.Messaging.Application.Attachments;
 using Backroom.Modules.Permissions.Contracts;
 using Backroom.Testing.ClamAv;
 using Backroom.Testing.Keycloak;
@@ -450,6 +455,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
         sent["attachments"]![0]!["hasThumbnail"]!.GetValue<bool>().Should().BeTrue("the probe runs after the wait, so it sees the rows the apply committed");
         Live.Posted[^1].Message.Attachments!.Single().HasThumbnail.Should().BeTrue();
+        (await ReadyEventsAsync(org)).Should().BeEmpty("the apply saw an unattached file: nobody needs telling, the attach found the rows itself");
     }
 
     [Fact]
@@ -767,6 +773,561 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
         (await ScalarAsync("SELECT object_deleted_at IS NOT NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
     }
 
+    // ---- files.thumbnails-ready.v1: the signal that tells the clients of a message that a thumbnail appeared ----
+
+    [Fact]
+    public async Task Job_ForAnAttachedImage_WritesOneIdsOnlyEventWithTheRowsAndNoneForAnUnattachedOrARepeatedOneAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var attached = await UploadAsync(org, channel, Alice, s_photo);
+        var unattached = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
+        await SendOkAsync(org, channel, Alice, "picture", attached);
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob();
+
+        await RunThumbnailJobAsync(job);
+
+        var events = await ReadyEventsAsync(org);
+        events.Should().ContainSingle().Which.FileId.Should().Be(attached, "an unattached image has no message to tell");
+        events[0].OrgId.Should().Be(org);
+        var json = System.Text.Json.Nodes.JsonNode.Parse((string)(await ScalarAsync("SELECT convert_from(payload, 'UTF8') FROM files.outbox WHERE org_id = $1 AND event_type = 'files.thumbnails-ready.v1'", org))!)!.AsObject();
+        json.Select(pair => pair.Key).Should().BeEquivalentTo(["event_id", "org_id", "occurred_at", "file_id"], "ids only: no name, size, key or width");
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", unattached)).Should().Be(2L);
+
+        // The unattached image is attached later: its rows exist already, the send answer says so, and no event is needed.
+        var late = await SendOkAsync(org, channel, Alice, "later", unattached);
+        late["attachments"]![0]!["hasThumbnail"]!.GetValue<bool>().Should().BeTrue();
+        // A repeat of the work (the same file claimed again) inserts nothing and so tells nobody again.
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", attached);
+        await RunThumbnailJobAsync(job);
+        (await ReadyEventsAsync(org)).Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task ThumbnailsReadyHandler_AnnouncesTheWholeListWithoutAnEditMarkerToTheMessagesOwnGroupAndRefreshesCopiesAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var target = await CreateChannelAsync(org, Alice, "target");
+        var first = await UploadAsync(org, channel, Alice, s_photo);
+        var second = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
+        var sent = await SendOkAsync(org, channel, Alice, "two pictures", first, second);
+        var messageId = sent["id"]!.GetValue<Guid>();
+        using var forwarded = await PostAsync($"/api/v1/orgs/{org}/messages/{messageId}/forward", Alice,
+            new { targets = new[] { new { conversationId = target } }, clientRequestId = Guid.NewGuid() });
+        forwarded.EnsureSuccessStatusCode();
+        var epoch = sent["epoch"]!.GetValue<string>();
+        await ParkOtherOrganizationsAsync(org);
+        await RunThumbnailJobAsync();
+        var events = await ReadyEventsAsync(org);
+        events.Select(e => e.FileId).Should().BeEquivalentTo([first, second]);
+        var versionBefore = (long)(await ScalarAsync("SELECT version_seq FROM messaging.messages WHERE id = $1", messageId))!;
+        var changeBefore = (long)(await ScalarAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channel))!;
+        var editedBefore = Live.Edited.Count;
+
+        await RunReadyHandlerAsync(org, events[0]);
+
+        var versionAfter = (long)(await ScalarAsync("SELECT version_seq FROM messaging.messages WHERE id = $1", messageId))!;
+        versionAfter.Should().BeGreaterThan(versionBefore);
+        (await ScalarAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channel)).Should().Be(changeBefore + 1, "one change number for the one announcement");
+        (await ScalarAsync("SELECT edited_at IS NULL FROM messaging.messages WHERE id = $1", messageId)).Should().Be(true, "the edit time does not move and nothing shows as edited");
+        var announced = Live.Edited.Skip(editedBefore).ToList();
+        var edited = announced.Where(payload => payload.ConversationId == channel).Should().ContainSingle("the message's own group gets one event").Subject;
+        edited.MessageId.Should().Be(messageId);
+        edited.EditedAt.Should().BeEmpty();
+        edited.Text.Should().Be("two pictures");
+        edited.Attachments!.Select(file => (file.FileId, file.HasThumbnail)).Should().Equal((first, true), (second, true));
+        var changed = await ListAsync(org, channel, Alice, $"?epoch={epoch}&changed_after={changeBefore}");
+        changed["items"]!.AsArray().Single()!["attachments"]!.AsArray().Select(file => file!["hasThumbnail"]!.GetValue<bool>()).Should().OnlyContain(value => value, "an offline client finds it with changed_after");
+        changed["items"]![0]!["editedAt"].Should().BeNull();
+        var copy = (await ListAsync(org, target, Alice))["items"]![0]!;
+        copy["attachments"]!.AsArray().Select(file => file!["hasThumbnail"]!.GetValue<bool>()).Should().OnlyContain(value => value, "a forwarded copy follows its original");
+        announced.Where(payload => payload.ConversationId != channel).Should().OnlyContain(payload => payload.ConversationId == target && payload.Forward != null, "the only other event is the refresh of the forwarded copy, in the copy's own group, as for a file delete");
+    }
+
+    [Fact]
+    public async Task ThumbnailsReadyHandler_ForADeletedMessageAFileNoMessageCarriesOrAListWithoutTheThumbnail_DoesNothingAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var sent = await SendOkAsync(org, channel, Alice, "picture", file);
+        var messageId = sent["id"]!.GetValue<Guid>();
+        await ParkOtherOrganizationsAsync(org);
+        await RunThumbnailJobAsync();
+        var ready = (await ReadyEventsAsync(org)).Single();
+        var plain = await UploadAsync(org, channel, Alice, TestImages.Quadrants(500, 400, SKEncodedImageFormat.Png));
+        var noRows = await UploadAsync(org, channel, Alice, TestImages.Quadrants(520, 400, SKEncodedImageFormat.Png));
+        await SendOkAsync(org, channel, Alice, "no thumbnail rows yet", noRows);
+        await ExecuteAsync("DELETE FROM files.thumbnails WHERE file_id = $1", noRows);
+        using var response = await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{org}/messages/{messageId}", Alice, null);
+        response.IsSuccessStatusCode.Should().BeTrue();
+        var changes = await ScalarAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channel);
+        var edited = Live.Edited.Count;
+
+        await RunReadyHandlerAsync(org, ready); // the message was deleted meanwhile
+        await RunReadyHandlerAsync(org, new FileThumbnailsReady(Guid.NewGuid(), org, DateTimeOffset.UtcNow, plain)); // no message carries it
+        await RunReadyHandlerAsync(org, new FileThumbnailsReady(Guid.NewGuid(), org, DateTimeOffset.UtcNow, Guid.NewGuid())); // unknown
+        await RunReadyHandlerAsync(org, new FileThumbnailsReady(Guid.NewGuid(), org, DateTimeOffset.UtcNow, noRows)); // its list does not show a thumbnail
+
+        (await ScalarAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channel)).Should().Be(changes);
+        Live.Edited.Count.Should().Be(edited);
+    }
+
+    [Fact]
+    public async Task Job_ForAMessageThatWasDeletedBeforeTheApply_WritesNoEventAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var sent = await SendOkAsync(org, channel, Alice, "picture", file);
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob();
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
+        using var response = await SendAsync(HttpMethod.Delete, $"/api/v1/orgs/{org}/messages/{sent["id"]!.GetValue<Guid>()}", Alice, null);
+        response.IsSuccessStatusCode.Should().BeTrue();
+
+        await RunThumbnailJobAsync(job);
+
+        (await ReadyEventsAsync(org)).Should().BeEmpty("the file was released with its message");
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L);
+    }
+
+    [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task ThumbnailsReadyHandler_WhenThePlanHidesTheMessage_BumpsTheVersionButSendsNoContentAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        var old = await SendOkAsync(org, channel, Alice, "secret old text", file);
+        var messageId = old["id"]!.GetValue<Guid>();
+        await ParkOtherOrganizationsAsync(org);
+        await RunThumbnailJobAsync();
+        var ready = (await ReadyEventsAsync(org)).Single();
+        await AgeAsync(messageId);
+        await SendOkAsync(org, channel, Alice, "new");
+        Limits.Set(org, 14);
+        var before = (long)(await ScalarAsync("SELECT version_seq FROM messaging.messages WHERE id = $1", messageId))!;
+        var edited = Live.Edited.Count;
+
+        await RunReadyHandlerAsync(org, ready);
+
+        ((long)(await ScalarAsync("SELECT version_seq FROM messaging.messages WHERE id = $1", messageId))!).Should().BeGreaterThan(before, "the change number stays honest");
+        Live.Edited.Skip(edited).Should().BeEmpty("a message the plan hides is an unknown message to its readers: no content leaves");
+    }
+
+    [Fact]
+    public async Task Attach_AfterTheClaimButBeforeTheApply_GetsTheEventAndTheClientEndsWithHasThumbnailTrueAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob();
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
+
+        var sent = await SendOkAsync(org, channel, Alice, "picture", file); // the attach commits first: no rows yet
+        sent["attachments"]![0]!["hasThumbnail"]!.GetValue<bool>().Should().BeFalse();
+        await RunThumbnailJobAsync(job); // the apply commits second and sees an attached file
+
+        var events = await ReadyEventsAsync(org);
+        events.Should().ContainSingle().Which.FileId.Should().Be(file);
+        await RunReadyHandlerAsync(org, events[0]);
+        Live.Edited[^1].Attachments!.Single().HasThumbnail.Should().BeTrue();
+        (await ListAsync(org, channel, Alice))["items"]![0]!["attachments"]![0]!["hasThumbnail"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Apply_OfAFileWhoseAttachIsInFlight_IsSkippedAndTheLaterRunWritesTheEventAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        await ParkOtherOrganizationsAsync(org);
+        using var job = NewThumbnailJob();
+        await RunBatchAsync(job);
+        await WaitUntilAsync(() => job.OutcomesReady == 1);
+
+        // A transaction that holds the row (as an attach does until it commits) makes the apply skip it; the attach itself then goes through the real path.
+        await using var holding = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await holding.OpenAsync(CancellationToken);
+        await using var hold = await holding.BeginTransactionAsync(CancellationToken);
+        await using (var lockRow = new NpgsqlCommand("SELECT id FROM files.files WHERE id = $1 FOR UPDATE", holding, hold))
+        {
+            lockRow.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = file });
+            await lockRow.ExecuteScalarAsync(CancellationToken);
+        }
+
+        await RunBatchAsync(job);
+        (await ScalarAsync("SELECT count(*) FROM files.thumbnails WHERE file_id = $1", file)).Should().Be(0L, "the row is held: the apply does not wait");
+        await hold.CommitAsync(CancellationToken);
+        await SendOkAsync(org, channel, Alice, "picture", file); // the real attach commits while the outcome waits
+        await RunThumbnailJobAsync(job);
+
+        (await ReadyEventsAsync(org)).Should().ContainSingle().Which.FileId.Should().Be(file);
+    }
+
+    [Fact]
+    public async Task Job_ForAMessageWithManyImages_WritesOneEventPerImageAndEachAnnouncementTakesOneChangeNumberAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var files = new List<Guid>();
+        for (var index = 0; index < 8; index++)
+        {
+            files.Add(await UploadAsync(org, channel, Alice, TestImages.Quadrants(600 + (index * 10), 400, SKEncodedImageFormat.Png)));
+        }
+
+        await SendOkAsync(org, channel, Alice, "pictures", [.. files]);
+        await ParkOtherOrganizationsAsync(org);
+        await RunThumbnailJobAsync();
+        var events = await ReadyEventsAsync(org);
+        var changeBefore = (long)(await ScalarAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channel))!;
+        var edited = Live.Edited.Count;
+
+        var clock = Stopwatch.StartNew();
+        foreach (var ready in events)
+        {
+            await RunReadyHandlerAsync(org, ready);
+        }
+
+        clock.Stop();
+        events.Should().HaveCount(8);
+        (await ScalarAsync("SELECT change_seq FROM messaging.conversations WHERE id = $1", channel)).Should().Be(changeBefore + 8, "one change number per image, as measured: no batching");
+        Live.Edited.Count.Should().Be(edited + 8);
+        Console.WriteLine($"thumbnails-ready: 8 announcements for one message took {clock.ElapsedMilliseconds} ms ({clock.ElapsedMilliseconds / 8.0:F1} ms each, handler plus its own transaction)");
+    }
+
+    [Fact]
+    [Trait("Category", "Privacy")]
+    public async Task MaintenanceRole_CannotTouchTheFilesOutboxAndTheEnqueueFunctionWritesOnlyForAnAttachedFileWithRowsAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var attached = await UploadAsync(org, channel, Alice, s_photo);
+        var unattached = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
+        var withoutRows = await UploadAsync(org, channel, Alice, TestImages.Quadrants(650, 480, SKEncodedImageFormat.Png));
+        await SendOkAsync(org, channel, Alice, "picture", attached, withoutRows);
+        await ParkOtherOrganizationsAsync(org);
+        await RunThumbnailJobAsync();
+        await ExecuteAsync("DELETE FROM files.thumbnails WHERE file_id = $1", withoutRows);
+        await ExecuteAsync("DELETE FROM files.outbox WHERE org_id = $1 AND event_type = 'files.thumbnails-ready.v1'", org);
+        await using var connection = NewMaintenanceConnection();
+        await connection.OpenAsync(CancellationToken);
+
+        foreach (var privilege in new[] { "SELECT", "INSERT", "UPDATE", "DELETE" })
+        {
+            (await RoleScalarAsync<bool>(connection, $"SELECT has_table_privilege('backroom_maintenance', 'files.outbox', '{privilege}') OR (CASE WHEN '{privilege}' = 'DELETE' THEN false ELSE has_any_column_privilege('backroom_maintenance', 'files.outbox', '{privilege}') END)"))
+                .Should().BeFalse("outbox " + privilege);
+        }
+
+        (await RoleScalarAsync<bool>(connection, "SELECT has_function_privilege('backroom_maintenance', 'files.enqueue_thumbnails_ready(uuid[], uuid[], uuid[], timestamptz)', 'EXECUTE')")).Should().BeTrue();
+        (await RoleScalarAsync<long>(connection,
+            "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'files' AND p.proname <> 'enqueue_thumbnails_ready' AND has_function_privilege('backroom_maintenance', p.oid, 'EXECUTE')"))
+            .Should().Be(0);
+        (await RoleScalarAsync<bool>(connection, "SELECT has_function_privilege('public', 'files.enqueue_thumbnails_ready(uuid[], uuid[], uuid[], timestamptz)', 'EXECUTE')")).Should().BeFalse();
+
+        // It writes for an attached file with rows only: not an unattached one, not an attached one without rows, not a file of another organization, not an unknown id.
+        (await EnqueueAsync(connection, org, unattached)).Should().Be(0);
+        (await EnqueueAsync(connection, org, withoutRows)).Should().Be(0);
+        (await EnqueueAsync(connection, Guid.NewGuid(), attached)).Should().Be(0);
+        (await EnqueueAsync(connection, org, Guid.NewGuid())).Should().Be(0);
+        (await ReadyEventsAsync(org)).Should().BeEmpty();
+        (await EnqueueAsync(connection, org, attached)).Should().Be(1);
+        (await ReadyEventsAsync(org)).Should().ContainSingle().Which.FileId.Should().Be(attached);
+
+        await using var mismatch = new NpgsqlCommand("SELECT files.enqueue_thumbnails_ready(ARRAY[$1]::uuid[], ARRAY[$2, $2]::uuid[], ARRAY[$3]::uuid[], now())", connection);
+        mismatch.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.NewGuid() });
+        mismatch.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = org });
+        mismatch.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = attached });
+        await Assert.ThrowsAsync<PostgresException>(async () => await mismatch.ExecuteScalarAsync(CancellationToken));
+    }
+
+    [Fact]
+    public async Task Refund_OfAFileThatHasItsThumbnailRowsAlready_IsNotGivenAndTheQueueIsClearedAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        await ParkOtherOrganizationsAsync(org);
+        await RunThumbnailJobAsync();
+        var provider = new FailingReads(Services.GetRequiredService<IFileStorageProvider>());
+        using var job = NewThumbnailJob(provider: provider);
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file); // claimed again although it is done
+
+        await RunThumbnailJobAsync(job);
+
+        provider.Reads.Should().Be(1);
+        (await ScalarAsync("SELECT thumbnail_refunds FROM files.files WHERE id = $1", file)).Should().Be((short)0, "nothing to give back: the thumbnails exist");
+        (await ScalarAsync("SELECT thumbnail_next_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
+    }
+
+    [Fact]
+    public async Task Job_WhenCredentialsClockOrAccessFail_GivesTheAttemptBackButABadRequestOrAMissingObjectUsesItAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        await ParkOtherOrganizationsAsync(org);
+        var provider = Services.GetRequiredService<IFileStorageProvider>();
+        var outages = new Exception[]
+        {
+            new Amazon.S3.AmazonS3Exception("denied") { StatusCode = HttpStatusCode.Forbidden, ErrorCode = "AccessDenied" },
+            new Amazon.S3.AmazonS3Exception("key") { StatusCode = HttpStatusCode.Forbidden, ErrorCode = "InvalidAccessKeyId" },
+            new Amazon.S3.AmazonS3Exception("signature") { StatusCode = HttpStatusCode.Forbidden, ErrorCode = "SignatureDoesNotMatch" },
+            new Amazon.S3.AmazonS3Exception("clock") { StatusCode = HttpStatusCode.Forbidden, ErrorCode = "RequestTimeTooSkewed" },
+            new Amazon.S3.AmazonS3Exception("expired") { StatusCode = HttpStatusCode.BadRequest, ErrorCode = "ExpiredToken" },
+            new Amazon.S3.AmazonS3Exception("who") { StatusCode = HttpStatusCode.Unauthorized },
+            new Amazon.S3.AmazonS3Exception("slow down") { StatusCode = HttpStatusCode.ServiceUnavailable },
+            new UnauthorizedAccessException("no"),
+        };
+        var charged = new Exception[]
+        {
+            new Amazon.S3.AmazonS3Exception("bad") { StatusCode = HttpStatusCode.BadRequest, ErrorCode = "InvalidRequest" },
+            new Amazon.S3.AmazonS3Exception("range") { StatusCode = HttpStatusCode.RequestedRangeNotSatisfiable },
+            new FileNotFoundException("gone"),
+        };
+        var number = 0;
+        foreach (var (failure, refunded) in outages.Select(failure => (failure, true)).Concat(charged.Select(failure => (failure, false))))
+        {
+            var file = await UploadAsync(org, channel, Alice, TestImages.Quadrants(600 + (number++ * 7), 400, SKEncodedImageFormat.Png));
+            await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = NULL WHERE org_id = $1 AND id <> $2 AND thumbnail_next_at IS NOT NULL", org, file);
+            using var job = NewThumbnailJob(provider: new FailingReads(provider, failure));
+            await RunThumbnailJobAsync(job);
+
+            (await ScalarAsync("SELECT thumbnail_attempts = $2 AND thumbnail_refunds = $3 AND thumbnail_next_at IS NOT NULL FROM files.files WHERE id = $1", file, refunded ? 0 : 1, (short)(refunded ? 1 : 0)))
+                .Should().Be(true, failure.GetType().Name + " " + ((failure as Amazon.S3.AmazonS3Exception)?.ErrorCode ?? failure.Message) + (refunded ? " is an outage" : " uses the attempt"));
+        }
+    }
+
+    [Fact]
+    public async Task Job_WhenAWriteIsRefused_FollowsTheSameRuleAsAReadAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var denied = await UploadAsync(org, channel, Alice, s_photo);
+        var bad = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
+        await ParkOtherOrganizationsAsync(org);
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = NULL WHERE id = $1", bad);
+        var provider = new PutHooks(Services.GetRequiredService<IFileStorageProvider>())
+        {
+            Failure = new Amazon.S3.AmazonS3Exception("denied") { StatusCode = HttpStatusCode.Forbidden, ErrorCode = "AccessDenied" },
+            FailWhen = _ => true,
+        };
+        using var job = NewThumbnailJob(provider: provider);
+        await RunThumbnailJobAsync(job);
+        (await ScalarAsync("SELECT thumbnail_attempts = 0 AND thumbnail_refunds = 1 FROM files.files WHERE id = $1", denied)).Should().Be(true, "access denied on a write is an outage");
+
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = NULL WHERE id = $1", denied);
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", bad);
+        provider.Failure = new Amazon.S3.AmazonS3Exception("bad") { StatusCode = HttpStatusCode.BadRequest, ErrorCode = "InvalidRequest" };
+        await RunThumbnailJobAsync(job);
+        (await ScalarAsync("SELECT thumbnail_attempts = 1 AND thumbnail_refunds = 0 FROM files.files WHERE id = $1", bad)).Should().Be(true, "a bad request on a write uses the attempt");
+    }
+
+    [Fact]
+    public async Task ThumbnailsReadyHandler_OverlappingAFileDelete_NeverSendsAnOlderListUnderANewerVersionAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var kept = await UploadAsync(org, channel, Alice, s_photo);
+        var dropped = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
+        var sent = await SendOkAsync(org, channel, Alice, "two pictures", kept, dropped);
+        var messageId = sent["id"]!.GetValue<Guid>();
+        await ParkOtherOrganizationsAsync(org);
+        await RunThumbnailJobAsync();
+        var ready = (await ReadyEventsAsync(org)).Single(e => e.FileId == kept);
+
+        // The ready handler has read the list that it sends (the announcer's own read: the second, after the handler's filter read) and stands still. The delete of the other file is announced meanwhile:
+        // with the list read after the conversation's lock, the delete waits for that lock and comes second; with the list read before the lock it would complete now and the old list would go out later.
+        _pause.Arm(skip: 1);
+        var announcing = RunReadyHandlerAsync(org, ready);
+        await _pause.WaitUntilPausedAsync();
+        (await DeleteFileAsync(org, dropped, Alice)).Should().Be(HttpStatusCode.NoContent);
+        var deleting = RunDeleteHandlerAsync(org, dropped, messageId);
+        await Task.WhenAny(deleting, Task.Delay(TimeSpan.FromSeconds(3), CancellationToken));
+        _pause.Release();
+        await Task.WhenAll(announcing, deleting).WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
+
+        var latest = Live.Edited.Where(payload => payload.MessageId == messageId).MaxBy(payload => payload.VersionSeq)!;
+        latest.Attachments!.Select(file => file.FileId).Should().Equal([kept], "the newest version carries the newest list");
+        latest.VersionSeq.Should().Be((long)(await ScalarAsync("SELECT version_seq FROM messaging.messages WHERE id = $1", messageId))!);
+        (await ListAsync(org, channel, Alice))["items"]![0]!["attachments"]!.AsArray().Select(file => file!["fileId"]!.GetValue<Guid>()).Should().Equal(kept);
+    }
+
+    [Fact]
+    public async Task ThumbnailsReadyHandler_OverlappingAnotherReadyEvent_NeverSendsAnOlderListUnderANewerVersionAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var first = await UploadAsync(org, channel, Alice, s_photo);
+        var second = await UploadAsync(org, channel, Alice, TestImages.Quadrants(640, 480, SKEncodedImageFormat.Png));
+        var sent = await SendOkAsync(org, channel, Alice, "two pictures", first, second);
+        var messageId = sent["id"]!.GetValue<Guid>();
+        await ParkOtherOrganizationsAsync(org);
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = NULL WHERE id = $1", second);
+        await RunThumbnailJobAsync();
+        var readyFirst = (await ReadyEventsAsync(org)).Single();
+
+        // The first handler has read the list that it sends (only the first thumbnail exists; the announcer's own read, the second) and stands still. The second thumbnail appears and is announced meanwhile:
+        // after the conversation's lock it comes second, with the list read before the lock it would complete now and the older list would go out later.
+        _pause.Arm(skip: 1);
+        var announcing = RunReadyHandlerAsync(org, readyFirst);
+        await _pause.WaitUntilPausedAsync();
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", second);
+        await RunThumbnailJobAsync();
+        var announcingSecond = RunReadyHandlerAsync(org, (await ReadyEventsAsync(org)).Single(e => e.FileId == second));
+        await Task.WhenAny(announcingSecond, Task.Delay(TimeSpan.FromSeconds(3), CancellationToken));
+        _pause.Release();
+        await Task.WhenAll(announcing, announcingSecond).WaitAsync(TimeSpan.FromSeconds(60), CancellationToken);
+
+        var latest = Live.Edited.Where(payload => payload.MessageId == messageId).MaxBy(payload => payload.VersionSeq)!;
+        latest.Attachments!.Select(file => file.HasThumbnail).Should().Equal(true, true);
+        latest.VersionSeq.Should().Be((long)(await ScalarAsync("SELECT version_seq FROM messaging.messages WHERE id = $1", messageId))!);
+    }
+
+    private async Task RunDeleteHandlerAsync(Guid org, Guid fileId, Guid messageId) =>
+        await InOrganizationAsync(org, async services =>
+        {
+            await services.GetRequiredService<FileDeletedHandler>().HandleAsync(new FileDeleted(Guid.NewGuid(), org, DateTimeOffset.UtcNow, fileId, messageId), CancellationToken);
+            await services.GetRequiredService<AfterCommitActions>().RunAsync(CancellationToken);
+        });
+
+    private readonly DescribePause _pause = new();
+
+    protected override void ConfigureServicesAfterModules(IServiceCollection services)
+    {
+        base.ConfigureServicesAfterModules(services);
+        var original = services.Last(descriptor => descriptor.ServiceType == typeof(IFileAttachments));
+        services.AddSingleton(_pause);
+        services.Replace(ServiceDescriptor.Scoped<IFileAttachments>(provider => new PausingFileAttachments(
+            original.ImplementationFactory is { } factory ? (IFileAttachments)factory(provider) : (IFileAttachments)ActivatorUtilities.CreateInstance(provider, original.ImplementationType!),
+            _pause)));
+    }
+
+    /// <summary>Holds one read of file descriptions after <see cref="Arm"/> (the first, or the one after <c>skip</c> others) once it has its answer: a handler that has read its list stands still until <see cref="Release"/>.</summary>
+    private sealed class DescribePause
+    {
+        private TaskCompletionSource? _paused;
+        private TaskCompletionSource? _release;
+
+        private int _skip;
+
+        public void Arm(int skip = 0)
+        {
+            _skip = skip;
+            _paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public Task WaitUntilPausedAsync() => (_paused ?? throw new InvalidOperationException("Not armed.")).Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+        public void Release() => _release?.TrySetResult();
+
+        public async Task AfterDescribeAsync()
+        {
+            if (_paused is null || Interlocked.Decrement(ref _skip) >= 0)
+            {
+                return;
+            }
+
+            var paused = Interlocked.Exchange(ref _paused, null);
+            if (paused is null)
+            {
+                return;
+            }
+
+            paused.SetResult();
+            await _release!.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        }
+    }
+
+    private sealed class PausingFileAttachments(IFileAttachments inner, DescribePause pause) : IFileAttachments
+    {
+        public Task<IReadOnlyList<FileAttachment>?> AttachAsync(Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken) =>
+            inner.AttachAsync(organizationId, uploaderAccountId, conversationIds, messageId, sharedAt, fileIds, cancellationToken);
+
+        public async Task<IReadOnlyList<FileAttachment>> DescribeAsync(Guid organizationId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
+        {
+            var result = await inner.DescribeAsync(organizationId, fileIds, cancellationToken);
+            await pause.AfterDescribeAsync();
+            return result;
+        }
+
+        public Task<int> ReleaseAsync(Guid organizationId, Guid messageId, DateTimeOffset at, CancellationToken cancellationToken) => inner.ReleaseAsync(organizationId, messageId, at, cancellationToken);
+    }
+
+    [Fact]
+    public async Task Job_WhenTheRefundsAreUsedUp_ChargesTheAttemptsLikeAnyOtherFailureAsync()
+    {
+        var org = await ProvisionForAsync(Alice);
+        var channel = await CreateChannelAsync(org, Alice);
+        var file = await UploadAsync(org, channel, Alice, s_photo);
+        await ParkOtherOrganizationsAsync(org);
+        await ExecuteAsync("UPDATE files.files SET thumbnail_refunds = $2 WHERE id = $1", file, (short)(ThumbnailJob.MaxRefunds - 1));
+        var provider = new FailingReads(Services.GetRequiredService<IFileStorageProvider>());
+        using var job = NewThumbnailJob(provider: provider);
+
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
+        await RunThumbnailJobAsync(job);
+        (await ScalarAsync("SELECT thumbnail_attempts = 0 AND thumbnail_refunds = $2 FROM files.files WHERE id = $1", file, (short)ThumbnailJob.MaxRefunds)).Should().Be(true, "the last refund is given");
+
+        for (var round = 1; round <= 3; round++)
+        {
+            await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
+            await RunThumbnailJobAsync(job);
+            (await ScalarAsync("SELECT thumbnail_attempts FROM files.files WHERE id = $1", file)).Should().Be((short)round, "no refund any more: each failure uses an attempt");
+        }
+
+        var reads = provider.Reads;
+        await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = now() - interval '1 second' WHERE id = $1", file);
+        await RunThumbnailJobAsync(job);
+        provider.Reads.Should().Be(reads, "the attempts are used up: nothing is tried again");
+        (await ScalarAsync("SELECT thumbnail_next_at IS NULL FROM files.files WHERE id = $1", file)).Should().Be(true);
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The SQL comes from the tests; values are parameters.")]
+    private static async Task<T> RoleScalarAsync<T>(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return (T)(await command.ExecuteScalarAsync(CancellationToken))!;
+    }
+
+    private static async Task<int> EnqueueAsync(NpgsqlConnection connection, Guid org, Guid file)
+    {
+        await using var command = new NpgsqlCommand("SELECT files.enqueue_thumbnails_ready(ARRAY[$1]::uuid[], ARRAY[$2]::uuid[], ARRAY[$3]::uuid[], now())", connection);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = Guid.NewGuid() });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = org });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = file });
+        return (int)(await command.ExecuteScalarAsync(CancellationToken))!;
+    }
+
+    private async Task<List<FileThumbnailsReady>> ReadyEventsAsync(Guid org)
+    {
+        await using var connection = new NpgsqlConnection(_database.SuperuserConnectionString);
+        await connection.OpenAsync(CancellationToken);
+        await using var command = new NpgsqlCommand("SELECT payload FROM files.outbox WHERE org_id = $1 AND event_type = 'files.thumbnails-ready.v1' ORDER BY occurred_at, id", connection);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = org });
+        var events = new List<FileThumbnailsReady>();
+        await using var reader = await command.ExecuteReaderAsync(CancellationToken);
+        while (await reader.ReadAsync(CancellationToken))
+        {
+            events.Add(IntegrationEventSerializer.Deserialize<FileThumbnailsReady>((byte[])reader[0])!);
+        }
+
+        return events;
+    }
+
+    private async Task RunReadyHandlerAsync(Guid org, FileThumbnailsReady integrationEvent) =>
+        await InOrganizationAsync(org, async services =>
+        {
+            await services.GetRequiredService<FileThumbnailsReadyHandler>().HandleAsync(integrationEvent, CancellationToken);
+            await services.GetRequiredService<AfterCommitActions>().RunAsync(CancellationToken);
+        });
+
     // The database is shared by every test of the run: files that other tests left queued would be claimed first (a batch claims only four). Their rows are parked so a test sees only its own files.
     private async Task ParkOtherOrganizationsAsync(Guid org) =>
         await ExecuteAsync("UPDATE files.files SET thumbnail_next_at = NULL WHERE org_id <> $1 AND thumbnail_next_at IS NOT NULL", org);
@@ -878,6 +1439,9 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
         public Func<string, bool> FailWhen { get; set; } = _ => false;
 
+        /// <summary>What a refused write throws (an I/O error when null).</summary>
+        public Exception? Failure { get; set; }
+
         public int PutsStarted => _putsStarted;
 
         public int ReadsStarted => _readsStarted;
@@ -904,7 +1468,7 @@ public sealed class ThumbnailTests : AttachmentPlanTestBase
 
                 if (hooks.FailWhen(key))
                 {
-                    throw new IOException("The store refuses writes.");
+                    throw hooks.Failure ?? new IOException("The store refuses writes.");
                 }
 
                 await inner.PutAsync(key, content, contentType, cancellationToken);
