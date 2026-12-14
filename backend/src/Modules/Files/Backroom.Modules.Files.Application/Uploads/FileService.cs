@@ -5,6 +5,7 @@ using Backroom.BuildingBlocks.Application.Organizations;
 using Backroom.BuildingBlocks.Domain.Errors;
 using Backroom.Modules.Files.Application.Access;
 using Backroom.Modules.Files.Application.Storage;
+using Backroom.Modules.Files.Application.Thumbnails;
 using Backroom.Modules.Files.Contracts;
 
 namespace Backroom.Modules.Files.Application.Uploads;
@@ -218,6 +219,29 @@ internal sealed partial class FileService(
     }
 
     /// <summary>
+    /// A short-lived signed URL of a thumbnail (flow 6, steps 3 and 5): the same access check as the download, asked anew on every request. A width that is not 64 or 360, a file
+    /// that is not downloadable by the caller and a file without that thumbnail (not made yet, never possible, or failed) all answer <c>files.not_found</c>; the signed URL shows
+    /// the object inline as <c>image/webp</c>.
+    /// </summary>
+    public async Task<Result<FileDownload>> ThumbnailAsync(Guid accountId, Guid fileId, int width, CancellationToken cancellationToken)
+    {
+        var organizationId = OrganizationId;
+        if (!ThumbnailSizes.IsValid(width)
+            || await files.FindAsync(organizationId, fileId, cancellationToken) is not { Kind: FileKind.Image } file
+            || !await access.CanDownloadAsync(organizationId, file, accountId, cancellationToken)
+            || await files.FindThumbnailKeyAsync(organizationId, fileId, width, cancellationToken) is not { } key)
+        {
+            LogDownloadRefused(logger, fileId, organizationId, accountId);
+            return NotFound;
+        }
+
+        var expiresAt = WholeSeconds(timeProvider.GetUtcNow()) + DownloadUrlLifetime;
+        var url = await storageProvider.ForOrganization(organizationId).CreateThumbnailUrlAsync(key, expiresAt, cancellationToken);
+        LogThumbnail(logger, fileId, organizationId, accountId, width);
+        return new FileDownload(url, expiresAt);
+    }
+
+    /// <summary>
     /// Deletes a file (flow 6, step 6): its uploader, or someone with <c>files.remove-others-public</c> for an attached file of a public channel
     /// (<see cref="FileAccessCheck.CanDeleteAsync"/>). The row becomes <c>deleted</c> at once, so no download works from then on, and the object is
     /// removed by a job within the hour. A file a message carries tells Messaging through <c>files.file-deleted.v1</c> (written in the same
@@ -271,6 +295,9 @@ internal sealed partial class FileService(
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Debug, Message = "Download of file {FileId} in organization {OrganizationId} signed for account {AccountId}.")]
     private static partial void LogDownload(ILogger logger, Guid fileId, Guid organizationId, Guid accountId);
+
+    [LoggerMessage(EventId = 9, Level = LogLevel.Debug, Message = "Thumbnail of {Width} pixels of file {FileId} in organization {OrganizationId} signed for account {AccountId}.")]
+    private static partial void LogThumbnail(ILogger logger, Guid fileId, Guid organizationId, Guid accountId, int width);
 
     [LoggerMessage(EventId = 7, Level = LogLevel.Information, Message = "File {FileId} in organization {OrganizationId} deleted by account {AccountId}.")]
     private static partial void LogDeleted(ILogger logger, Guid fileId, Guid organizationId, Guid accountId);

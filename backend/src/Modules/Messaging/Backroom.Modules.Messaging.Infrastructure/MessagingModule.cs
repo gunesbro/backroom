@@ -109,6 +109,9 @@ public static class MessagingModule
         services.TryAddSingleton<PollChangeCoalescer>();
         services.TryAddScoped<IReadStateStore, ReadStateStore>();
         services.TryAddScoped<IMessageFileAccess, MessageFileAccess>();
+        services.TryAddScoped<IConversationTabStore, ConversationTabStore>();
+        services.TryAddScoped<IConversationFileVisibility, ConversationFileVisibility>();
+        services.TryAddScoped<LinkTabService>();
         services.TryAddScoped<IMessagePreviews, MessagePreviews>();
         services.TryAddScoped<Backroom.Modules.Messaging.Contracts.IPersonalDataSource, PersonalDataSource>();
         services.TryAddScoped<AfterCommitLiveEvents>();
@@ -183,12 +186,14 @@ public static class MessagingModule
 
     /// <summary>
     /// Worker role, behind <c>Features:Attachments</c> (the host decides): <c>files.file-deleted.v1</c> → the message that carried the file drops it (change number,
-    /// live <c>MessageEdited</c> with the remaining files, its forwarded copies follow). Needs <see cref="AddMessaging"/>.
+    /// live <c>MessageEdited</c> with the remaining files, its forwarded copies follow); <c>files.thumbnails-ready.v1</c> → the message that carries the file gets the same announcement with its list (<c>hasThumbnail: true</c>). Needs <see cref="AddMessaging"/>.
     /// </summary>
     public static IServiceCollection AddMessagingAttachmentConsumers(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<ForwardedCopyRefresher>();
+        services.TryAddScoped<AttachmentChangeAnnouncer>();
+        services.AddIntegrationEventHandler<FileThumbnailsReady, FileThumbnailsReadyHandler>(MessagingDbContext.Schema);
         return services.AddIntegrationEventHandler<FileDeleted, FileDeletedHandler>(MessagingDbContext.Schema);
     }
 

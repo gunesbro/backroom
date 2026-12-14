@@ -1,10 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The only project allowed to use object storage SDKs (architecture test ObjectStorageUsageTests). -->
+  <!-- The only project allowed to use object storage SDKs (architecture test ObjectStorageUsageTests) and an image decoder (ImageDecodingUsageTests). -->
 
   <ItemGroup>
     <PackageReference Include="AWSSDK.S3" />
     <PackageReference Include="Microsoft.Extensions.Http" />
+    <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
   </ItemGroup>
 

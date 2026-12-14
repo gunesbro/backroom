@@ -138,6 +138,7 @@ public static partial class MessagingEndpoints
             .RequireRateLimiting(SidebarWriteRateLimitPolicy.Name);
         MapSavedEndpoints(endpoints);
         MapPollEndpoints(endpoints);
+        MapLinkEndpoints(endpoints);
         // Scheduled messages (behind Features:ScheduledMessages) and the off-hours check (behind Features:DirectMessages).
         endpoints.MapScheduledEndpoints();
         endpoints.MapGet("/api/v1/orgs/{orgId:guid}/sync", SyncDeltaAsync).InOrganization();

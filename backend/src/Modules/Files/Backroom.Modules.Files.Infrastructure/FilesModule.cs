@@ -8,13 +8,16 @@ using Backroom.BuildingBlocks.Infrastructure.Persistence;
 using Backroom.Modules.Files.Application.Access;
 using Backroom.BuildingBlocks.Infrastructure.Maintenance;
 using Backroom.Modules.Files.Application.Scanning;
+using Backroom.Modules.Files.Application.Tabs;
 using Backroom.Modules.Files.Application.Storage;
+using Backroom.Modules.Files.Application.Thumbnails;
 using Backroom.Modules.Files.Application.Uploads;
 using Backroom.Modules.Files.Contracts;
 using Backroom.Modules.Organization.Contracts;
 using Backroom.Modules.Files.Infrastructure.Cleanup;
 using Backroom.Modules.Files.Infrastructure.Scanning;
 using Backroom.Modules.Files.Infrastructure.Storage;
+using Backroom.Modules.Files.Infrastructure.Thumbnails;
 
 namespace Backroom.Modules.Files.Infrastructure;
 
@@ -55,6 +58,10 @@ public static class FilesModule
         services.TryAddScoped<IUploadLimitStore, UploadLimitStore>();
         services.TryAddScoped<UploadBrakes>();
         services.TryAddScoped<FileService>();
+        // The conversation Files tab (Phase 2 step 25), behind Features:Attachments (read once, like the other flags).
+        services.TryAddSingleton(provider => new ConversationFilesFeature(bool.TryParse(provider.GetRequiredService<IConfiguration>()[ConversationFilesFeature.Flag], out var enabled) && enabled));
+        services.TryAddScoped<IConversationFileStore, ConversationFileStore>();
+        services.TryAddScoped<ConversationFileService>();
         // Messaging registers a fallback that refuses (the flag is off); with files on this one replaces it, whichever module registered first.
         services.Replace(ServiceDescriptor.Scoped<IFileAttachments, FileAttachments>());
         return storage;
@@ -89,6 +96,18 @@ public static class FilesModule
             }
         });
         return storage;
+    }
+
+    /// <summary>
+    /// The thumbnails of image files (Phase 2 step 25), for the worker role, behind <c>Features:Attachments</c> (the host decides): the thumbnail job (maintenance role, docs/adr/0010) and its decoder.
+    /// Needs <see cref="AddFileScanning"/> (storage and the maintenance runner). The migrate role never gets it: it needs neither storage nor a decoder.
+    /// </summary>
+    public static IServiceCollection AddFileThumbnails(this IServiceCollection services)
+    {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IThumbnailGenerator, SkiaThumbnailGenerator>();
+        services.AddMaintenanceJob<ThumbnailJob>();
+        return services;
     }
 
     /// <summary>

@@ -87,6 +87,11 @@ internal static class CellModules
             if (builder.Configuration.GetValue<bool>(FilesEndpoints.FilesFlag))
             {
                 builder.Services.AddFileScanning().BindConfiguration(S3StorageOptions.SectionName);
+                // Thumbnails of images (Phase 2 step 25) come with attachments: they are shown there.
+                if (builder.Configuration.GetValue<bool>(MessagingModule.AttachmentsFlag))
+                {
+                    builder.Services.AddFileThumbnails();
+                }
             }
 
             builder.Services.AddEmail().BindConfiguration(EmailOptions.SectionName);
