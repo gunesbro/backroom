@@ -57,7 +57,14 @@ export type AttachmentKey =
   | 'sizeMb'
   | 'sizeGb'
   | 'forwardNote'
-  | 'fileOnlyMore';
+  | 'fileOnlyMore'
+  | 'longTextOffer'
+  | 'longTextPlain'
+  | 'longTextButton'
+  | 'longTextConverted'
+  | 'longTextUndo'
+  | 'longTextRestored'
+  | 'longTextDefaultName';
 
 export const attachmentMessages: Messages<AttachmentKey> = {
   en: {
@@ -113,6 +120,13 @@ export const attachmentMessages: Messages<AttachmentKey> = {
     sizeGb: '{value} GB',
     forwardNote: 'The attached files will be shared too.',
     fileOnlyMore: '{name} and {count} more',
+    longTextOffer: 'This message is over 4,000 characters. You can attach the text as a .txt file instead.',
+    longTextPlain: 'The file holds plain text: bold, italic and strikethrough are not kept.',
+    longTextButton: 'Attach as .txt file',
+    longTextConverted: 'The text is attached as {name}. Add a short message if you like, then send.',
+    longTextUndo: 'Put the text back',
+    longTextRestored: 'The text is back in the message box.',
+    longTextDefaultName: 'Long message',
   },
   tr: {
     download: 'İndir',
@@ -168,5 +182,12 @@ export const attachmentMessages: Messages<AttachmentKey> = {
     sizeGb: '{value} GB',
     forwardNote: 'Ekli dosya da paylaşılacak.',
     fileOnlyMore: '{name} ve {count} dosya daha',
+    longTextOffer: 'Bu mesaj 4.000 karakteri aşıyor. İstersen metni .txt dosyası olarak ekleyebilirsin.',
+    longTextPlain: 'Dosya düz metin içerir: kalın, italik ve üstü çizili biçimler korunmaz.',
+    longTextButton: '.txt dosyası olarak ekle',
+    longTextConverted: 'Metin {name} olarak eklendi. İstersen kısa bir mesaj yazıp gönderebilirsin.',
+    longTextUndo: 'Metni geri koy',
+    longTextRestored: 'Metin mesaj kutusuna geri konuldu.',
+    longTextDefaultName: 'Uzun mesaj',
   },
 };

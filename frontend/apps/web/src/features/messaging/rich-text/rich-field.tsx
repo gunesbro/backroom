@@ -21,6 +21,7 @@ import {
   $getSelection,
   $isRangeSelection,
   CLEAR_HISTORY_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
   COMMAND_PRIORITY_HIGH,
   FORMAT_TEXT_COMMAND,
   INSERT_LINE_BREAK_COMMAND,
@@ -64,6 +65,8 @@ export type RichValue = { blocks: Block[]; composing?: boolean };
 
 export type RichFieldHandle = {
   clear: () => void;
+  /** Replaces the content (the composer puts a text back that it had set aside); the undo history starts anew. */
+  setBlocks: (blocks: readonly Block[]) => void;
   /** Focus the field; `atEnd` puts the caret at the end of the content first (an edit starts there), otherwise it stays where it was. */
   focus: (options?: { atEnd?: boolean }) => void;
 };
@@ -236,6 +239,22 @@ export function RichField({
       editor.update(() => {
         $writeBlocks([]);
       });
+      editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+    },
+    setBlocks: (blocks) => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      // With the focus elsewhere (the person may be typing in another field) the DOM selection stays where it is, so the
+      // write cannot pull the focus into the editor; the caller focuses the field when it should. With the focus in
+      // the editor the caret goes to the end of the new content.
+      const inside = editor.getRootElement()?.contains(document.activeElement) === true;
+      editor.update(
+        () => {
+          $writeBlocks(blocks);
+          if (inside) $getRoot().selectEnd();
+        },
+        inside ? {} : { tag: SKIP_DOM_SELECTION_TAG },
+      );
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
     },
     focus: (options) => {

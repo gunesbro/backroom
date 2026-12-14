@@ -89,7 +89,8 @@ export type AttachmentUploads = {
   failed: boolean;
   /** Room for more files. */
   canAdd: boolean;
-  add: (files: readonly File[]) => void;
+  /** Starts the uploads; answers the keys of the items that were added (none when every file was refused). */
+  add: (files: readonly File[]) => readonly string[];
   remove: (key: string) => void;
   retry: (key: string) => void;
   /** Forgets the files after they were sent (they now belong to the message). */
@@ -195,8 +196,8 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
   }, []);
 
   const add = useCallback(
-    (chosen: readonly File[]) => {
-      if (!target.current || chosen.length === 0) return;
+    (chosen: readonly File[]): readonly string[] => {
+      if (!target.current || chosen.length === 0) return [];
       const added: { item: UploadItem; file: File }[] = [];
       let notice: AddNotice | undefined;
       for (const file of chosen) {
@@ -219,6 +220,7 @@ export function useAttachmentUploads(config: ComposerAttachments | undefined): A
       taken.current += added.length;
       dispatch({ type: 'add', items: added.map(({ item }) => item), notice });
       for (const { item, file } of added) start(item, file);
+      return added.map(({ item }) => item.key);
     },
     [start],
   );

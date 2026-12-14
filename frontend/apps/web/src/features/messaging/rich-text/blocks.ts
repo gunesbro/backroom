@@ -141,6 +141,17 @@ export function blocksToText(blocks: readonly Block[]): string {
   return normalizeMessageText(lines.join('\n'));
 }
 
+/** Whether the blocks hold bold, italic or strikethrough, which the text file of a long message does not keep. */
+export function hasLostStyles(blocks: readonly Block[]): boolean {
+  const lost = (runs: readonly TextNode[]) =>
+    runs.some((run) => run.marks?.some((mark) => ['bold', 'italic', 'strike'].includes(mark.type)) === true);
+  return blocks.some((block) =>
+    block.type === 'bulleted_list' || block.type === 'numbered_list'
+      ? block.children.some((item) => lost(item.children))
+      : lost(block.children),
+  );
+}
+
 /** How many different `http` and `https` addresses the blocks link to, as the server counts them (mailto is not). */
 export function distinctWebLinks(blocks: readonly Block[]): number {
   const hrefs = new Set<string>();

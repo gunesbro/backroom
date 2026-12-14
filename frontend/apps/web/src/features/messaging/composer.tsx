@@ -24,6 +24,7 @@ import {
   blocksJsonBytes,
   blocksToText,
   distinctWebLinks,
+  hasLostStyles,
   type Block,
 } from './rich-text/blocks';
 import type { RichFieldHandle, RichValue } from './rich-text/rich-field';
@@ -36,6 +37,9 @@ import { ScheduleMenu, type OffHours } from './scheduled/schedule-menu';
 import { scheduledMessages } from './scheduled/scheduled-messages';
 import { toSendAt } from './scheduled/times';
 import { whenText } from './scheduled/when-text';
+import { MAX_FILE_BYTES } from './attachments/format';
+import { blocksToFileText, longTextFile } from './attachments/long-text';
+import { LongTextNote, LongTextOffer } from './attachments/long-text-offer';
 import { COUNTER_FROM_REMAINING, MAX_MESSAGE_LENGTH, normalizeMessageText } from './text';
 
 type SoonKey =
@@ -61,6 +65,9 @@ const PollMenu = lazy(() => import('./polls/poll-menu').then(({ PollMenu: menu }
 const AttachmentTray = lazy(() =>
   import('./attachments/attachment-tray').then(({ AttachmentTray: tray }) => ({ default: tray })),
 );
+
+/** What the composer set aside when the text became a file: it comes back if the file goes away unsent. */
+type SetAside = { key: string; name: string; value: string; blocks: Block[] };
 
 /** The editor and Lexical load as their own chunk, only when the rich text flag is on. */
 /** Stands in for the rich text field while it loads: the toolbar row and the input at their final height, so the page does not move when the field arrives. */
@@ -190,6 +197,7 @@ export function Composer({
   const hintId = useId();
   const replyId = useId();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const richRef = useRef<RichFieldHandle>(null);
   useImperativeHandle(ref, () => ({
     focus: () => {
@@ -215,6 +223,17 @@ export function Composer({
   // Files alone are a message; sending waits for every file to be ready, and for failed ones to be removed or tried again.
   const canSend = (text.length > 0 || files.length > 0) && !over && !uploads.busy && !uploads.failed;
 
+  // Long text (Phase 2 step 25): over the limit the person may send the text as a .txt file. The text is set aside, not
+  // dropped: it comes back with "Put the text back", when the file is removed, or when the file cannot be added.
+  const [setAside, setSetAside] = useState<SetAside | undefined>();
+  const [restoredAs, setRestoredAs] = useState<string | undefined>();
+  const offered =
+    attachments !== undefined &&
+    setAside === undefined &&
+    text.length > MAX_MESSAGE_LENGTH &&
+    text.length * 3 <= MAX_FILE_BYTES &&
+    uploads.canAdd;
+
   useEffect(() => {
     if (!focusOnMount) return;
     if (config.richTextEnabled) richRef.current?.focus();
@@ -237,8 +256,10 @@ export function Composer({
 
   // The content as it is now, for a schedule that finishes later: it clears the field only if nothing was typed meanwhile.
   const latestText = useRef(text);
+  const latestContent = useRef({ value, blocks });
   useEffect(() => {
     latestText.current = text;
+    latestContent.current = { value, blocks };
   });
   // Set at once (not by a render): a second Enter or click right after the first must not send or schedule again.
   const scheduleRunning = useRef(false);
@@ -246,6 +267,10 @@ export function Composer({
   const submit = () => {
     if (!canSend || scheduleRunning.current) return;
     setScheduleNote(undefined);
+    // The file is sent: what was set aside is in it now.
+    settingAside.current = false;
+    setSetAside(undefined);
+    setRestoredAs(undefined);
     if (files.length > 0) onSend(text, rich ? blocks : undefined, [...files]);
     else if (rich) onSend(text, blocks);
     else onSend(text);
@@ -307,6 +332,73 @@ export function Composer({
     uploads.add([...pasted]);
   };
 
+  // The offer was accepted: the text becomes a file (named after its first words) and the field is emptied for a short message.
+  // Set at once: a second click before the next render must not attach the text again.
+  const settingAside = useRef(false);
+  const sendAsFile = () => {
+    if (settingAside.current) return;
+    const content = latestContent.current;
+    // The name comes from the visible text (no markers, no link addresses); the file keeps the richer text.
+    const file = longTextFile(
+      rich ? blocksToFileText(content.blocks) : text,
+      locale,
+      ta('longTextDefaultName'),
+      text,
+    );
+    const [key] = uploads.add([file]);
+    // Refused (no room left): the text stays where it is, the tray says why.
+    if (key === undefined) return;
+    settingAside.current = true;
+    setSetAside({ key, name: file.name, value: content.value, blocks: content.blocks });
+    setRestoredAs(undefined);
+    clear();
+  };
+
+  // Puts the caret back only where it was: not when the person went to another field meanwhile.
+  const focusHere = (focus: () => void) => {
+    const active = document.activeElement;
+    if (!active || active === document.body || formRef.current?.contains(active)) focus();
+  };
+
+  // The text comes back in front of whatever was typed meanwhile (the short message), so nothing is lost either way.
+  const putTextBack = (aside: SetAside) => {
+    const now = latestContent.current;
+    settingAside.current = false;
+    setSetAside(undefined);
+    if (rich) {
+      const next = [...aside.blocks, ...now.blocks];
+      richRef.current?.setBlocks(next);
+      setBlocks(next);
+      lastText.current = blocksToText(next);
+      setRestoredAs(lastText.current);
+      focusHere(() => richRef.current?.focus({ atEnd: true }));
+    } else {
+      const rest = normalizeMessageText(now.value);
+      const next = rest === '' ? aside.value : `${aside.value}\n\n${rest}`;
+      setValue(next);
+      setRestoredAs(normalizeMessageText(next));
+      focusHere(() => inputRef.current?.focus());
+    }
+  };
+  const putBackRef = useRef(putTextBack);
+  useEffect(() => {
+    putBackRef.current = putTextBack;
+  });
+  // The file went away without being sent (removed or cancelled in the tray): the text it held comes back.
+  const fileGone = setAside !== undefined && !uploads.items.some((item) => item.key === setAside.key);
+  useEffect(() => {
+    if (fileGone) putBackRef.current(setAside);
+  }, [fileGone, setAside]);
+
+  // One polite status, whose words change only when the situation does (never with the keystrokes).
+  const longTextStatus = setAside
+    ? ta('longTextConverted', { name: setAside.name })
+    : restoredAs !== undefined && restoredAs === text
+      ? ta('longTextRestored')
+      : offered
+        ? ta('longTextOffer')
+        : '';
+
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter that confirms an input method's composition is not a send.
     if (event.key === 'Enter' && !event.shiftKey && !isComposingKey(event.nativeEvent)) {
@@ -331,6 +423,7 @@ export function Composer({
   );
   return (
     <form
+      ref={formRef}
       className={[
         compact ? 'bm-composer bm-composer--compact' : 'bm-composer',
         dropping ? 'bm-composer--dropping' : '',
@@ -448,6 +541,20 @@ export function Composer({
         <Suspense fallback={null}>
           <AttachmentTray uploads={uploads} scheduleNote={schedule !== undefined} />
         </Suspense>
+      )}
+      {offered && <LongTextOffer lostStyles={rich && hasLostStyles(blocks)} onAccept={sendAsFile} />}
+      {setAside && (
+        <LongTextNote
+          name={setAside.name}
+          onUndo={() => {
+            uploads.remove(setAside.key);
+          }}
+        />
+      )}
+      {attachments && (
+        <p className="ph-visually-hidden" role="status">
+          {longTextStatus}
+        </p>
       )}
       {scheduleNote && (
         <p
