@@ -24,7 +24,7 @@
     "@lexical/markdown": "0.53.0",
     "@lexical/rich-text": "0.53.0",
     "@lexical/utils": "0.53.0",
-    "@tanstack/react-query": "5.108.3",
+    "@tanstack/react-query": "5.108.6",
     "@tanstack/react-virtual": "3.14.28",
     "@tauri-apps/api": "2.13.0",
     "lexical": "0.53.0",
