@@ -64,6 +64,9 @@ public sealed class PermissionCheckerTests(PostgresDatabase database) : IAsyncLi
     [InlineData(SystemRoles.Owner, SystemRoles.MessagesPin, true)]
     [InlineData(SystemRoles.Admin, SystemRoles.MessagesPin, true)]
     [InlineData(SystemRoles.Member, SystemRoles.MessagesPin, true)]
+    [InlineData(SystemRoles.Owner, SystemRoles.OrganizationManageSettings, true)]
+    [InlineData(SystemRoles.Admin, SystemRoles.OrganizationManageSettings, true)]
+    [InlineData(SystemRoles.Member, SystemRoles.OrganizationManageSettings, false)]
     public async Task HasPermission_ForEachRole_FollowsTheContractTableAsync(string role, string permission, bool expected)
     {
         var (organizationId, accountId) = await OrganizationWithAccountAsync(role);
@@ -416,6 +419,44 @@ public sealed class PermissionCheckerTests(PostgresDatabase database) : IAsyncLi
         await using var count = new NpgsqlCommand("SELECT count(*) FROM permissions.role_permissions WHERE role_id = $1", check);
         count.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = customRole });
         (await count.ExecuteScalarAsync(CancellationToken)).Should().Be(0L, "custom roles are left alone");
+    }
+
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "The SQL is the migration's own constant text.")]
+    public async Task AddManageSettingsPermissionMigration_ForAnExistingOrganization_GrantsTheKeyToAdminOnlyAsync()
+    {
+        var (organizationId, admin) = await OrganizationWithAccountAsync(SystemRoles.Admin);
+        var member = Guid.CreateVersion7();
+        await InOrganizationAsync(organizationId, async (provisioning, _) =>
+        {
+            await provisioning.AssignRoleAsync(organizationId, member, SystemRoles.Member, CancellationToken);
+            return true;
+        });
+        await using (var superuser = new NpgsqlConnection(database.SuperuserConnectionString))
+        {
+            await superuser.OpenAsync(CancellationToken);
+            await using var delete = new NpgsqlCommand(
+                "DELETE FROM permissions.role_permissions WHERE org_id = $1 AND permission = 'organization.manage-settings'", superuser);
+            delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            await delete.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        (await InOrganizationAsync(organizationId, checker => checker.HasPermissionAsync(admin, SystemRoles.OrganizationManageSettings, CancellationToken))).Should().BeFalse();
+
+        await using (var migrator = new NpgsqlConnection(database.MigratorConnectionString))
+        {
+            await migrator.OpenAsync(CancellationToken);
+            for (var run = 0; run < 2; run++)
+            {
+                await using var transaction = await migrator.BeginTransactionAsync(CancellationToken);
+                await using var backfill = new NpgsqlCommand(OrganizationDataMigrationExtensions.OrganizationDataSqlText(PermissionsDbContext.Schema, Infrastructure.Migrations.AddManageSettingsPermission.Tables, Infrastructure.Migrations.AddManageSettingsPermission.InsertSql), migrator, transaction);
+                await backfill.ExecuteNonQueryAsync(CancellationToken);
+                await transaction.CommitAsync(CancellationToken);
+            }
+        }
+
+        (await InOrganizationAsync(organizationId, checker => checker.HasPermissionAsync(admin, SystemRoles.OrganizationManageSettings, CancellationToken))).Should().BeTrue();
+        (await InOrganizationAsync(organizationId, checker => checker.HasPermissionAsync(member, SystemRoles.OrganizationManageSettings, CancellationToken))).Should().BeFalse();
     }
 
     private async Task<(Guid OrganizationId, Guid AccountId)> OrganizationWithAccountAsync(string role)

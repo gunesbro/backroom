@@ -70,6 +70,8 @@ public static class ServiceDefaultsExtensions
                 .AddSource("Backroom.Email")
                 // The control plane's invitation expiry and retention runs (Backroom.Modules.Directory.Application.Invitations).
                 .AddSource("Backroom.Directory")
+                // Thumbnail jobs, with file ids, sizes and result codes (Backroom.Modules.Files.Application.Thumbnails).
+                .AddSource("Backroom.Files")
                 .AddAspNetCoreInstrumentation(options =>
                 {
                     // A SignalR WebSocket carries its access token in the query string: never into a trace.

@@ -8,7 +8,7 @@ internal sealed class FileAttachments(IFileStore files) : IFileAttachments
     private const int MaxDescribe = 1000;
 
     public async Task<IReadOnlyList<FileAttachment>?> AttachAsync(
-        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
+        Guid organizationId, Guid uploaderAccountId, IReadOnlyCollection<Guid> conversationIds, Guid messageId, DateTimeOffset sharedAt, IReadOnlyCollection<Guid> fileIds, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(conversationIds);
         ArgumentNullException.ThrowIfNull(fileIds);
@@ -24,7 +24,7 @@ internal sealed class FileAttachments(IFileStore files) : IFileAttachments
         }
 
         // The statement attaches only rows that match every condition; all or nothing is decided by the count (the caller rolls the request back on null).
-        var attached = await files.AttachAsync(organizationId, uploaderAccountId, conversationIds, messageId, fileIds, cancellationToken);
+        var attached = await files.AttachAsync(organizationId, uploaderAccountId, conversationIds, messageId, sharedAt, fileIds, cancellationToken);
         if (attached.Count != fileIds.Count)
         {
             return null;

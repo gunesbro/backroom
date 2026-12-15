@@ -68,7 +68,7 @@ public sealed class OrganizationLimitsTests(PostgresDatabase database, KeycloakR
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = (await ReadJsonAsync(response)).AsObject();
-        body.Select(property => property.Key).Should().BeEquivalentTo(["visibleHistoryDays", "fileQuotaBytes"]);
+        body.Select(property => property.Key).Should().BeEquivalentTo(["visibleHistoryDays", "fileQuotaBytes", "usage"], "the owner manages settings, so the usage is there");
         body["visibleHistoryDays"].Should().BeNull();
         body["fileQuotaBytes"].Should().BeNull();
         response.Headers.CacheControl!.NoStore.Should().BeTrue();
@@ -210,6 +210,42 @@ public sealed class OrganizationLimitsTests(PostgresDatabase database, KeycloakR
     }
 
     [Fact]
+    public async Task GetLimits_WithManageSettings_ShowsTheFileUsageAndMembersWithoutItDoNotAsync()
+    {
+        var organizationId = await ProvisionForAsync(Alice);
+        await ApplyAsync(organizationId, new PlanLimits(null, 5_000), version: 1);
+        var bob = Guid.Parse(await keycloak.UserIdAsync(Bob));
+        await using (var connection = new NpgsqlConnection(database.SuperuserConnectionString))
+        {
+            await connection.OpenAsync(CancellationToken);
+            await using var insert = new NpgsqlCommand("INSERT INTO organization.members (org_id, account_id, display_name, email, locale, status, version, joined_at) VALUES ($1, $2, 'Bob', 'bob@example.test', 'en-US', 'active', 1, now())", connection);
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = organizationId });
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = bob });
+            await insert.ExecuteNonQueryAsync(CancellationToken);
+        }
+
+        using var owner = await GetLimitsAsync(organizationId, Alice);
+        using var member = await GetLimitsAsync(organizationId, Bob);
+
+        var usage = (await ReadJsonAsync(owner))["usage"]!;
+        usage["usedBytes"]!.GetValue<long>().Should().Be(FixedFileUsage.Bytes);
+        usage["quotaBytes"]!.GetValue<long>().Should().Be(5_000);
+        member.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadJsonAsync(member)).AsObject().ContainsKey("usage").Should().BeFalse("only organization.manage-settings sees the usage");
+    }
+
+    [Fact]
+    public async Task Provisioning_RunsTheRegisteredHooksOnceForANewOrganizationAsync()
+    {
+        var hook = _cell.Services.GetRequiredService<RecordingProvisionedHook>();
+        var organizationId = await ProvisionForAsync(Alice);
+        await InOrganizationAsync(organizationId, async services => (await services.GetRequiredService<IOrganizationProvisioning>().ProvisionAsync(
+            new NewOrganization(organizationId, "Acme", Guid.Parse(await keycloak.UserIdAsync(Alice)), Alice, Alice, "en-US"), CancellationToken)).IsSuccess.Should().BeTrue());
+
+        hook.Organizations.Count(id => id == organizationId).Should().Be(1, "a repeated provisioning changes nothing");
+    }
+
+    [Fact]
     public async Task GetLimits_OfAnotherOrganization_AreNeverVisibleAsync()
     {
         var first = await ProvisionForAsync(Alice);
@@ -345,6 +381,9 @@ public sealed class OrganizationLimitsTests(PostgresDatabase database, KeycloakR
         builder.Services.AddDatabaseSession().BindConfiguration(DatabaseOptions.SectionName);
         builder.Services.AddPermissions();
         builder.Services.AddOrganization();
+        builder.Services.AddScoped<IOrganizationFileUsage, FixedFileUsage>();
+        builder.Services.AddSingleton<RecordingProvisionedHook>();
+        builder.Services.AddScoped<IOrganizationProvisionedHook>(provider => provider.GetRequiredService<RecordingProvisionedHook>());
         // The outbox the event is written to (the module registers it with the invitations, which need keys).
         builder.Configuration[$"{InvitationKeyOptions.SectionName}:CurrentVersion"] = "1";
         builder.Configuration[$"{InvitationKeyOptions.SectionName}:Keys:1"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -470,5 +509,25 @@ public sealed class OrganizationLimitsTests(PostgresDatabase database, KeycloakR
         }
 
         await command.ExecuteNonQueryAsync(CancellationToken);
+    }
+}
+
+internal sealed class FixedFileUsage : IOrganizationFileUsage
+{
+    public const long Bytes = 4_200;
+
+    public Task<long?> GetCountedBytesAsync(CancellationToken cancellationToken) => Task.FromResult<long?>(Bytes);
+}
+
+internal sealed class RecordingProvisionedHook : IOrganizationProvisionedHook
+{
+    private readonly System.Collections.Concurrent.ConcurrentBag<Guid> _organizations = [];
+
+    public IReadOnlyCollection<Guid> Organizations => _organizations;
+
+    public Task OnProvisionedAsync(Guid organizationId, CancellationToken cancellationToken)
+    {
+        _organizations.Add(organizationId);
+        return Task.CompletedTask;
     }
 }

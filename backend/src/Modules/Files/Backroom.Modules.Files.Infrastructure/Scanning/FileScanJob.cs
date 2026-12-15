@@ -57,11 +57,25 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         RETURNING f.id, f.org_id, f.storage_key, f.size, f.scan_attempts
         """;
 
-    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2 WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, kind";
+    // A clean image is due for its thumbnails at once (Phase 2 step 25: files.thumbnails job, thumbnail_next_at).
+    private const string ReadySql = "UPDATE files.files SET status = 'ready', ready_at = $2, thumbnail_next_at = CASE WHEN kind = 'image' THEN $2 END WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id, kind";
 
     private const string ReadyKeptSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status IN ('ready', 'attached')";
 
-    private const string RejectSql = "UPDATE files.files SET status = 'rejected' WHERE id = $1 AND status = 'scanning' RETURNING org_id, uploader_account_id";
+    // Rejections of a batch are applied together (RejectAsync): the files are locked first, in id order, then the counters of the organizations they belong to
+    // in org_id order, then each counter is updated once (QuotaCounters). A rejected file leaves the used bytes; the update finds a scanning file once, however
+    // often the outcome is applied.
+    private const string RejectClaimSql = "SELECT id, org_id, uploader_account_id, size FROM files.files WHERE id = ANY($1) AND status = 'scanning' ORDER BY id FOR UPDATE";
+
+    // The object was deleted before this update. A late PUT through the upload URL (valid 15 minutes, a slow transfer outlives it) could bring it back, so a file rejected within 24 hours
+    // of its creation is deleted a second time then (final_purge_at; the purge job records that one as object_deleted_at, flow 6, step 6). $2: now.
+    private const string RejectSql = """
+        UPDATE files.files
+        SET status = 'rejected',
+            final_purge_at = CASE WHEN $2 < created_at + interval '24 hours' THEN created_at + interval '24 hours' END,
+            first_purged_at = CASE WHEN $2 < created_at + interval '24 hours' THEN $2 END
+        WHERE id = ANY($1)
+        """;
 
     private const string RejectedSql = "SELECT id FROM files.files WHERE id = ANY($1) AND status = 'rejected'";
 
@@ -140,10 +154,12 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
 
         try
         {
-            foreach (var outcome in applied)
+            foreach (var outcome in applied.Where(outcome => outcome.Kind != OutcomeKind.Rejected))
             {
                 await ApplyAsync(connection, transaction, outcome, now, rejected, ready, cancellationToken);
             }
+
+            await RejectAsync(connection, transaction, applied.Where(outcome => outcome.Kind == OutcomeKind.Rejected).ToList(), rejected, now, cancellationToken);
         }
         catch
         {
@@ -351,6 +367,44 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
         }
     }
 
+    private async Task RejectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, List<Outcome> outcomes, List<FileRejectedPayload> rejected, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (outcomes.Count == 0)
+        {
+            return;
+        }
+
+        var reasons = outcomes.GroupBy(outcome => outcome.Id).ToDictionary(group => group.Key, group => group.First().Reason);
+        var locked = new List<(Guid Id, Guid OrgId, Guid Uploader, long Size)>();
+        await using (var claim = new NpgsqlCommand(RejectClaimSql, connection, transaction))
+        {
+            claim.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. reasons.Keys] });
+            await using var reader = await claim.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                locked.Add((reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetInt64(3)));
+            }
+        }
+
+        if (locked.Count == 0)
+        {
+            return;
+        }
+
+        await using (var reject = new NpgsqlCommand(RejectSql, connection, transaction))
+        {
+            reject.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. locked.Select(file => file.Id)] });
+            reject.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = now });
+            await reject.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await QuotaCounters.ApplyAsync(connection, transaction, locked.Select(file => new QuotaDelta(file.OrgId, -file.Size, 0)), JobName, _logger, cancellationToken);
+        foreach (var file in locked)
+        {
+            rejected.Add(new FileRejectedPayload(file.OrgId, file.Uploader, file.Id, reasons[file.Id] ?? FileRejectedPayload.ScanFailed));
+        }
+    }
+
     private static async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Outcome outcome, DateTimeOffset now, List<FileRejectedPayload> rejected, List<FileReadyPayload> ready, CancellationToken cancellationToken)
     {
         switch (outcome.Kind)
@@ -364,18 +418,6 @@ internal sealed partial class FileScanJob : IMaintenanceJob, IMaintenanceBacklog
                     if (await reader.ReadAsync(cancellationToken))
                     {
                         ready.Add(new FileReadyPayload(reader.GetGuid(0), reader.GetGuid(1), outcome.Id, FileReadyPayload.Ready, reader.GetString(2)));
-                    }
-                }
-
-                break;
-            case OutcomeKind.Rejected:
-                await using (var command = new NpgsqlCommand(RejectSql, connection, transaction))
-                {
-                    command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = outcome.Id });
-                    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                    if (await reader.ReadAsync(cancellationToken))
-                    {
-                        rejected.Add(new FileRejectedPayload(reader.GetGuid(0), reader.GetGuid(1), outcome.Id, outcome.Reason ?? FileRejectedPayload.ScanFailed));
                     }
                 }
 

@@ -26,14 +26,18 @@ public abstract class AttachmentPlanTestBase(PostgresDatabase database, Keycloak
             new ScriptedLimits.Reader(provider.GetRequiredService<ScriptedLimits>(), provider.GetRequiredService<IOrganizationContext>())));
     }
 
-    /// <summary>Makes the message older than the 14-day window the tests set.</summary>
-    protected Task AgeAsync(Guid messageId) => ExecuteAsync("UPDATE messaging.messages SET created_at = now() - interval '30 days' WHERE id = $1", messageId);
+    /// <summary>Makes the message (and so the time its files were shared, which the Files tab lists by) older than the 14-day window the tests set.</summary>
+    protected async Task AgeAsync(Guid messageId)
+    {
+        await ExecuteAsync("UPDATE messaging.messages SET created_at = now() - interval '30 days' WHERE id = $1", messageId);
+        await ExecuteAsync("UPDATE files.files SET shared_at = now() - interval '30 days' WHERE message_id = $1", messageId);
+    }
 
     internal sealed class ScriptedLimits
     {
         private readonly ConcurrentDictionary<Guid, PlanLimits> _limits = new();
 
-        public void Set(Guid organizationId, int? days) => _limits[organizationId] = new PlanLimits(days, null);
+        public void Set(Guid organizationId, int? days, long? quotaBytes = null) => _limits[organizationId] = new PlanLimits(days, quotaBytes);
 
         internal sealed class Reader(ScriptedLimits script, IOrganizationContext context) : IOrganizationLimits
         {
