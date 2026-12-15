@@ -30,7 +30,7 @@
   <!-- Authentication (hosts, through BuildingBlocks.Presentation) -->
   <ItemGroup>
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
     <!-- Pinned directly: IdentityModel asks for 10.0.2, which has CVE-2026-128145 (fixed in 10.0.16). Remove once it asks
          for a fixed version itself. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
