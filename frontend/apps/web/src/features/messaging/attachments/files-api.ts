@@ -99,5 +99,21 @@ export function createFilesApi(
       return { url: answer.url, expiresAt: typeof answer.expiresAt === 'string' ? answer.expiresAt : '' };
     },
     remove: (orgId, fileId) => requestJson(file(orgId, fileId), getAccessToken, { method: 'DELETE' }),
+    thumbnailUrl: async (orgId, fileId, size, signal) => {
+      let answer: { url?: unknown; expiresAt?: unknown };
+      try {
+        answer = await requestJson(`${file(orgId, fileId)}/thumbnails/${String(size)}`, getAccessToken, {
+          signal,
+        });
+      } catch (error) {
+        // No thumbnail (not made yet, or never possible): the caller shows the file's icon.
+        if (error instanceof ApiError && error.status === 404) return undefined;
+        throw error;
+      }
+      if (typeof answer.url !== 'string' || !isUploadUrlAllowed(answer.url, allowLoopbackHttp)) {
+        throw new ApiError(0, 'client.thumbnail_failed');
+      }
+      return { url: answer.url, expiresAt: typeof answer.expiresAt === 'string' ? answer.expiresAt : '' };
+    },
   };
 }

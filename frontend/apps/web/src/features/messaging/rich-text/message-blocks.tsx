@@ -36,12 +36,44 @@ function openInSystemBrowser(event: MouseEvent<HTMLAnchorElement>, href: string)
   });
 }
 
+/**
+ * A link out of the app: the real address is always there to read (hover, long press, screen readers), whatever the
+ * text says; the text is isolated, so bidirectional controls cannot reorder what is around it. `href` must have passed
+ * `safeHref`. On the web it opens a tab with `noopener noreferrer`; in the desktop app, the system browser.
+ */
+export function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+  const desktop = isDesktopApp();
+  return (
+    <a
+      href={href}
+      title={href}
+      {...(desktop ? {} : { target: '_blank' })}
+      rel="noopener noreferrer"
+      onClick={
+        desktop
+          ? (event) => {
+              openInSystemBrowser(event, href);
+            }
+          : undefined
+      }
+      onAuxClick={
+        desktop
+          ? (event) => {
+              openInSystemBrowser(event, href);
+            }
+          : undefined
+      }
+    >
+      <bdi>{children}</bdi>
+    </a>
+  );
+}
+
 function textRun(node: TextNode, key: number, large: boolean): ReactNode {
   // Code shows its characters as they are; everywhere else emoji are images.
   const code = node.marks?.some((mark) => mark.type === 'code') ?? false;
   let content: ReactNode = code ? node.text : <EmojiText text={node.text} large={large} />;
   let href: string | null = null;
-  const desktop = isDesktopApp();
   for (const mark of node.marks ?? []) {
     switch (mark.type) {
       case 'bold':
@@ -61,34 +93,7 @@ function textRun(node: TextNode, key: number, large: boolean): ReactNode {
         break;
     }
   }
-  if (href) {
-    content = (
-      <a
-        href={href}
-        // The real address is always there to read (hover, long press, screen readers), whatever the text says.
-        title={href}
-        {...(desktop ? {} : { target: '_blank' })}
-        rel="noopener noreferrer"
-        onClick={
-          desktop
-            ? (event) => {
-                openInSystemBrowser(event, href);
-              }
-            : undefined
-        }
-        onAuxClick={
-          desktop
-            ? (event) => {
-                openInSystemBrowser(event, href);
-              }
-            : undefined
-        }
-      >
-        {/* Link text may carry bidirectional controls: it is isolated, so it cannot reorder what is around it. */}
-        <bdi>{content}</bdi>
-      </a>
-    );
-  }
+  if (href) content = <ExternalLink href={href}>{content}</ExternalLink>;
   return <span key={key}>{content}</span>;
 }
 

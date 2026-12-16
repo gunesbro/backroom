@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  useId,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -115,8 +116,20 @@ import { TypingIndicator } from './typing-indicator';
 import { useLiveUpdates } from './use-live-updates';
 import { useMessageSync } from './sync/use-sync';
 import { useNotifyTyping } from './use-typing';
+import { ConversationTabs } from './files-links/conversation-tabs';
+import { TabError } from './files-links/tab-error';
+import { dropTabLists } from './files-links/tab-lists';
+import { panelId, tabId, type MainTab } from './files-links/tab-ids';
+import type { GoToTarget } from './files-links/files-links-content';
 import './messaging.css';
 import './channels.css';
+
+/** The content of the Files and Links tabs: loaded when one of them is first opened. */
+const FilesLinksContent = lazy(() =>
+  import('./files-links/files-links-content').then(({ FilesLinksContent: content }) => ({
+    default: content,
+  })),
+);
 
 /** The pinned messages panel: loaded when it is first opened. */
 const PinsPanel = lazy(() => import('./pins-panel').then(({ PinsPanel: panel }) => ({ default: panel })));
@@ -1013,6 +1026,19 @@ function ChannelView({
   const archived = info ? info.archivedAt !== null : false;
   // A public channel read without having joined it: no composer, a bar to join instead.
   const previewing = !joined && info !== undefined && info.role === null && info.kind === 'public_channel';
+  // A previewed channel gets no live events, so its Files and Links lists would be old when it is opened again
+  // within the cache time: they are dropped when the person leaves it (joining keeps them, the events follow then).
+  const previewingNow = useRef(false);
+  useEffect(() => {
+    previewingNow.current = previewing;
+  }, [previewing]);
+  const previewQueries = useQueryClient();
+  useEffect(() => {
+    const conversationId = channel.id;
+    return () => {
+      if (previewingNow.current) dropTabLists(previewQueries, orgId, conversationId);
+    };
+  }, [previewQueries, orgId, channel.id]);
   // Until the detail says whether the person has joined, a channel outside the list shows neither composer nor bar.
   const stateKnown = joined || info !== undefined;
   // Set when the person joins from the bar: the composer that replaces it takes the keyboard focus.
@@ -1148,6 +1174,18 @@ function ChannelView({
       void fetchMembers();
     }
   }, [unknownAuthor, moreMembers, loadingMembers, members.data, fetchMembers]);
+
+  // The tabs' people are named like the authors: further pages of members are read while a name is unknown.
+  const isNameKnown = useCallback(
+    (accountId: string) => names.has(accountId) || accountId === ownAccountId,
+    [names, ownAccountId],
+  );
+  const needNames = useCallback(() => {
+    if (moreMembers && !loadingMembers && members.data && members.data.pages.length < MAX_MEMBER_PAGES) {
+      // Several lists may ask at once: a second ask must not cancel and repeat the read that is on its way.
+      void fetchMembers({ cancelRefetch: false });
+    }
+  }, [moreMembers, loadingMembers, members.data, fetchMembers]);
 
   const { fetchNextPage, fetchNewer } = query;
   const loadEarlier = useCallback(() => {
@@ -1436,14 +1474,51 @@ function ChannelView({
   if (config.readStateEnabled && readState && (!baseline || baseline.version !== readState.version)) {
     setBaseline(readState);
   }
+  // The Pinned panel: offered once a message of the channel carries `pinned` (the server has pins on).
+  const pinsAvailable =
+    config.messagePinsEnabled && confirmed.some((message) => message.pinned !== undefined);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  // The tab row under the title (Phase 2 step 25, docs/design: SearchFiles, screen 2): Messages, Files, Links and the
+  // pinned messages. Files needs the attachments flag, Links the rich text one (the server writes link rows only for
+  // rich text), and both need the cell's lists. With neither, there is no row and the header is as it was.
+  const showFiles = config.attachmentsEnabled && api.tabs !== undefined;
+  const showLinks = config.richTextEnabled && api.tabs !== undefined;
+  const tabRow = showFiles || showLinks;
+  const tabsBase = useId();
+  const [mainTab, setMainTab] = useState<MainTab>('messages');
+  const tabButtons = useRef(new Map<MainTab, HTMLButtonElement>());
+  const tabList = useMemo<readonly MainTab[]>(
+    () => [
+      'messages',
+      ...(showFiles ? (['files'] as const) : []),
+      ...(showLinks ? (['links'] as const) : []),
+      ...(pinsAvailable ? (['pins'] as const) : []),
+    ],
+    [showFiles, showLinks, pinsAvailable],
+  );
+  // A tab that is not offered any more (pins went away) shows the messages.
+  const activeTab: MainTab = tabRow && tabList.includes(mainTab) ? mainTab : 'messages';
+  const away = activeTab !== 'messages';
+  // Where "go to message" of a tab is on its way: the messages come back first, then the jump or the thread opens.
+  const [goToTick, setGoToTick] = useState(0);
+  const goToTarget = useRef<GoToTarget | undefined>(undefined);
+  const goToFromTab = useCallback((target: GoToTarget) => {
+    goToTarget.current = target;
+    setMainTab('messages');
+    // The button that held the focus goes away: the focus moves to the Messages tab first. A jump that succeeds may move
+    // it on to the message; one that fails leaves it there, with the notice in the messages view.
+    tabButtons.current.get('messages')?.focus();
+    setGoToTick((tick) => tick + 1);
+  }, []);
   const { markRead, markUnread, markAllRead } = useReadActions({
     api,
     orgId,
     conversationId: channel.id,
     ownAccountId,
   });
+  // Escape on another tab must not mark messages that are not on screen as read.
   useReadShortcuts({
-    enabled: readOn,
+    enabled: readOn && !away,
     markRead,
     markAllRead: () => {
       void markAllRead();
@@ -1567,19 +1642,19 @@ function ChannelView({
     () => (config.messagePinsEnabled && canPin ? { toggle: (target) => void togglePin(target) } : undefined),
     [canPin, togglePin],
   );
-  // The Pinned panel: offered once a message of the channel carries `pinned` (the server has pins on).
-  const pinsAvailable =
-    config.messagePinsEnabled && confirmed.some((message) => message.pinned !== undefined);
-  const [pinsOpen, setPinsOpen] = useState(false);
   const pinsButton = useRef<HTMLButtonElement>(null);
   const closePins = useCallback((returnFocus: boolean) => {
     setPinsOpen(false);
     if (returnFocus) pinsButton.current?.focus();
   }, []);
-  const goToPinned = useCallback((messageId: string) => {
-    setPinsOpen(false);
-    listRef.current?.jumpTo(messageId);
-  }, []);
+  const goToPinned = useCallback(
+    (messageId: string) => {
+      setPinsOpen(false);
+      if (tabRow) goToFromTab({ messageId });
+      else listRef.current?.jumpTo(messageId);
+    },
+    [tabRow, goToFromTab],
+  );
   /** ArrowUp in the empty composer: the person's newest own message in the loaded list, if it can be edited. */
   const editNewest = useCallback(() => {
     if (detached || ownAccountId === undefined) return;
@@ -1702,6 +1777,7 @@ function ChannelView({
   const openThread = useCallback((message: Message) => {
     threadOpener.current = message.id;
     setPinsOpen(false);
+    setMainTab('messages');
     setThread({
       rootId: message.id,
       ...(message.thread ? { threadId: message.thread.threadId } : {}),
@@ -1718,6 +1794,7 @@ function ChannelView({
     (openId: string, fromMessageId: string, rootMessageId?: string, focusId?: string) => {
       threadOpener.current = fromMessageId;
       setPinsOpen(false);
+      setMainTab('messages');
       // The reference row names the thread and (on a server that sends it) its root; a root that is not loaded is read
       // below. Without the root's id it is known only if it is among the loaded messages.
       const root = confirmedRef.current.find((message) =>
@@ -1820,6 +1897,23 @@ function ChannelView({
       listRef.current?.jumpTo(jumpRequest.messageId);
     }
   }, [jumpRequest, channel.id, messagesReady, onJumpRequestHandled, openThreadById]);
+  // "Go to message" of a tab: the messages are back in the page now, so the message is scrolled to, or its thread opens.
+  useEffect(() => {
+    const target = goToTarget.current;
+    if (target === undefined || activeTab !== 'messages') return;
+    goToTarget.current = undefined;
+    if (target.threadId !== undefined) {
+      // A reply in a thread: the thread opens at that reply (its root is read if it is not loaded).
+      openThreadById(
+        target.threadId,
+        target.rootMessageId ?? target.messageId,
+        target.rootMessageId,
+        target.messageId,
+      );
+    } else {
+      listRef.current?.jumpTo(target.messageId);
+    }
+  }, [goToTick, activeTab, openThreadById]);
   const closeThread = useCallback((returnFocus: boolean) => {
     const opener = threadOpener.current;
     setThread(undefined);
@@ -1985,7 +2079,7 @@ function ChannelView({
             {info.memberCount === 1 ? t('memberCountOne') : t('memberCount', { count: info.memberCount })}
           </span>
         )}
-        {pinsAvailable && (
+        {pinsAvailable && !tabRow && (
           <button
             ref={pinsButton}
             type="button"
@@ -2021,272 +2115,348 @@ function ChannelView({
           )
         )}
       </header>
-      {pinsAvailable && pinsOpen && (
-        <Suspense fallback={null}>
-          <PinsPanel
-            api={api}
-            orgId={orgId}
-            conversationId={channel.id}
-            nameOf={nameOf}
-            locale={locale}
-            onGoTo={goToPinned}
-            onUnpin={pinning ? pinning.toggle : undefined}
-            onClose={closePins}
-          />
-        </Suspense>
+      {tabRow && (
+        <ConversationTabs
+          base={tabsBase}
+          tabs={tabList}
+          selected={activeTab}
+          buttons={tabButtons}
+          onSelect={(tab) => {
+            setMainTab(tab);
+          }}
+        />
       )}
-      {shownThread && (
-        <Suspense fallback={null}>
-          <ThreadPanel
-            key={shownThread.rootId ?? shownThread.threadId}
-            api={api}
-            orgId={orgId}
-            conversationId={channel.id}
-            channelName={name}
-            root={threadRoot}
-            rootHidden={
-              config.planLimitsEnabled &&
-              (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
-            }
-            threadId={threadId}
-            pending={pending}
-            authorName={authorName}
-            mentionName={mentionName}
-            ownAccountId={ownAccountId}
-            ownName={user.name}
-            locale={locale}
-            readOn={readOn}
-            canReply={
-              composerShown &&
-              !(
-                config.planLimitsEnabled &&
-                (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
-              )
-            }
-            initialPosition={initialThreadPosition}
-            followOverride={threadId === undefined ? undefined : followChoices[threadId]}
-            onFollowingChange={changeFollowing}
-            editing={threadEditing}
-            editingId={activeEditingId}
-            reacting={threadReacting}
-            pinning={threadPinning}
-            saving={messageSaving}
-            focusMessageId={shownThread.focusId}
-            onClose={closeThread}
-          />
-        </Suspense>
-      )}
-      {query.isPending && (
-        <Status>
-          <Spinner />
-          {t('loading')}
-        </Status>
-      )}
-      {query.isError && !query.data && !lost && (
-        <div className="bm-stack">
-          <Alert>{t('generic')}</Alert>
-          <Button
-            onClick={() => {
-              void query.refetch();
-            }}
+      <div className="bm-stage">
+        {tabRow && away && (
+          <div
+            role="tabpanel"
+            id={panelId(tabsBase, activeTab)}
+            aria-labelledby={tabId(tabsBase, activeTab)}
+            className="bm-tabview"
           >
-            {t('tryAgain')}
-          </Button>
-        </div>
-      )}
-      {query.data && (
-        <>
-          {readOn && baseline && baseline.unreadCount > 0 && (
-            <UnreadBanner
-              count={baseline.unreadCount}
-              since={unreadSince}
-              onMarkRead={markReadFromBanner}
-              onGoToFirst={firstUnread ? goToFirstUnread : undefined}
-            />
-          )}
-          {rows.length === 0 && (
-            <p className="ph-muted bm-empty">{t(isDirect ? 'emptyDm' : 'emptyChannel')}</p>
-          )}
-          <AttachmentsContext.Provider value={attachmentsValue}>
-            <PollsOnContext.Provider value={pollsValue !== null}>
-              <PollsContext.Provider value={pollsValue}>
-                <MessageList
-                  channelName={name}
-                  rows={rows}
-                  hasEarlier={query.hasNextPage}
-                  loadingEarlier={query.isFetchingNextPage}
-                  historyNotice={atBoundary ? <HistoryBoundaryNotice days={visibleDays} /> : undefined}
-                  onLoadEarlier={loadEarlier}
-                  hasNewer={query.hasPreviousPage}
-                  loadingNewer={query.isFetchingPreviousPage}
-                  onLoadNewer={loadNewer}
-                  authorName={authorName}
-                  mentionName={mentionName}
-                  ownAccountId={ownAccountId}
-                  ownName={user.name}
-                  locale={locale}
-                  onRetry={retry}
-                  onDiscard={discard}
-                  onJoin={join}
-                  editing={editing}
-                  editingId={activeEditingId}
-                  onReply={replyEnabled ? startReply : undefined}
-                  reacting={reacting}
-                  pinning={pinning}
-                  saving={messageSaving}
-                  threading={threading}
-                  forwarding={forwarding}
-                  onViewed={readOn ? viewed : undefined}
-                  newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
-                  onMarkUnread={readOn ? markUnread : undefined}
-                  seenLine={seenLine}
-                  detached={detached}
-                  onJumpToLatest={jumpToLatest}
-                  onJumpUnloaded={
-                    config.messageReplyEnabled ||
-                    config.messagePinsEnabled ||
-                    config.forwardingEnabled ||
-                    readOn
-                      ? jumpUnloaded
-                      : undefined
-                  }
-                  quotesJumpUnloaded={config.messageReplyEnabled}
-                  ref={listRef}
-                />
-              </PollsContext.Provider>
-            </PollsOnContext.Provider>
-          </AttachmentsContext.Provider>
-          {/* Always in the page, so a screen reader hears the text when it appears. */}
-          <p className="bm-jump-notice" role="status">
-            {jumpNotice && (
-              <>
-                {jumpNotice === 'gone' ? t('messageUnavailable') : t('generic')}{' '}
-                <button
-                  type="button"
-                  className="ph-link"
-                  onClick={() => {
-                    setJumpNotice(undefined);
-                  }}
-                >
-                  {t('close')}
-                </button>
-              </>
+            {changeError && (
+              <TabError
+                text={changeError}
+                onClose={() => {
+                  setChangeError('');
+                  tabButtons.current.get(activeTab)?.focus();
+                }}
+              />
             )}
-          </p>
-          <NewMessageAnnouncer
-            rows={rows}
-            ownAccountId={ownAccountId}
-            authorName={authorName}
-            active={!detached}
-          />
-        </>
-      )}
-      {changeError && (
-        <div className="bm-stack">
-          <Alert>{changeError}</Alert>
-          <Button
-            onClick={() => {
-              setChangeError('');
-            }}
-          >
-            {t('close')}
-          </Button>
-        </div>
-      )}
-      {savingDialog}
-      {deleting !== undefined && (
-        <DeleteMessageDialog
-          onConfirm={() => {
-            void confirmDelete(deleting);
-          }}
-          onCancel={() => {
-            setDeleting(undefined);
-          }}
-        />
-      )}
-      {forwardOf !== undefined && config.forwardingEnabled && (
-        <Suspense fallback={null}>
-          <ForwardDialog
-            api={api}
-            orgId={orgId}
-            message={forwardOf}
-            conversations={forwardTargets}
-            ownAccountId={ownAccountId}
-            sourceName={name}
-            nameOf={nameOf}
-            onClose={() => {
-              setForwardOf(undefined);
-            }}
-            onForwarded={(result) => {
-              setForwardOf(undefined);
-              onForwarded(result);
-            }}
-          />
-        </Suspense>
-      )}
-      {archived ? (
-        <p className="bm-archived">{t('archivedBanner')}</p>
-      ) : previewing ? (
-        <PreviewBar
-          join={() => api.joinConversation(orgId, channel.id)}
-          onJoined={() => {
-            setJoinedFromBar(true);
-            void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
-            void queryClient.invalidateQueries({ queryKey: conversationKey(orgId, channel.id) });
-          }}
-        />
-      ) : stateKnown ? (
-        <>
-          {config.typingEnabled && (
-            <TypingIndicator
-              client={client}
-              orgId={orgId}
-              conversationId={channel.id}
-              ownAccountId={ownAccountId}
-              nameOf={authorName}
+            <Suspense fallback={null}>
+              {activeTab === 'pins' ? (
+                <PinsPanel
+                  variant="tab"
+                  api={api}
+                  orgId={orgId}
+                  conversationId={channel.id}
+                  nameOf={nameOf}
+                  locale={locale}
+                  onGoTo={goToPinned}
+                  onUnpin={pinning ? pinning.toggle : undefined}
+                  onClose={closePins}
+                />
+              ) : (
+                <FilesLinksContent
+                  tab={activeTab}
+                  api={api}
+                  orgId={orgId}
+                  conversationId={channel.id}
+                  ownAccountId={ownAccountId}
+                  nameOf={nameOf}
+                  isNameKnown={isNameKnown}
+                  onNeedNames={needNames}
+                  locale={locale}
+                  participantIds={isDirect ? (participants ?? []) : undefined}
+                  onGoTo={goToFromTab}
+                />
+              )}
+            </Suspense>
+          </div>
+        )}
+        {/* The messages stay in the page (not drawn, not reachable) while another tab shows, so the scroll position, the
+          draft and the files being attached are still there when the person comes back. */}
+        <div
+          className="bm-view"
+          data-away={away || undefined}
+          inert={away || undefined}
+          {...(tabRow
+            ? {
+                role: 'tabpanel',
+                id: panelId(tabsBase, 'messages'),
+                'aria-labelledby': tabId(tabsBase, 'messages'),
+              }
+            : {})}
+        >
+          {pinsAvailable && pinsOpen && !tabRow && (
+            <Suspense fallback={null}>
+              <PinsPanel
+                api={api}
+                orgId={orgId}
+                conversationId={channel.id}
+                nameOf={nameOf}
+                locale={locale}
+                onGoTo={goToPinned}
+                onUnpin={pinning ? pinning.toggle : undefined}
+                onClose={closePins}
+              />
+            </Suspense>
+          )}
+          {shownThread && (
+            <Suspense fallback={null}>
+              <ThreadPanel
+                key={shownThread.rootId ?? shownThread.threadId}
+                api={api}
+                orgId={orgId}
+                conversationId={channel.id}
+                channelName={name}
+                root={threadRoot}
+                rootHidden={
+                  config.planLimitsEnabled &&
+                  (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
+                }
+                threadId={threadId}
+                pending={pending}
+                authorName={authorName}
+                mentionName={mentionName}
+                ownAccountId={ownAccountId}
+                ownName={user.name}
+                locale={locale}
+                readOn={readOn && !away}
+                canReply={
+                  composerShown &&
+                  !(
+                    config.planLimitsEnabled &&
+                    (shownThread.rootHidden === true || knownRootHidden || rootNowHidden)
+                  )
+                }
+                initialPosition={initialThreadPosition}
+                followOverride={threadId === undefined ? undefined : followChoices[threadId]}
+                onFollowingChange={changeFollowing}
+                editing={threadEditing}
+                editingId={activeEditingId}
+                reacting={threadReacting}
+                pinning={threadPinning}
+                saving={messageSaving}
+                focusMessageId={shownThread.focusId}
+                onClose={closeThread}
+              />
+            </Suspense>
+          )}
+          {query.isPending && (
+            <Status>
+              <Spinner />
+              {t('loading')}
+            </Status>
+          )}
+          {query.isError && !query.data && !lost && (
+            <div className="bm-stack">
+              <Alert>{t('generic')}</Alert>
+              <Button
+                onClick={() => {
+                  void query.refetch();
+                }}
+              >
+                {t('tryAgain')}
+              </Button>
+            </div>
+          )}
+          {query.data && (
+            <>
+              {readOn && baseline && baseline.unreadCount > 0 && (
+                <UnreadBanner
+                  count={baseline.unreadCount}
+                  since={unreadSince}
+                  onMarkRead={markReadFromBanner}
+                  onGoToFirst={firstUnread ? goToFirstUnread : undefined}
+                />
+              )}
+              {rows.length === 0 && (
+                <p className="ph-muted bm-empty">{t(isDirect ? 'emptyDm' : 'emptyChannel')}</p>
+              )}
+              <AttachmentsContext.Provider value={attachmentsValue}>
+                <PollsOnContext.Provider value={pollsValue !== null}>
+                  <PollsContext.Provider value={pollsValue}>
+                    <MessageList
+                      channelName={name}
+                      rows={rows}
+                      hasEarlier={query.hasNextPage}
+                      loadingEarlier={query.isFetchingNextPage}
+                      historyNotice={atBoundary ? <HistoryBoundaryNotice days={visibleDays} /> : undefined}
+                      onLoadEarlier={loadEarlier}
+                      hasNewer={query.hasPreviousPage}
+                      loadingNewer={query.isFetchingPreviousPage}
+                      onLoadNewer={loadNewer}
+                      authorName={authorName}
+                      mentionName={mentionName}
+                      ownAccountId={ownAccountId}
+                      ownName={user.name}
+                      locale={locale}
+                      onRetry={retry}
+                      onDiscard={discard}
+                      onJoin={join}
+                      editing={editing}
+                      editingId={activeEditingId}
+                      onReply={replyEnabled ? startReply : undefined}
+                      reacting={reacting}
+                      pinning={pinning}
+                      saving={messageSaving}
+                      threading={threading}
+                      forwarding={forwarding}
+                      onViewed={readOn && !away ? viewed : undefined}
+                      newFromId={readOn && firstUnreadLoaded ? firstUnread?.id : undefined}
+                      onMarkUnread={readOn ? markUnread : undefined}
+                      seenLine={seenLine}
+                      detached={detached}
+                      onJumpToLatest={jumpToLatest}
+                      onJumpUnloaded={
+                        config.messageReplyEnabled ||
+                        config.messagePinsEnabled ||
+                        config.forwardingEnabled ||
+                        tabRow ||
+                        readOn
+                          ? jumpUnloaded
+                          : undefined
+                      }
+                      quotesJumpUnloaded={config.messageReplyEnabled}
+                      ref={listRef}
+                    />
+                  </PollsContext.Provider>
+                </PollsOnContext.Provider>
+              </AttachmentsContext.Provider>
+              {/* Always in the page, so a screen reader hears the text when it appears. */}
+              <p className="bm-jump-notice" role="status">
+                {jumpNotice && (
+                  <>
+                    {jumpNotice === 'gone' ? t('messageUnavailable') : t('generic')}{' '}
+                    <button
+                      type="button"
+                      className="ph-link"
+                      onClick={() => {
+                        setJumpNotice(undefined);
+                      }}
+                    >
+                      {t('close')}
+                    </button>
+                  </>
+                )}
+              </p>
+              <NewMessageAnnouncer
+                rows={rows}
+                ownAccountId={ownAccountId}
+                authorName={authorName}
+                active={!detached}
+              />
+            </>
+          )}
+          {changeError && !away && (
+            <div className="bm-stack">
+              <Alert>{changeError}</Alert>
+              <Button
+                onClick={() => {
+                  setChangeError('');
+                }}
+              >
+                {t('close')}
+              </Button>
+            </div>
+          )}
+          {savingDialog}
+          {deleting !== undefined && (
+            <DeleteMessageDialog
+              onConfirm={() => {
+                void confirmDelete(deleting);
+              }}
+              onCancel={() => {
+                setDeleting(undefined);
+              }}
             />
           )}
-          {offHoursBanner}
-          <Composer
-            schedule={composerSchedule}
-            polls={composerPolls}
-            attachments={composerAttachments}
-            onTyping={notifyTyping}
-            focusOnMount={joinedFromBar}
-            channelName={name}
-            {...(isDirect
-              ? { label: t('dmComposerLabel', { name }), placeholder: t('dmPlaceholder', { name }) }
-              : {})}
-            onEditLast={editEnabled ? editNewest : undefined}
-            reply={replyBar}
-            onCancelReply={cancelReply}
-            ref={composerRef}
-            onSend={(text, blocks, files) => {
-              pending.send(
-                channel.id,
-                text,
-                blocks,
-                activeReply && {
-                  messageId: activeReply.id,
-                  deleted: false,
-                  authorAccountId: activeReply.authorAccountId,
-                  text: truncateQuote(textOrFiles(activeReply, activeReply.text, ta)),
-                },
-                files,
-              );
-              if (activeReply) onReplyTargetChange(channel.id, undefined);
-              // The new message goes after the newest ones: a window in the history makes way for them.
-              // A jump still on its way is abandoned: its window must not replace the newest messages after the send.
-              if (detached) {
-                listRef.current?.followLatest();
-                jumpToLatest();
-              } else {
-                cancelJump();
-              }
-            }}
-          />
-        </>
-      ) : null}
+          {forwardOf !== undefined && config.forwardingEnabled && (
+            <Suspense fallback={null}>
+              <ForwardDialog
+                api={api}
+                orgId={orgId}
+                message={forwardOf}
+                conversations={forwardTargets}
+                ownAccountId={ownAccountId}
+                sourceName={name}
+                nameOf={nameOf}
+                onClose={() => {
+                  setForwardOf(undefined);
+                }}
+                onForwarded={(result) => {
+                  setForwardOf(undefined);
+                  onForwarded(result);
+                }}
+              />
+            </Suspense>
+          )}
+          {archived ? (
+            <p className="bm-archived">{t('archivedBanner')}</p>
+          ) : previewing ? (
+            <PreviewBar
+              join={() => api.joinConversation(orgId, channel.id)}
+              onJoined={() => {
+                setJoinedFromBar(true);
+                void queryClient.invalidateQueries({ queryKey: conversationsKey(orgId) });
+                void queryClient.invalidateQueries({ queryKey: conversationKey(orgId, channel.id) });
+              }}
+            />
+          ) : stateKnown ? (
+            <>
+              {config.typingEnabled && (
+                <TypingIndicator
+                  client={client}
+                  orgId={orgId}
+                  conversationId={channel.id}
+                  ownAccountId={ownAccountId}
+                  nameOf={authorName}
+                />
+              )}
+              {offHoursBanner}
+              <Composer
+                schedule={composerSchedule}
+                polls={composerPolls}
+                attachments={composerAttachments}
+                onTyping={notifyTyping}
+                focusOnMount={joinedFromBar}
+                channelName={name}
+                {...(isDirect
+                  ? { label: t('dmComposerLabel', { name }), placeholder: t('dmPlaceholder', { name }) }
+                  : {})}
+                onEditLast={editEnabled ? editNewest : undefined}
+                reply={replyBar}
+                onCancelReply={cancelReply}
+                ref={composerRef}
+                onSend={(text, blocks, files) => {
+                  pending.send(
+                    channel.id,
+                    text,
+                    blocks,
+                    activeReply && {
+                      messageId: activeReply.id,
+                      deleted: false,
+                      authorAccountId: activeReply.authorAccountId,
+                      text: truncateQuote(textOrFiles(activeReply, activeReply.text, ta)),
+                    },
+                    files,
+                  );
+                  if (activeReply) onReplyTargetChange(channel.id, undefined);
+                  // The new message goes after the newest ones: a window in the history makes way for them.
+                  // A jump still on its way is abandoned: its window must not replace the newest messages after the send.
+                  if (detached) {
+                    listRef.current?.followLatest();
+                    jumpToLatest();
+                  } else {
+                    cancelJump();
+                  }
+                }}
+              />
+            </>
+          ) : null}
+        </div>
+      </div>
       {groupDialog === 'convert' && (
         <Suspense fallback={null}>
           <ConvertToChannelDialog

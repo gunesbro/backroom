@@ -11,6 +11,8 @@ import { createPollsApi } from './polls/polls-api';
 import type { PollsApi } from './polls/types';
 import { createSavedApi } from './saved/saved-api';
 import type { SavedApi, SavedState } from './saved/types';
+import { createConversationTabsApi } from './files-links/files-links-api';
+import type { ConversationTabsApi } from './files-links/types';
 import { createPlanLimitsApi } from './plan-limits/plan-limits-api';
 import type { HistoryBoundary, PlanLimits } from './plan-limits/types';
 import type { DeltaPage, SnapshotPage } from './sync/types';
@@ -369,6 +371,8 @@ export interface MessagingApi {
   /** The file calls (Phase 2 step 22); absent in a client without them. */
   files?: FilesApi;
   /** The organization's plan limits (Phase 2 step 20); present on the real client, used only with the feature on. */
+  /** The Files and Links tabs of a conversation (Phase 2 step 25). */
+  tabs?: ConversationTabsApi;
   planLimits?: { get: (orgId: string, signal?: AbortSignal) => Promise<PlanLimits> };
   /** The person's own conversations: what the sidebar lists. Private conversations appear only to their members. */
   listConversations: (
@@ -617,6 +621,7 @@ export function createMessagingApi(
     scheduled: createScheduledApi(org, getAccessToken),
     polls: createPollsApi(org, getAccessToken, readMessage),
     files: createFilesApi(org, getAccessToken, allowLoopbackHttp),
+    tabs: createConversationTabsApi(conversation, getAccessToken),
     planLimits: createPlanLimitsApi(org, getAccessToken),
     listConversations: async (orgId, after, signal, options) => {
       const query = new URLSearchParams({ limit: String(PAGE_SIZE) });

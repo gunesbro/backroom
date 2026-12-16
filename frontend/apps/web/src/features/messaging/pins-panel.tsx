@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { formatDateTime, formatMessageTime, type Locale } from '@backroom/i18n';
 import { Alert, Button, Icon, Spinner, Status } from '@backroom/ui';
@@ -48,6 +48,7 @@ export function PinsPanel({
   onGoTo,
   onUnpin,
   onClose,
+  variant = 'panel',
 }: {
   api: MessagingApi;
   orgId: string;
@@ -61,6 +62,8 @@ export function PinsPanel({
   onUnpin?: ((message: Message) => void) | undefined;
   /** `returnFocus`: closed from the keyboard, so the button that opened the panel takes the focus back. */
   onClose: (returnFocus: boolean) => void;
+  /** 'tab': the content of the Sabitlenenler tab in the main area, without its own frame, title and close button. */
+  variant?: 'panel' | 'tab';
 }) {
   const t = useTranslate(messages);
   const ta = useTranslate(attachmentMessages);
@@ -70,8 +73,8 @@ export function PinsPanel({
   const closeRef = useRef<HTMLButtonElement>(null);
   // The panel opens with the focus on its close button, so the keyboard reaches it at once.
   useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true });
-  }, []);
+    if (variant === 'panel') closeRef.current?.focus({ preventScroll: true });
+  }, [variant]);
   // The virtualizer is used only in this component and its functions are not passed to memoized children.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
@@ -91,32 +94,32 @@ export function PinsPanel({
 
   const unavailable = query.error instanceof ApiError && query.error.code === 'messaging.pins_unavailable';
   return (
-    <aside
-      className="bm-pins"
-      aria-label={t('pinsPanel')}
-      onKeyDown={(event: KeyboardEvent) => {
-        if (event.key !== 'Escape' || event.defaultPrevented) return;
-        event.stopPropagation();
+    <Frame
+      variant={variant}
+      label={t('pinsPanel')}
+      onEscape={() => {
         onClose(true);
       }}
     >
-      <header className="bm-pins__head">
-        <h3 className="bm-pins__title">
-          <Icon name="pin" size={14} /> {t('pins')}
-        </h3>
-        <button
-          ref={closeRef}
-          type="button"
-          className="bm-pins__close"
-          aria-label={t('close')}
-          title={t('close')}
-          onClick={() => {
-            onClose(true);
-          }}
-        >
-          <Icon name="close" size={16} />
-        </button>
-      </header>
+      {variant === 'panel' && (
+        <header className="bm-pins__head">
+          <h3 className="bm-pins__title">
+            <Icon name="pin" size={14} /> {t('pins')}
+          </h3>
+          <button
+            ref={closeRef}
+            type="button"
+            className="bm-pins__close"
+            aria-label={t('close')}
+            title={t('close')}
+            onClick={() => {
+              onClose(true);
+            }}
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+      )}
       {query.isPending && (
         <Status>
           <Spinner />
@@ -210,6 +213,34 @@ export function PinsPanel({
           )}
         </div>
       )}
+    </Frame>
+  );
+}
+
+/** The panel over the right edge, or (in a tab) a plain column in the main area. */
+function Frame({
+  variant,
+  label,
+  onEscape,
+  children,
+}: {
+  variant: 'panel' | 'tab';
+  label: string;
+  onEscape: () => void;
+  children: ReactNode;
+}) {
+  if (variant === 'tab') return <div className="bm-tabs__body">{children}</div>;
+  return (
+    <aside
+      className="bm-pins"
+      aria-label={label}
+      onKeyDown={(event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.stopPropagation();
+        onEscape();
+      }}
+    >
+      {children}
     </aside>
   );
 }

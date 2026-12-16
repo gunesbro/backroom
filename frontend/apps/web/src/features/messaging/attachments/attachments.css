@@ -163,3 +163,41 @@
   margin: 0;
   font-size: 13px;
 }
+
+/* Thumbnails (never the original): a box of fixed size, so the picture arriving moves nothing. */
+.bm-thumb {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--ph-radius-sm);
+  background: var(--ph-subtle);
+}
+
+.bm-thumb--64 {
+  width: 64px;
+  height: 64px;
+}
+
+.bm-thumb--360 {
+  width: min(360px, 100%);
+  aspect-ratio: 9 / 5;
+  flex-basis: 100%;
+}
+
+.bm-thumb__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.bm-thumb--360 .bm-thumb__image {
+  object-fit: contain;
+}
+
+/* A file with a picture: the picture above, the card's row under it. */
+.bm-file--picture {
+  flex-wrap: wrap;
+}
