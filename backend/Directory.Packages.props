@@ -65,7 +65,7 @@
 
   <!-- Object storage (Files module infrastructure only: the S3-compatible IFileStorage) -->
   <ItemGroup>
-    <PackageVersion Include="AWSSDK.S3" Version="4.1.3" />
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.4.4" />
   </ItemGroup>
 
   <!-- Image thumbnails (Files module infrastructure only; architecture test ImageDecodingUsageTests). Linux uses the build without system library dependencies (no fontconfig). -->
